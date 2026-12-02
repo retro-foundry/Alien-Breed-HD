@@ -1,11 +1,21 @@
 /* Run real enemy sound paths with the mixer output captured for assertions. */
 #define audio_play_sample feedback_backend_play_sample
+#define audio_play_sfx feedback_backend_play_sfx
 #include "../src/audio.c"
+#undef audio_play_sfx
 #undef audio_play_sample
-static int played_sample, played_volume, played_count;
+static int played_sample, played_volume, played_emitter, played_count;
+static int previous_sample, previous_emitter;
 void audio_play_sample(int sample, int volume)
 {
     played_sample=sample; played_volume=volume; played_count++;
+}
+void audio_play_sfx(int sample, int volume, int emitter)
+{
+    previous_sample = played_sample;
+    previous_emitter = played_emitter;
+    audio_play_sample(sample, volume);
+    played_emitter = emitter;
 }
 #include "../src/objects.c"
 #include <assert.h>
@@ -39,6 +49,8 @@ static void check_shotgun_soldier(void)
                     state.nasty=1;
                     state.temp_frames=ticks;
                     state.cfg_marine_hitscan_projectiles=option;
+                    state.plr1.cosval=state.plr2.cosval=cos_lookup(0);
+                    state.plr1.xoff=state.plr2.xoff=far?4000*65536:0;
                     state.plr1.p_xoff=state.plr2.p_xoff=far?4000:0;
                     GameObject *obj=&objects[0];
                     OBJ_SET_CID(obj,0); OBJ_SET_ZONE(obj,0);
@@ -90,15 +102,18 @@ int main(void)
     OBJ_SET_ZONE(obj,0);
     /* Emitter CID differs from its object slot; use ObjectPoints, not slot 0. */
     obj_sw(points+8,1600); obj_sw(points+12,-800);
-    state.plr1.p_xoff=0; state.plr1.p_zoff=-800;
-    state.plr2.p_xoff=1600; state.plr2.p_zoff=-800;
+    state.plr1.cosval=state.plr2.cosval=cos_lookup(0);
+    state.plr1.xoff=1600*65536; state.plr1.zoff=-2400*65536;
+    state.plr2.xoff=1600*65536; state.plr2.zoff=-800*65536;
+    state.plr1.p_xoff=state.plr2.p_xoff=1600;
+    state.plr1.p_zoff=-2400; state.plr2.p_zoff=-800;
     const int types[]={OBJ_NBR_ALIEN,OBJ_NBR_ROBOT,OBJ_NBR_HUGE_RED_THING,
         OBJ_NBR_WORM,OBJ_NBR_FLAME_MARINE,OBJ_NBR_TOUGH_MARINE,OBJ_NBR_MARINE,
         OBJ_NBR_BIG_NASTY,OBJ_NBR_SMALL_RED_THING,OBJ_NBR_FLYING_NASTY,
         OBJ_NBR_EYEBALL,OBJ_NBR_TREE};
     for(int mode=0;mode<2;mode++) {
         state.mode=mode?MODE_SLAVE:MODE_SINGLE;
-        int expected=mode?255:127; /* Noisevol=200 at distance 0 / 1600. */
+        int expected=mode?255:63; /* Noisevol 200 at world depth 0 / 1600. */
         for(unsigned t=0;t<sizeof(types)/sizeof(types[0]);t++) {
             obj->obj.number=types[t];
             const EnemyParams *params=&enemy_params[obj_type_to_enemy_index(types[t])];
@@ -117,17 +132,22 @@ int main(void)
                     OBJ_SET_TD_W(obj,ENEMY_SEC_TIMER_OFF,0);
                     enemy_tick_sec_timer_vocal(obj,&state,params,attacking);
                     int noise=attacking?params->periodic_vol_attack:params->periodic_vol_idle;
-                    assert(played_volume==audio_distance_volume(noise,mode?0:1600,0));
+                    assert(played_volume==audio_distance_volume(noise,0,mode?0:3200));
                     assert(played_sample>=params->periodic_vocal1 &&
                            played_sample<=(params->periodic_vocal2>=params->periodic_vocal1
                                ?params->periodic_vocal2:params->periodic_vocal1));
                 }
             }
         }
-        /* Marine death scream, without spawning debris. */
+        /* Normal killing blow: splat followed by scream on the same IDNUM. */
         obj->obj.number=OBJ_NBR_MARINE;
-        enemy_death_marine_like(obj,&enemy_params[6],&state,1,false,0,false);
-        assert(played_sample==0 && played_volume==expected);
+        NASTY_LIVES(*obj)=1;
+        obj->raw[19]=4;
+        int before_death=played_count;
+        assert(enemy_check_damage(obj,&enemy_params[6],&state));
+        assert(played_count==before_death+2);
+        assert(played_sample==0 && played_volume==expected && played_emitter==1);
+        assert(previous_sample==14 && previous_emitter==played_emitter);
         const int shooters[]={OBJ_NBR_MARINE,OBJ_NBR_FLAME_MARINE,
                               OBJ_NBR_TOUGH_MARINE,OBJ_NBR_ROBOT};
         state.nasty=1;
@@ -136,6 +156,7 @@ int main(void)
             OBJ_SET_CID(obj,1); OBJ_SET_ZONE(obj,0);
             obj->obj.number=shooters[i]; obj->obj.can_see=1;
             NASTY_LIVES(*obj)=100;
+            NASTY_SET_FACING(*obj,ANGLE_270); /* Robot.s subtracts 90 degrees on entry. */
             OBJ_SET_TD_W(obj,ENEMY_SEC_TIMER_OFF,32767);
             obj_sw(points+8,1600); obj_sw(points+12,-800);
             int before=played_count;
@@ -146,10 +167,11 @@ int main(void)
             int sample=shooters[i]==OBJ_NBR_ROBOT?9:enemy_params[index].attack_sound;
             int noise=(shooters[i]==OBJ_NBR_MARINE ||
                        shooters[i]==OBJ_NBR_FLAME_MARINE)?200:100;
-            const PlayerState *listener=mode?&state.plr2:&state.plr1;
             assert(played_sample==sample);
-            assert(played_volume==audio_distance_volume(noise,
-                obj_w(points+8)-listener->p_xoff,obj_w(points+12)-listener->p_zoff));
+            const PlayerState *listener=mode?&state.plr2:&state.plr1;
+            int dx=obj_w(points+8)-(listener->xoff>>16);
+            int dz=obj_w(points+12)-(listener->zoff>>16);
+            assert(played_volume==audio_distance_volume(noise,dx,dz*2));
         }
         obj_sw(points+8,1600); obj_sw(points+12,-800);
         /* Gas emitter uses exactly the same listener and falloff path. */
@@ -158,6 +180,10 @@ int main(void)
         OBJ_SET_TD_W(obj,22,5); OBJ_SET_TD_W(obj,ENEMY_FOURTH_TIMER_OFF,0);
         object_handle_gas_pipe(obj,&state);
         assert(played_sample==22 && played_volume==expected);
+        bullet_play_impact_noise(obj,&state,2);
+        assert(played_sample==15 && played_volume==expected);
+        bullet_play_impact_noise(obj,&state,50);
+        assert(played_sample==13 && played_volume==(mode?255:15));
     }
     int before=played_count;
     OBJ_SET_CID(obj,-1);

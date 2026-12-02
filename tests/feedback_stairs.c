@@ -10,6 +10,7 @@ RendererState g_renderer;
 int renderer_get_width(void) { return 320; }
 int renderer_get_height(void) { return 200; }
 void audio_play_sample(int id, int volume) { (void)id; (void)volume; }
+void audio_play_sfx(int id, int volume, int emitter) { (void)emitter; audio_play_sample(id, volume); }
 bool input_gamepad_fire_held(void) { return false; }
 
 typedef struct { int from, to, line; } Stair;

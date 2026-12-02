@@ -30,12 +30,12 @@ extern unsigned SDL_DOSSoundBlasterGetUnderruns(SDL_AudioDeviceID);
 static unsigned underruns_start;
 
 typedef struct { int8_t *data; unsigned length; } Sample;
-typedef struct { int id,volume; unsigned pos,frame; } Voice;
+typedef struct { int id,volume; unsigned pos,frame; int emitter_id; } Voice;
 static Sample samples[SAMPLES];
 static int sample_selector=-1;
 static unsigned char *sample_bank;
 static Voice voices[VOICES];
-static unsigned frame_id,last_frame[SAMPLES];
+static unsigned frame_id;
 static SDL_AudioStream *stream;
 static SDL_AudioDeviceID device;
 static SDL_AudioSpec spec;
@@ -203,25 +203,65 @@ void audio_init(void)
     SDL_ResumeAudioStreamDevice(stream);
     printf("[DOS AUDIO] rate=%d channels=%d chunk=%d target=%d; integer mixing, manual IRQ ring\n",spec.freq,spec.channels,chunk_bytes,target_bytes);
 }
-void audio_begin_frame(void) { if(++frame_id==0){memset(last_frame,0,sizeof(last_frame));frame_id=1;} }
-void audio_play_sample(int id,int volume)
+void audio_begin_frame(void)
 {
-    if(!device || id<0 || id>=NUM_NAMED_SFX)return;
-    if(volume<0)volume=0;if(volume>255)volume=255;
-    if(last_frame[id]==frame_id && frame_id) {
-        for(int c=0;c<VOICES;c++)if(voices[c].id==id && voices[c].frame==frame_id && voices[c].volume<volume)voices[c].volume=volume;
+    if (++frame_id == 0) {
+        for (int c = 0; c < VOICES; c++) voices[c].frame = 0;
+        frame_id = 1;
+    }
+}
+
+/* Match the SDL mixer on emitter reuse and same-tick coalescing. */
+static void audio_queue_sample(int id, int volume, int emitter_id)
+{
+    Voice *emitter_voice = NULL;
+    Voice *sample_voice = NULL;
+    Voice *free_voice = NULL;
+    Voice *quietest = NULL;
+    int score = 0x7fffffff;
+
+    for (int c = 0; c < VOICES; c++) {
+        Voice *voice = &voices[c];
+        if (voice->id < 0 || voice->pos >= samples[voice->id].length) {
+            if (!free_voice) free_voice = voice;
+            continue;
+        }
+        if (emitter_id >= 0 && voice->emitter_id == emitter_id)
+            emitter_voice = voice;
+        if (frame_id && voice->frame == frame_id && voice->id == id)
+            sample_voice = voice;
+        int candidate_score = (int)(samples[voice->id].length - voice->pos) +
+                              (voice->volume << 8);
+        if (candidate_score < score) {
+            score = candidate_score;
+            quietest = voice;
+        }
+    }
+    if (sample_voice) {
+        if (emitter_voice && emitter_voice != sample_voice)
+            emitter_voice->id = -1;
+        if (volume > sample_voice->volume) {
+            sample_voice->volume = volume;
+            sample_voice->emitter_id = emitter_id;
+        }
         return;
     }
-    int slot=-1,score=0x7fffffff;
-    for(int c=0;c<VOICES;c++) {
-        Voice *v=&voices[c];
-        if(v->id<0 || v->pos>=samples[v->id].length){slot=c;break;}
-        int s=(int)(samples[v->id].length-v->pos)+(v->volume<<8);
-        if(s<score){score=s;slot=c;}
-    }
-    voices[slot]=(Voice){id,volume,0,frame_id};last_frame[id]=frame_id;
+    Voice *voice = emitter_voice ? emitter_voice : free_voice;
+    if (!voice) voice = quietest;
+    *voice = (Voice){id, volume, 0, frame_id, emitter_id};
 }
-void audio_play_sfx(int id,int volume,int channel) { (void)channel;audio_play_sample(id,volume); }
+
+void audio_play_sfx(int id, int volume, int emitter_id)
+{
+    if (!device || id < 0 || id >= NUM_NAMED_SFX || volume <= 0) return;
+    if (volume > 255) volume = 255;
+    audio_queue_sample(id, volume, emitter_id);
+}
+
+void audio_play_sample(int id, int volume)
+{
+    audio_play_sfx(id, volume, -1);
+}
 void audio_set_master_volume(int volume) { master=volume<0?0:volume>100?100:volume; }
 void audio_set_underwater(int enabled) { underwater=enabled!=0; }
 void audio_stop_all(void)

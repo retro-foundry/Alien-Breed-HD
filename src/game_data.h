@@ -130,7 +130,7 @@ typedef struct {
     int16_t  size_y;          /* display height */
     int16_t  explosive_force; /* ComputeBlast max damage (0 = none) */
     int16_t  hit_noise;       /* sound on impact (-1 = none) */
-    int16_t  hit_volume;      /* volume on impact */
+    int16_t  hit_noisevol;    /* Noisevol from Anims.s HitNoises */
 } BulletTypeData;
 
 extern const BulletTypeData bullet_types[8];

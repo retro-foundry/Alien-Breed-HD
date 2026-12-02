@@ -90,9 +90,31 @@ static void check_chunk(unsigned frames)
 
 static void reset_state(void)
 {
-    for(unsigned c=0;c<VOICES;c++)voices[c]=(Voice){-1,0,0,0};
+    for(unsigned c=0;c<VOICES;c++)voices[c]=(Voice){.id = -1};
     master=100;underwater=wet=0;music_playing=0;music_pos=music_at=music_have=0;
     filter_x1=1234;filter_x2=-5678;filter_y1=9123;filter_y2=-301;
+}
+
+static void check_emitter_voices(void)
+{
+    reset_state();
+    samples[0] = (Sample){pcm, 100};
+    samples[14] = (Sample){pcm + 1, 100};
+    audio_begin_frame();
+    audio_queue_sample(14, 254, 5);
+    audio_queue_sample(0, 127, 5);
+    assert(voices[0].id == 0 && voices[0].volume == 127 && voices[1].id < 0);
+    audio_queue_sample(14, 191, 6);
+    assert(voices[1].id == 14 && voices[1].emitter_id == 6);
+
+    /* Retain the louder same-frame request and preserve its playback position. */
+    voices[0].pos = 12;
+    audio_queue_sample(0, 189, 7);
+    assert(voices[0].volume == 189 && voices[0].pos == 12 && voices[0].emitter_id == 7);
+    audio_begin_frame();
+    audio_queue_sample(14, 63, 7);
+    assert(voices[0].id == 14 && voices[0].pos == 0 && voices[1].emitter_id == 6);
+    puts("PASS: same-emitter replacement and simultaneous loudest contribution");
 }
 
 int main(void)
@@ -101,6 +123,7 @@ int main(void)
     for(unsigned i=0;i<sizeof(pcm);i++) {
         int value=(int)((i*73+19)&255);pcm[i]=(int8_t)(value<128?value:value-256);
     }
+    check_emitter_voices();
     double k=tan(3.141592653589793*2200.0/RATE),norm=1.0/(1.0+1.41421356237*k+k*k);
     b0=(int32_t)(k*k*norm*16384);b1=2*b0;b2=b0;
     a1=(int32_t)(2*(k*k-1)*norm*16384);a2=(int32_t)((1-1.41421356237*k+k*k)*norm*16384);
@@ -119,7 +142,7 @@ int main(void)
             unsigned id=c%8,len=samples[id].length;
             unsigned pos=test%4==0?0:test%4==1?len:test%4==2?(len?len-1:0):random_value()%(len+2);
             int volume=test%3==0?255:test%3==1?(c&1?0:255):(int)(random_value()%256);
-            voices[c]=(Voice){(int)id,volume,pos,c+3};
+            voices[c]=(Voice){(int)id,volume,pos,c+3,-1};
         }
         master=(int)(test%101);underwater=!!(test&4);wet=(int)(test%(RATE/50+1));
         check_chunk(counts[test%9]);check_chunk(counts[(test+4)%9]);
@@ -134,7 +157,7 @@ int main(void)
         assert(!fseek(file,0,SEEK_SET));
         spec.channels=1+(test&1);spec.format=test&2?SDL_AUDIO_U8:SDL_AUDIO_S16LE;
         samples[0]=(Sample){pcm,513};samples[1]=(Sample){pcm+1,512};
-        voices[0]=(Voice){0,255,0,1};voices[1]=(Voice){1,127,0,1};
+        voices[0]=(Voice){0,255,0,1,-1};voices[1]=(Voice){1,127,0,1,-1};
         underwater=!!(test&8);wet=159;
         for(unsigned chunk=0;chunk<12;chunk++)check_chunk(512);
     }

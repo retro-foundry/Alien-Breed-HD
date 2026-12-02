@@ -6,8 +6,13 @@
 RendererState g_renderer;
 int renderer_get_width(void) { return 320; }
 int renderer_get_height(void) { return 200; }
-static int played_sample;
-void audio_play_sample(int id, int volume) { played_sample = id; (void)volume; }
+static int played_sample, played_volume, played_emitter;
+void audio_play_sample(int id, int volume) { played_sample = id; played_volume = volume; }
+void audio_play_sfx(int id, int volume, int emitter)
+{
+    audio_play_sample(id, volume);
+    played_emitter = emitter;
+}
 bool input_gamepad_fire_held(void) { return false; }
 
 static void shoot(GameState *state, int player, int gun)
@@ -38,6 +43,7 @@ int main(void)
         static uint8_t points[(PLAYER_SHOT_SLOT_COUNT + 1) * 8];
         game_state_init(&state);
         game_state_setup_default(&state);
+        state.mode = player == 1 ? MODE_SINGLE : MODE_SLAVE;
         memset(objects, 0, sizeof(objects)); memset(shots, 0, sizeof(shots));
         OBJ_SET_CID(&objects[0], -1);
         state.level.object_data = (uint8_t *)objects;
@@ -57,6 +63,8 @@ int main(void)
         p->gun_data[AB3D_GUN_FLAMETHROWER].ammo = 999; /* Legacy counter is unused. */
         shoot(&state, player, AB3D_GUN_PISTOL);
         assert(*pool == 152);
+        assert(played_sample == 3 && played_volume == 255);
+        int weapon_emitter = played_emitter;
         shoot(&state, player, AB3D_GUN_FLAMETHROWER);
         assert(*pool == 144 && SHOT_SIZE(shots[0]) == AB3D_GUN_FLAMETHROWER);
         assert(other->gun_data[AB3D_GUN_PISTOL].ammo == 160);
@@ -71,6 +79,7 @@ int main(void)
             *pool = 7;
             shoot(&state, player, gun);
             assert(*pool == 7 && played_sample == 12);
+            assert(played_volume == 255 && played_emitter == weapon_emitter);
         }
         *pool = 0;
         player_flamethrower_mark_used(&state, player);
@@ -133,7 +142,6 @@ int main(void)
         clip.obj.number = OBJ_NBR_AMMO; obj_sw(clip.raw + 18, AB3D_GUN_PISTOL);
         p->zone = other->zone = 0;
         p->xoff = 0; other->xoff = 1000 * 65536;
-        state.mode = player == 1 ? MODE_SINGLE : MODE_SLAVE;
         object_handle_ammo(&clip, &state);
         assert(*pool == 280 && OBJ_ZONE(&clip) == -1);
         state.temp_frames = 200;
@@ -155,6 +163,14 @@ int main(void)
         assert(*pool == 80);
         shoot(&state, player, AB3D_GUN_FLAMETHROWER);
         assert(*pool == 72); /* Preserve the existing rechargeable-flamer cheat behavior. */
+
+        if (player == 1) state.mode = MODE_MASTER;
+        p->sinval = 0;
+        p->cosval = cos_lookup(0);
+        other->xoff = p->xoff;
+        other->zoff = p->zoff + 1200 * 65536;
+        shoot(&state, 3 - player, AB3D_GUN_PISTOL);
+        assert(played_sample == 3 && played_volume == 127 && played_emitter == weapon_emitter);
     }
     puts("PASS: both players share rifle/flamethrower ammo; only the equipped flamethrower refills, with firing, empty clicks, pickups, cooldown, switching, ceiling, config and other guns");
     return 0;

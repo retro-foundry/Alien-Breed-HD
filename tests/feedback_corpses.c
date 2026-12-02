@@ -14,6 +14,11 @@ void audio_play_sample(int sample, int volume)
 {
     (void)volume; noises++; last_noise = sample;
 }
+void audio_play_sfx(int sample, int volume, int emitter)
+{
+    (void)emitter;
+    audio_play_sample(sample, volume);
+}
 
 static GameObject *setup(int type)
 {

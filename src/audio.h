@@ -7,6 +7,7 @@
 
 #ifndef AUDIO_H
 #define AUDIO_H
+#include <stdint.h>
 #include "audio_progress.h"
 
 /* Lifecycle */
@@ -40,11 +41,15 @@ void audio_stop_one_shot_module(void);
 #endif
 
 /* Sound effects */
-void audio_begin_frame(void); /* Reset per-frame SFX dedupe state (call once per game logic tick). */
-void audio_play_sfx(int sfx_id, int volume, int channel);
-void audio_play_sample(int sample_id, int volume); /* MakeSomeNoise simplified */
-/* SoundPlayer.s MakeSomeNoise: original Noisevol and listener-relative world X/Z. */
+void audio_begin_frame(void); /* Start a new logic tick for SFX coalescing. */
+/* Reuse a voice for a nonnegative emitter ID. */
+void audio_play_sfx(int sfx_id, int volume, int emitter_id);
+void audio_play_sample(int sample_id, int volume);
+/* MakeSomeNoise uses the rotated X/Z words from AB3DI.s RotateObjectPts. */
 int audio_distance_volume(int noise_volume, int dx, int dz);
+/* Listener-relative world units and the port's Q14 yaw values. */
+int audio_world_volume(int noise_volume, int16_t dx, int16_t dz,
+                       int16_t sine, int16_t cosine);
 void audio_stop_all(void);
 
 /* In-game music (mt_init / mt_end from SoundPlayer.s) */

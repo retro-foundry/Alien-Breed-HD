@@ -103,9 +103,6 @@ static int32_t g_enemy_motion_fp_x[MAX_OBJECTS];
 static int32_t g_enemy_motion_fp_z[MAX_OBJECTS];
 static uint32_t g_enemy_motion_stamp[MAX_OBJECTS];
 
-/* Gib floor/wall splat (sample 13): only one per objects_update — many gibs can time out together. */
-static bool gib_impact_splat_sound_this_update;
-
 /* Switch-controlled lifts with top mode=auto-lower and bottom mode=manual-up
  * should hold at top after an upward ride until re-armed by conditions dropping.
  * This matches expected gameplay behavior for call-down lifts in later levels. */
@@ -872,9 +869,8 @@ static inline int amiga_noisevol_to_pc(int noisevol)
     return v;
 }
 
-/* Original enemy handlers and Anims.s ItsAGasPipe pass the emitter position
- * and Noisevol to SoundPlayer.s MakeSomeNoise. Keep listener selection and
- * distance attenuation shared across their attacks, vocals and deaths. */
+/* Enemy handlers and Anims.s world effects pass the emitter's ObjRotated
+ * position and Noisevol to SoundPlayer.s MakeSomeNoise. */
 static void object_play_noise(const GameObject *obj, const GameState *state,
                               int sample, int noisevol)
 {
@@ -885,8 +881,11 @@ static void object_play_noise(const GameObject *obj, const GameState *state,
     const PlayerState *listener = state->mode == MODE_SLAVE
         ? &state->plr2 : &state->plr1;
     get_object_pos(&state->level, cid, &x, &z);
-    audio_play_sample(sample, audio_distance_volume(noisevol,
-        x - listener->p_xoff, z - listener->p_zoff));
+    int16_t dx = (int16_t)(x - (listener->xoff >> 16));
+    int16_t dz = (int16_t)(z - (listener->zoff >> 16));
+    int volume = audio_world_volume(noisevol, dx, dz,
+                                    listener->sinval, listener->cosval);
+    audio_play_sfx(sample, volume, cid);
 }
 
 static inline bool enemy_is_human_marine(int8_t obj_type)
@@ -2372,8 +2371,6 @@ static void game_apply_all_keys_from_level(const GameState *state)
 void objects_update(GameState *state)
 {
     const int zone_slots = level_zone_slot_count(&state->level);
-
-    gib_impact_splat_sound_this_update = false;
 
     /* 1. Update player zones (from room pointer if available) */
     /* Zone is already maintained by player_full_control -> MoveObject */
@@ -4017,7 +4014,7 @@ void object_handle_barrel(GameObject *obj, GameState *state)
     /* Amiga ItsABarrel: move.w #40,d0 ; jsr ComputeBlast */
     compute_blast(state, bx, bz, ((int32_t)obj_w(obj->raw + 4)) << 7,
                   40, OBJ_ZONE(obj), obj->obj.in_top);
-    audio_play_sample(15, 300);
+    object_play_noise(obj, state, 15, 300);
 
     obj_sw(obj->raw + 8, 8);     /* vect = explosion */
     obj_sw(obj->raw + 10, 0);    /* frame = 0 */
@@ -4352,6 +4349,18 @@ static bool object_flame_shot_is_underwater(const GameState *state,
     water_h = be32(zd + ZONE_OFF_WATER);
 
     return water_h > roof_h && water_h < floor_h && accypos >= water_h;
+}
+
+static void bullet_play_impact_noise(const GameObject *obj, const GameState *state,
+                                     int shot_size)
+{
+    /* Anims.s HitNoises: rocket and grenade explosions, plus gib impacts. */
+    if (shot_size >= 50 && shot_size < MAX_BULLET_ANIM_IDX) {
+        object_play_noise(obj, state, 13, 50);
+    } else if (shot_size >= 0 && shot_size < 8 && bullet_types[shot_size].hit_noise >= 0) {
+        object_play_noise(obj, state, bullet_types[shot_size].hit_noise,
+                          bullet_types[shot_size].hit_noisevol);
+    }
 }
 
 void object_handle_bullet(GameObject *obj, GameState *state)
@@ -4812,15 +4821,7 @@ void object_handle_bullet(GameObject *obj, GameState *state)
             SHOT_SET_ANIM_ACCUM(*obj, 0);
             SHOT_SET_LIFE(*obj, 0);
 
-            if (shot_size >= 0 && shot_size < 8 &&
-                bullet_types[shot_size].hit_noise >= 0) {
-                audio_play_sample(bullet_types[shot_size].hit_noise,
-                                  bullet_types[shot_size].hit_volume);
-            }
-            if (shot_size >= 50 && !gib_impact_splat_sound_this_update) {
-                gib_impact_splat_sound_this_update = true;
-                audio_play_sample(13, 64);  /* splotch */
-            }
+            bullet_play_impact_noise(obj, state, shot_size);
 
             int16_t timeout_explosive_force =
                 (shot_size >= 0 && shot_size < 8) ?
@@ -4881,11 +4882,7 @@ void object_handle_bullet(GameObject *obj, GameState *state)
     SHOT_SET_LIFE(*obj, 0);
 
     /* Hit sound + explosive splash */
-    if (shot_size >= 0 && shot_size < 8 &&
-        bullet_types[shot_size].hit_noise >= 0) {
-        audio_play_sample(bullet_types[shot_size].hit_noise,
-                          bullet_types[shot_size].hit_volume);
-    }
+    bullet_play_impact_noise(obj, state, shot_size);
     if (explosive_projectile_hit) {
         int16_t blast_zone = OBJ_ZONE(obj);
         int8_t blast_top = obj->obj.in_top;

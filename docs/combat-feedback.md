@@ -749,3 +749,28 @@ Movement/settings regressions pass. The real DOS New Game/briefing/pause-menu
 capture lifecycle passes with 4 MB in default, explicitly enabled, explicitly
 disabled and missing-driver configurations, using the packaged mouselook
 default rather than a test override.
+
+## Combat sound levels
+
+`AB3DI.s` `RotateObjectPts` supplies `SoundPlayer.s` `MakeSomeNoise` with
+listener-relative coordinates in view space, with forward depth scaled by
+two. Enemy sounds, gas pipes, barrel explosions, rocket and grenade impacts,
+and falling debris now use those coordinates and their original `Noisevol`.
+The mono mixer evaluates the falloff with smooth 8-bit gain.
+
+`NormalAlien.s` and `MutantMarine.s` can request a splat and a scream for the
+same kill. Both calls use the enemy's `IDNUM`, so `MakeSomeNoise` reuses the
+voice. The desktop/web and DOS mixers now do the same. Simultaneous sources
+of the same sample still share the loudest contribution. `PlayerShoot.s`
+uses `Noisevol` 300 for shots and empty clicks. This gives the listener's own
+gun full gain and fades the remote player's gun with distance.
+
+A 68020 trace of the original `RotateObjectPts` and `MakeSomeNoise` recorded
+gain 64/64 for the local gun. At world depth 800, it recorded a splat at
+63/64 followed by a scream at 31/64 in the same voice. The port's scream at
+that distance now uses gain 127/255. The original raw `Scream` sample has
+about 8 dB more RMS level than `Shoot.dm` at equal gain.
+
+The audio, enemy, shared-ammo and DOS mixer regressions cover falloff, kill
+voice replacement, and weapon gain. A full Amiga gameplay listening comparison
+remains open.

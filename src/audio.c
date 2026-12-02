@@ -61,6 +61,7 @@ typedef struct {
     Uint32       position;   /* bytes played */
     int          volume;     /* 0-255 -> SDL_MixAudio uses 0-128 */
     int          sample_id;
+    int          emitter_id;
     Uint32       frame_id;
 } Channel;
 
@@ -124,11 +125,8 @@ static void audio_filter_output(Uint8 *stream, int len)
         samples[i] = (Sint16)out;
     }
 }
-/* Per-game-frame SFX dedupe:
- * g_sfx_frame_id is advanced by audio_begin_frame() once per logic tick.
- * A sample can be queued at most once for each frame id. */
+/* Coalesce active voices of the same sample queued during a logic tick. */
 static Uint32            g_sfx_frame_id = 0;
-static Uint32            g_sample_last_played_frame[MAX_SAMPLES];
 
 static int channel_is_free(const Channel *ch)
 {
@@ -516,7 +514,6 @@ void audio_init(void)
     memset(&g_music, 0, sizeof(g_music));
     g_music.loop = 1;
     g_music.volume = MUSIC_DEFAULT_VOL;
-    memset(g_sample_last_played_frame, 0, sizeof(g_sample_last_played_frame));
     for (int i = 0; i < MAX_CHANNELS; i++) {
         g_channels[i].sample_id = -1;
     }
@@ -830,48 +827,50 @@ void audio_unload_module(void)
 
 void audio_begin_frame(void)
 {
-    /* 0 means "dedupe disabled" before first frame marker. */
+    /* 0 disables coalescing before the first frame marker. */
     g_sfx_frame_id++;
     if (g_sfx_frame_id == 0) {
-        /* Wrapped after ~4 billion frames: clear table and keep 0 reserved. */
-        memset(g_sample_last_played_frame, 0, sizeof(g_sample_last_played_frame));
+        for (int c = 0; c < MAX_CHANNELS; c++) g_channels[c].frame_id = 0;
         g_sfx_frame_id = 1;
     }
 }
 
-void audio_play_sfx(int sfx_id, int volume, int channel)
+/* Called with the audio device locked. Like MakeSomeNoise's IDNUM lookup,
+ * reuse the emitter's voice for a new effect. Simultaneous copies of the
+ * same sample share one voice at the loudest contribution. */
+static void audio_queue_sample(int sample_id, int volume, int emitter_id)
 {
-    (void)channel;
-    audio_play_sample(sfx_id, volume);
-}
-
-/* Called with the audio device locked. Coalesce simultaneous emitters using
- * the loudest contribution, so a distant pipe cannot hide a nearer one. */
-static void audio_queue_sample(int sample_id, int volume)
-{
-    if (g_sfx_frame_id != 0) {
-        if (g_sample_last_played_frame[sample_id] == g_sfx_frame_id) {
-            for (int c = 0; c < MAX_CHANNELS; c++) {
-                Channel *ch = &g_channels[c];
-                if (ch->sample_id == sample_id && ch->frame_id == g_sfx_frame_id &&
-                    !channel_is_free(ch) && volume > ch->volume)
-                    ch->volume = volume;
-            }
-            return;
-        }
-        g_sample_last_played_frame[sample_id] = g_sfx_frame_id;
+    Channel *emitter_voice = NULL;
+    Channel *sample_voice = NULL;
+    for (int c = 0; c < MAX_CHANNELS; c++) {
+        Channel *voice = &g_channels[c];
+        if (channel_is_free(voice)) continue;
+        if (emitter_id >= 0 && voice->emitter_id == emitter_id)
+            emitter_voice = voice;
+        if (g_sfx_frame_id && voice->frame_id == g_sfx_frame_id &&
+            voice->sample_id == sample_id)
+            sample_voice = voice;
     }
-    int chan = choose_channel_for_play();
-    Channel *ch = &g_channels[chan];
+    if (sample_voice) {
+        if (emitter_voice && emitter_voice != sample_voice)
+            emitter_voice->sample_data = NULL;
+        if (volume > sample_voice->volume) {
+            sample_voice->volume = volume;
+            sample_voice->emitter_id = emitter_id;
+        }
+        return;
+    }
+    Channel *ch = emitter_voice ? emitter_voice : &g_channels[choose_channel_for_play()];
     ch->sample_data = g_samples[sample_id].data;
     ch->sample_len = g_samples[sample_id].length;
     ch->position = 0;
     ch->volume = volume;
     ch->sample_id = sample_id;
+    ch->emitter_id = emitter_id;
     ch->frame_id = g_sfx_frame_id;
 }
 
-void audio_play_sample(int sample_id, int volume)
+void audio_play_sfx(int sample_id, int volume, int emitter_id)
 {
     if (!g_audio_ready || g_device == 0)
         return;
@@ -900,8 +899,13 @@ void audio_play_sample(int sample_id, int volume)
     if (volume <= 0)
         return;
     SDL_LockAudioDevice(g_device);
-    audio_queue_sample(sample_id, volume);
+    audio_queue_sample(sample_id, volume, emitter_id);
     SDL_UnlockAudioDevice(g_device);
+}
+
+void audio_play_sample(int sample_id, int volume)
+{
+    audio_play_sfx(sample_id, volume, -1);
 }
 
 void audio_stop_all(void)

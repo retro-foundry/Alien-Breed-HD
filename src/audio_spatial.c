@@ -1,5 +1,4 @@
 #include "audio.h"
-#include <stdint.h>
 #include <math.h>
 
 int audio_distance_volume(int noise_volume, int dx, int dz)
@@ -35,4 +34,15 @@ int audio_distance_volume(int noise_volume, int dx, int dz)
     if (volume >= 64.0) return 255;
     return (int)(volume * 255.0 / 64.0);
 #endif
+}
+
+int audio_world_volume(int noise_volume, int16_t dx, int16_t dz,
+                       int16_t sine, int16_t cosine)
+{
+    /* AB3DI.s RotateObjectPts supplies Noisex/Noisez to MakeSomeNoise.
+     * The port's sine/cosine table uses Q14. The original transform doubles
+     * the rotated forward depth while keeping the lateral coordinate at scale. */
+    int32_t x = ((int32_t)dx * cosine - (int32_t)dz * sine) >> 14;
+    int32_t z = ((int32_t)dx * sine + (int32_t)dz * cosine) >> 13;
+    return audio_distance_volume(noise_volume, x, z);
 }

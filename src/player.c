@@ -3966,6 +3966,18 @@ static bool player_close_rescue_target(const GameState *state,
     return true;
 }
 
+static void player_play_weapon_noise(const GameState *state, const PlayerState *shooter,
+                                     int sample)
+{
+    /* PlayerShoot.s uses Noisevol 300 and the shared IDNUM $fb for shots
+     * and empty clicks. Reserve an emitter ID outside the object point IDs. */
+    const PlayerState *listener = state->mode == MODE_SLAVE ? &state->plr2 : &state->plr1;
+    int16_t dx = (int16_t)((shooter->xoff >> 16) - (listener->xoff >> 16));
+    int16_t dz = (int16_t)((shooter->zoff >> 16) - (listener->zoff >> 16));
+    int volume = audio_world_volume(300, dx, dz, listener->sinval, listener->cosval);
+    audio_play_sfx(sample, volume, 0x10000);
+}
+
 static void player_shoot_internal(GameState *state, PlayerState *plr,
                                   int plr_num, const GunDataEntry *guns)
 {
@@ -4013,7 +4025,7 @@ static void player_shoot_internal(GameState *state, PlayerState *plr,
     if (selected_flamethrower) {
         if (*ammo < FLAMETHROWER_CHARGE_AMMO) {
             /* Click sound (empty) */
-            audio_play_sample(12, 300);
+            player_play_weapon_noise(state, plr, 12);
             plr->time_to_shoot = 10; /* prevent spam */
             player_flamethrower_mark_used(state, plr_num);
             return;
@@ -4023,7 +4035,7 @@ static void player_shoot_internal(GameState *state, PlayerState *plr,
     } else if (!state->infinite_ammo) {
         if (*ammo < gun->ammo_per_shot) {
             /* Click sound (empty) */
-            audio_play_sample(12, 300);
+            player_play_weapon_noise(state, plr, 12);
             plr->time_to_shoot = 10; /* prevent spam */
             return;
         }
@@ -4034,7 +4046,7 @@ static void player_shoot_internal(GameState *state, PlayerState *plr,
     plr->time_to_shoot = player_fire_delay_for_shot(state, gun_idx, gun);
 
     /* Play gun sound */
-    audio_play_sample(gun->gun_sample, 64);
+    player_play_weapon_noise(state, plr, gun->gun_sample);
 
     /* Set gun animation frame (PLR_GunFrame = max frame, counts down) */
     if (gun_idx < 8 && gun_anims[gun_idx].num_frames > 0) {

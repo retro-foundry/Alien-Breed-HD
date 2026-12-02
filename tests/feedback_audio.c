@@ -14,6 +14,29 @@ static double tone(int rate, int hz, int submerged) {
     }
     return sqrt(energy/(n-rate/10-1));
 }
+
+static void check_emitter_voices(void)
+{
+    static Uint8 sample[100];
+    g_samples[0].data = g_samples[14].data = g_samples[22].data = sample;
+    g_samples[0].length = g_samples[14].length = g_samples[22].length = sizeof(sample);
+    memset(g_channels, 0, sizeof(g_channels));
+    audio_begin_frame();
+    audio_queue_sample(14, 254, 5);
+    audio_queue_sample(0, 127, 5);
+    assert(g_channels[0].sample_id == 0 && g_channels[0].volume == 127);
+    assert(channel_is_free(&g_channels[1]));
+
+    /* Another enemy can still use the splat replaced by the first scream. */
+    audio_queue_sample(14, 191, 6);
+    assert(g_channels[1].sample_id == 14 && g_channels[1].emitter_id == 6);
+    g_channels[0].position = 12;
+    audio_begin_frame();
+    audio_queue_sample(22, 63, 5);
+    assert(g_channels[0].sample_id == 22 && g_channels[0].position == 0);
+    assert(g_channels[1].sample_id == 14);
+}
+
 int main(void) {
     /* SoundPlayer.s MakeSomeNoise, Noisevol=200 (Anims.s ItsAGasPipe). */
     assert(audio_distance_volume(200,0,0)==255);
@@ -31,21 +54,33 @@ int main(void) {
         if(distance>=1600 && distance<3200 && a!=b) changes++;
     }
     assert(changes>=60); /* Former Paula rounding supplied only 16 steps here. */
+    /* RotateObjectPts uses twice the forward depth. The real 68020 routines
+     * give gains 63/31/15/7 of 64 at world Z 400/800/1600/3200. */
+    assert(audio_world_volume(200,0,400,0,16384)==253);
+    assert(audio_world_volume(200,0,800,0,16384)==127);
+    assert(audio_world_volume(200,0,1600,0,16384)==63);
+    assert(audio_world_volume(200,0,3200,0,16384)==31);
+    assert(audio_world_volume(200,800,0,0,16384)==253);
+    assert(audio_world_volume(200,800,0,16384,0)==127);
+    assert(audio_world_volume(300,0,0,0,16384)==255);
+    check_emitter_voices();
+
     static Uint8 sample[100];
     g_samples[22].data=sample; g_samples[22].length=sizeof(sample);
     for(int nearer_first=0;nearer_first<2;nearer_first++) {
         memset(g_channels,0,sizeof(g_channels));
         audio_begin_frame();
-        audio_queue_sample(22,nearer_first?251:59);
+        audio_queue_sample(22,nearer_first?251:59,1);
         g_channels[0].position=12;
-        audio_queue_sample(22,nearer_first?59:251);
+        audio_queue_sample(22,nearer_first?59:251,2);
         assert(g_channels[0].volume==251 && g_channels[0].position==12);
+        assert(g_channels[0].emitter_id==(nearer_first?1:2));
         assert(channel_is_free(&g_channels[1]));
         audio_begin_frame();
-        audio_queue_sample(22,59);
+        audio_queue_sample(22,59,3);
         assert(g_channels[1].volume==59 && g_channels[1].position==0);
     }
-    puts("PASS: smooth fire-spout distance curve; simultaneous emitters keep loudest burst without restarting");
+    puts("PASS: smooth Amiga view-space falloff, one voice per emitter, loudest simultaneous burst");
     int rates[]={8007,48000};
     for(int r=0;r<2;r++) {
         int rate=rates[r];

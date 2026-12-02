@@ -10,6 +10,11 @@ void audio_play_sample(int sample, int volume)
     (void)volume;
     if (sample == 9) attacks++;
 }
+void audio_play_sfx(int sample, int volume, int emitter)
+{
+    (void)emitter;
+    audio_play_sample(sample, volume);
+}
 
 static GameState state;
 static GameObject objects[3];

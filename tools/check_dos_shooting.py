@@ -30,7 +30,7 @@ def main():
                '-include', 'src/platform/dos/math_compat.h',
                'tests/feedback_shooting.c', 'src/math_tables.c', 'src/game_data.c',
                'src/objects.c', 'src/level.c', 'src/movement.c', 'src/visibility.c',
-               'src/logging.c', '-lm', '-lemu', '-o', str(work / 'SHOOT.EXE')]
+               'src/audio_spatial.c', 'src/logging.c', '-lm', '-lemu', '-o', str(work / 'SHOOT.EXE')]
     build_log = work / 'build.log'
     with build_log.open('w') as log:
         result = subprocess.run(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
