@@ -816,6 +816,16 @@ static int32_t apply_friction(int32_t val, int shift)
     }
 }
 
+static void player_reset_standing_stance(PlayerState *plr)
+{
+    plr->ducked = 0;
+    plr->p_ducked = 0;
+    plr->height = PLAYER_HEIGHT;
+    plr->p_height = PLAYER_HEIGHT;
+    plr->s_height = PLAYER_HEIGHT;
+    plr->s_targheight = PLAYER_HEIGHT;
+}
+
 /* -----------------------------------------------------------------------
  * PLR1_alwayskeys - Keys checked regardless of control mode
  *
@@ -3111,6 +3121,15 @@ static bool player_apply_pending_full_save_after_level_load(GameState *state)
         state->level.other_nasty_data = NULL;
     }
 
+    /* Older level-entry saves can carry the previous level's duck flag with
+     * both simulation heights reset to standing. A crouch targets PLAYER_CROUCHED. */
+    PlayerState *players[] = {&state->plr1, &state->plr2};
+    for (size_t i = 0; i < sizeof(players) / sizeof(players[0]); i++) {
+        PlayerState *plr = players[i];
+        if (plr->ducked && plr->s_height == PLAYER_HEIGHT && plr->s_targheight == PLAYER_HEIGHT)
+            player_reset_standing_stance(plr);
+    }
+
     state->debug_f9_need_level_reload = false;
     state->f9_pending_apply_save = false;
 
@@ -3564,6 +3583,10 @@ bool player_read_autosave_info(int slot, PlayerAutosaveInfo *info)
 
 void player_init_from_level(GameState *state)
 {
+    /* AB3DI.s resets the heights and clears both duck flags at level entry. */
+    player_reset_standing_stance(&state->plr1);
+    player_reset_standing_stance(&state->plr2);
+
     /* Default values */
     state->plr1.xoff = 0;
     state->plr1.zoff = 0;
@@ -3571,8 +3594,6 @@ void player_init_from_level(GameState *state)
     state->plr1.s_xoff = 0;
     state->plr1.s_zoff = 0;
     state->plr1.s_yoff = -PLAYER_HEIGHT;
-    state->plr1.s_height = PLAYER_HEIGHT;
-    state->plr1.s_targheight = PLAYER_HEIGHT;
 
     state->plr2.xoff = 0;
     state->plr2.zoff = 0;
@@ -3580,8 +3601,6 @@ void player_init_from_level(GameState *state)
     state->plr2.s_xoff = 0;
     state->plr2.s_zoff = 0;
     state->plr2.s_yoff = -PLAYER_HEIGHT;
-    state->plr2.s_height = PLAYER_HEIGHT;
-    state->plr2.s_targheight = PLAYER_HEIGHT;
 
     if (state->level.data) {
         /* Parse start positions from level data header (Amiga format).

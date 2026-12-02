@@ -774,3 +774,16 @@ about 8 dB more RMS level than `Shoot.dm` at equal gain.
 The audio, enemy, shared-ammo and DOS mixer regressions cover falloff, kill
 voice replacement, and weapon gain. A full Amiga gameplay listening comparison
 remains open.
+
+## Starting a level after crouching
+
+`AB3DI.s` initializes both player heights to standing and clears the crouch
+flags before the level starts. The port now also resets the live and
+per-frame stance before writing the transition autosave. Loading a full save
+with a carried-over crouch flag and both simulation heights already set to
+standing repairs that combination. A save made during a crouch retains its
+height and target.
+
+`python tools/check_feedback.py --only level_start` uses the authored level 3
+spawns. It reproduces the stale crouch flag before the fix and verifies both
+players at entry, new and old autosaves, and a crouched quicksave.
