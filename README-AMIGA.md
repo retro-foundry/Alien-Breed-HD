@@ -221,6 +221,62 @@ benchmark, with 360 of 360 frames drawn directly into RTG pages. Paula reported
 no underruns or errors. Rendering time varies with scene complexity and real
 RTG hardware performance.
 
+### Billboard profiling
+
+The Amiga renderer caches each billboard's room membership by its exact
+world-space segment and source room. Cache hits preserve the original portal
+walk's room ordering. Moving or rotating billboards recalculate membership
+when the segment changes, and level loads and scene resets invalidate the
+cache. Native sprite palettes are converted before gameplay. Sprite columns
+use a 68060 packed-word or decoded-texel loop, and opaque sprite rows use
+aligned block copies. The bounded projection path retains the original
+integer quotient.
+
+The following measurements use the 50 MHz cycle-timed 68060, 40 MB Fast RAM,
+native 320x240 RGB565PC, and the same combat-route parameters with coarse
+profiling enabled. Room indexing includes the per-frame object index setup.
+Geometric billboard clipping is included in billboard drawing time.
+
+| Cost | Level 1 previous / current | Level 2 previous / current |
+| --- | ---: | ---: |
+| Mean room indexing | 0.619 / 0.390 ms | 1.594 / 0.658 ms |
+| Maximum room indexing | 3.903 / 2.934 ms | 2.420 / 1.504 ms |
+| Mean billboard drawing | 0.327 / 0.267 ms | 0.532 / 0.546 ms |
+| Maximum billboard drawing | 3.015 / 2.567 ms | 5.224 / 4.959 ms |
+
+Level 1 runs for 720 frames and Level 2 for 360 frames. The routes use
+real elapsed simulation time, so the exact camera positions and sprite
+coverage differ between builds. The cache reused 75% of eligible Level 1
+room memberships and 97% in Level 2. In the new Level 1 slowest profiled
+frame, wall and floor work took 26.9 ms combined, and billboard drawing
+plus room indexing took 0.84 ms.
+
+Without coarse profiling, the 720-frame Level 1 combat route improves
+from 44.5 to 45.3 FPS at 320x240 and from 43.5 to 44.4 FPS at 320x256.
+
+| Route | Frames over 33.3 ms, previous / current | Slowest steady frame, previous / current | Lowest HUD FPS |
+| --- | ---: | ---: | ---: |
+| 320x240 combat | 86 / 53 | 38.8 / 37.3 ms | 28 |
+| 320x256 combat | 141 / 103 | 39.3 / 38.5 ms | 28 |
+
+The 360-frame Level 2 combat route improves from 4.339 to 3.952 seconds.
+Every frame stays below 33.3 ms, with a 22.1 ms slowest steady frame and
+a minimum HUD sample of 49 FPS.
+
+All three routes completed with zero steady frames above 50 ms, direct RTG
+rendering and zero Paula underruns or errors. Complex scenes still fall
+below the 30 FPS target.
+
+The standalone m68k comparison passed 4096 packed and decoded sprite
+column cases, 512 sprite rectangles and 32768 projection cases, including
+transparent pixels, clipped strips, different framebuffer strides and
+unaligned packed sources. The existing wall, floor, sky and division
+comparisons passed as well. The two 220-frame gameplay verification
+routes matched 10433 cached room memberships, 313 sprite rectangles
+and 1742 portal geometry queries. Level 1 also matched 2387 native wall
+strips, 59669 floor rows and 11258 floor edges. The desktop Release
+build succeeded.
+
 ## Building
 
 Use CMake, Ninja, Python 3, FFmpeg with libopenmpt, and
