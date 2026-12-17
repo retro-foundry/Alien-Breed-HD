@@ -95,6 +95,7 @@ static int resolve_lgr_entry_zone_id(const LevelState *level, int16_t entry_word
  * viewer only through these portal-side decisions. Recheck the decisions
  * taken by its previous traversal before repeating the linked-list sorts. */
 enum { AMIGA_ORDER_SIDE_LIMIT=2048 };
+/* Each entry packs the nonnegative line index and the positive-side bit. */
 static uint16_t amiga_order_sides[AMIGA_ORDER_SIDE_LIMIT];
 static unsigned amiga_order_side_count;
 static const uint8_t *amiga_order_floor_lines,*amiga_order_graph;

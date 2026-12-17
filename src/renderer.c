@@ -4459,7 +4459,7 @@ static void renderer_amiga_release_floor_rows(void)
 }
 
 /* Reserve only the active view's scanlines in Fast RAM. Keep the exact
- * distance and UV math together in the cache line used by a row lookup. */
+ * distance and UV math together in the record used by a row lookup. */
 static void renderer_amiga_prepare_floor_rows(int height)
 {
     unsigned capacity=height>=0 && height<AMIGA_FLOOR_CACHE_ROWS?(unsigned)height+1:0;

@@ -55,11 +55,15 @@ when using an RTG board whose video memory is slower for CPU rendering.
 exercises walking, turning, damage flashes and sustained firing. Omit
 `--fire` for the movement route. The benchmark accumulates frame latency
 in memory and reports the 95th and 99th percentile frame times, slowest
-frame, and number of frames over the 33.3 ms target at the end.
+frame, and number of frames over the 33.3 ms target at the end. It also
+reports the slowest steady gameplay frame and counts over 50 ms and
+66.7 ms, excluding the two cold frames hidden at ordinary level entry.
 `--no-gun-cache` permits a same-build comparison of weapon animation costs.
 `--verify-gun-cache` compares all retained weapon frames to the original
 scaled draws. `--verify-floor-math` and `--verify-native-walls` compare the
 native calculations and wall pixels with their reference paths.
+`--verify-zone-order` recalculates reused room orders and compares them
+with the full portal-side sorting algorithm.
 
 Use `--benchmark 1 --level 1 --verify-water-filter --width 320 --height 240 --depth 16`
 to exercise the original Level A water surface, with Paula playback in each
@@ -113,9 +117,21 @@ The 300-frame stationary benchmark at 320x240 had a 30 ms
 The updated build also completed a Level 1 walking benchmark with
 24 MB Fast RAM and the optional wall and weapon caches disabled.
 
-The combat hitches are shorter. The 30 FPS minimum remains unmet in
-complex scenes, and the benchmark includes the first cold rendering
-frame before the level's normal hidden startup frames.
+A further 68060 pass keeps wider wall projections in bounded 32-bit
+arithmetic, retains compiled sampling maps across transient misses and
+writes repeated magnified wall samples in groups of eight. The room order
+is reused when all previously evaluated portal sides have the same sign.
+The floor scanline cache reserves storage for the selected view height,
+saving roughly 700 KiB of Fast RAM at 320x240.
+
+| 720-frame Level 1 route, 320x240 | Previous average | Current average | Previous / current 99th percentile | Previous / current frames over 33.3 ms | Current slowest steady frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Movement and damage flashes | 38.0 FPS | 39.5 FPS | 41 / 39 ms | 207 / 166 | 40.4 ms |
+| Movement, firing and damage flashes | 38.0 FPS | 39.4 FPS | 40 / 40 ms | 222 / 203 | 40.7 ms |
+
+Neither current 320x240 route had a steady frame over 50 ms. The 30 FPS
+minimum remains unmet in complex scenes. The slowest benchmark frames
+overall occurred during the cold startup at 57.1 ms and 62.1 ms, respectively.
 
 The renderer retains native-resolution geometry, texture sampling, sprite
 clipping and 50 Hz gameplay simulation. It reuses exact opaque terrain groups
