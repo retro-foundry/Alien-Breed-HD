@@ -75,7 +75,9 @@ enum {
     INGAME_OPTIONS_MENU_MOUSE_LOOK,
     INGAME_OPTIONS_MENU_INVERT_MOUSE,
     INGAME_OPTIONS_MENU_CROSSHAIR,
+#ifndef AB3D_AMIGA
     INGAME_OPTIONS_MENU_GAMEPAD_TURN,
+#endif
     INGAME_OPTIONS_MENU_RUN_DEFAULT,
     INGAME_OPTIONS_MENU_RUN_SPEED,
     INGAME_OPTIONS_MENU_FPS_COUNTER,
@@ -104,9 +106,11 @@ enum {
 #define INGAME_MENU_SFX_ACCEPT 11
 #define INGAME_MENU_SFX_VOLUME 50
 #define INGAME_MENU_VOLUME_STEP 10
+#ifndef AB3D_AMIGA
 #define INGAME_MENU_GAMEPAD_TURN_STEP 25
 #define INGAME_MENU_GAMEPAD_TURN_MIN 25
 #define INGAME_MENU_GAMEPAD_TURN_MAX 800
+#endif
 
 /* Maximum frame count before clamping */
 #define MAX_TEMP_FRAMES 15
@@ -756,6 +760,7 @@ static void game_loop_adjust_crosshair(GameState *state,
     game_loop_draw_ingame_menu(state, ctx);
 }
 
+#ifndef AB3D_AMIGA
 static void game_loop_adjust_gamepad_turn_speed(GameState *state,
                                                 GameLoopCtx *ctx,
                                                 int delta,
@@ -782,6 +787,7 @@ static void game_loop_adjust_gamepad_turn_speed(GameState *state,
     game_loop_pause_timing(state, ctx);
     game_loop_draw_ingame_menu(state, ctx);
 }
+#endif
 
 static void game_loop_adjust_run_speed(GameState *state,
                                        GameLoopCtx *ctx,
@@ -889,68 +895,68 @@ static void game_loop_draw_ingame_menu(GameState *state, const GameLoopCtx *ctx)
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_MOUSE_LOOK) ?
                  '>' : ' ',
                  (state && state->cfg_mouse_look) ? "ON" : "OFF");
-        display_draw_line_of_text(line, 2);
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_MOUSE_LOOK + 2);
 
         snprintf(line, sizeof(line), "%c INVERT MOUSE : %s",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_INVERT_MOUSE) ?
                  '>' : ' ',
                  (state && state->cfg_mouse_look_invert_y) ? "ON" : "OFF");
-        display_draw_line_of_text(line, 3);
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_INVERT_MOUSE + 2);
 
         snprintf(line, sizeof(line), "%c CROSSHAIR    : %s",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_CROSSHAIR) ?
                  '>' : ' ',
                  state ? game_loop_crosshair_label(state->cfg_crosshair_colour) :
                  "OFF");
-        display_draw_line_of_text(line, 4);
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_CROSSHAIR + 2);
 
+#ifndef AB3D_AMIGA
         snprintf(line, sizeof(line), "%c GAMEPAD TURN : %3d%%",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_GAMEPAD_TURN) ?
                  '>' : ' ',
                  state ? (int)state->cfg_gamepad_look_speed : 100);
-        display_draw_line_of_text(line, 5);
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_GAMEPAD_TURN + 2);
+#endif
 
         snprintf(line, sizeof(line), "%c RUN DEFAULT  : %s",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_RUN_DEFAULT) ?
                  '>' : ' ',
                  (state && state->cfg_run_default) ? "ON" : "OFF");
-        display_draw_line_of_text(line, 6);
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_RUN_DEFAULT + 2);
 
         snprintf(line, sizeof(line), "%c RUN SPEED    : %3d%%",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_RUN_SPEED) ?
                  '>' : ' ',
                  state ? (int)state->cfg_run_speed : RUN_SPEED_PERCENT_DEFAULT);
-        display_draw_line_of_text(line, 7);
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_RUN_SPEED + 2);
 
         snprintf(line, sizeof(line), "%c FPS COUNTER  : %s",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_FPS_COUNTER) ?
                  '>' : ' ',
                  (state && state->cfg_show_fps) ? "ON" : "OFF");
-        display_draw_line_of_text(line, 8);
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_FPS_COUNTER + 2);
 
         snprintf(line, sizeof(line), "%c VOLUME       : %3d%%",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_VOLUME) ?
                  '>' : ' ',
                  state ? (int)state->cfg_volume : 100);
-        display_draw_line_of_text(line, 9);
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_VOLUME + 2);
 
         snprintf(line, sizeof(line), "%c HUD          : %s",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_HUD_STYLE) ?
                  '>' : ' ',
                  (!state || state->cfg_hud_bars) ? "BARS" : "NUMBERS");
-        display_draw_line_of_text(line, 10);
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_HUD_STYLE + 2);
 
-        int back_line = 11;
 #ifdef AB3D_DOS
         snprintf(line, sizeof(line), "%c SCREEN SIZE  : %3d%%",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_SCREEN_SIZE) ? '>' : ' ',
                  state ? (int)state->cfg_dos_screen_size : DOS_SCREEN_SIZE_DEFAULT);
-        display_draw_line_of_text(line, 11);
-        back_line = 12;
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_SCREEN_SIZE + 2);
 #endif
         display_draw_line_of_text(
             (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_BACK) ?
-            "> BACK" : "  BACK", back_line);
+            "> BACK" : "  BACK", INGAME_OPTIONS_MENU_BACK + 2);
         game_loop_present_menu(state, ctx);
         return;
     }
@@ -1172,6 +1178,7 @@ static void game_loop_select_options_menu_item(GameState *state, GameLoopCtx *ct
         settings_save_menu_options(state);
         break;
 
+#ifndef AB3D_AMIGA
     case INGAME_OPTIONS_MENU_GAMEPAD_TURN:
         {
             int speed = (int)state->cfg_gamepad_look_speed +
@@ -1182,6 +1189,7 @@ static void game_loop_select_options_menu_item(GameState *state, GameLoopCtx *ct
         }
         settings_save_menu_options(state);
         break;
+#endif
 
     case INGAME_OPTIONS_MENU_RUN_SPEED:
         game_loop_adjust_run_speed(state, ctx, RUN_SPEED_PERCENT_STEP, 1);
@@ -1454,6 +1462,7 @@ static int game_loop_update_ingame_menu(GameState *state, GameLoopCtx *ctx)
             game_loop_clear_queued_actions();
             return 1;
 
+#ifndef AB3D_AMIGA
         case INGAME_OPTIONS_MENU_GAMEPAD_TURN:
             if (menu_left) delta -= INGAME_MENU_GAMEPAD_TURN_STEP;
             if (menu_right) delta += INGAME_MENU_GAMEPAD_TURN_STEP;
@@ -1461,6 +1470,7 @@ static int game_loop_update_ingame_menu(GameState *state, GameLoopCtx *ctx)
                 game_loop_adjust_gamepad_turn_speed(state, ctx, delta, 0);
             game_loop_clear_queued_actions();
             return 1;
+#endif
 
         case INGAME_OPTIONS_MENU_VOLUME:
             if (menu_left) delta -= INGAME_MENU_VOLUME_STEP;
