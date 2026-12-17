@@ -68,6 +68,13 @@ static uint64_t upload_wait_ticks, upload_copy_ticks, upload_flip_ticks;
 static unsigned upload_count, direct_count;
 static uint64_t sample_ticks[AMIGA_STAGE_COUNT],sample_render_ticks;
 static unsigned sample_render_count,sample_direct_count;
+/* Accumulate benchmark latency in memory. Writing a log during each timed
+ * sample can itself introduce a hitch on an Amiga filesystem. */
+static unsigned frame_time_histogram[256],frame_time_count,frames_over_33ms;
+static uint64_t worst_frame_ticks,worst_frame_render,worst_frame_present;
+static uint64_t frame_render_ticks,frame_present_ticks;
+static int worst_frame_zone,worst_frame_angle;
+static int32_t worst_frame_x,worst_frame_z;
 
 void amiga_parse_args(int argc, char **argv)
 {
@@ -215,6 +222,39 @@ void amiga_yield_game_task(void)
 bool amiga_profile_active(void) { return amiga_benchmark_frames>0 || profile_render || amiga_coarse_profile; }
 void amiga_record_render(uint64_t elapsed_ticks) { render_ticks += elapsed_ticks; ++render_count; }
 void amiga_record_present(uint64_t elapsed_ticks) { present_ticks += elapsed_ticks; ++present_count; }
+void amiga_record_frame_time(const GameState *state,uint64_t ticks)
+{
+    uint64_t ms=ticks*1000/clock_frequency;
+    ++frame_time_histogram[ms<255?(unsigned)ms:255];
+    ++frame_time_count;
+    if(ticks*30>clock_frequency)++frames_over_33ms;
+    if(ticks>worst_frame_ticks) {
+        worst_frame_ticks=ticks;
+        worst_frame_render=render_ticks-frame_render_ticks;
+        worst_frame_present=present_ticks-frame_present_ticks;
+        worst_frame_zone=state->plr1.zone;
+        worst_frame_angle=state->plr1.angpos;
+        worst_frame_x=state->plr1.xoff;
+        worst_frame_z=state->plr1.zoff;
+    }
+    frame_render_ticks=render_ticks;
+    frame_present_ticks=present_ticks;
+}
+
+static unsigned amiga_frame_percentile_ms(unsigned percentile)
+{
+    unsigned rank=(unsigned)(((uint64_t)frame_time_count*percentile+99)/100);
+    unsigned total=0;
+    for(unsigned i=0;i<256;++i) {
+        total+=frame_time_histogram[i];
+        if(total>=rank) {
+            if(i<255)return i+1;
+            return (unsigned)((worst_frame_ticks*1000+clock_frequency-1)/clock_frequency);
+        }
+    }
+    return 256;
+}
+
 void amiga_profile_stage(unsigned stage,uint64_t start)
 {
     coarse_ticks[stage]+=SDL_GetPerformanceCounter()-start;
@@ -229,6 +269,10 @@ void amiga_reset_profile(void)
     memset(sample_ticks, 0, sizeof sample_ticks);
     sample_render_ticks=0;
     sample_render_count=sample_direct_count=0;
+    memset(frame_time_histogram,0,sizeof frame_time_histogram);
+    frame_time_count=frames_over_33ms=0;
+    worst_frame_ticks=worst_frame_render=worst_frame_present=0;
+    frame_render_ticks=frame_present_ticks=0;
 }
 /* Record the same 250 ms measurement used by the on-screen FPS counter.
  * Without coarse profiling this adds no timing calls to the raster loops. */
@@ -257,6 +301,14 @@ void amiga_report_fps_sample(const GameState *state,unsigned frames,uint64_t tic
 }
 void amiga_report_profile(void)
 {
+    if(frame_time_count) {
+        printf("[RTG LATENCY] frames=%u over_33.3ms=%u p95<=%u ms p99<=%u ms worst=%lu us render=%lu us present=%lu us zone=%d pos=(%ld,%ld) angle=%d\n",
+            frame_time_count,frames_over_33ms,amiga_frame_percentile_ms(95),amiga_frame_percentile_ms(99),
+            (unsigned long)(worst_frame_ticks*1000000/clock_frequency),
+            (unsigned long)(worst_frame_render*1000000/clock_frequency),
+            (unsigned long)(worst_frame_present*1000000/clock_frequency),
+            worst_frame_zone,(long)worst_frame_x,(long)worst_frame_z,worst_frame_angle);
+    }
     printf("[RTG PROFILE] render=%lu us/frame (%u), present=%lu us/frame (%u)\n",
            (unsigned long)(render_count && clock_frequency ? render_ticks*1000000/((uint64_t)render_count*clock_frequency) : 0), render_count,
            (unsigned long)(present_count && clock_frequency ? present_ticks*1000000/((uint64_t)present_count*clock_frequency) : 0), present_count);

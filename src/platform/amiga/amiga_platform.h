@@ -57,6 +57,7 @@ uint64_t amiga_clock_us(void);
 bool amiga_profile_active(void);
 void amiga_record_render(uint64_t elapsed_ticks);
 void amiga_record_present(uint64_t elapsed_ticks);
+void amiga_record_frame_time(const GameState *state,uint64_t ticks);
 void amiga_reset_profile(void);
 void amiga_report_profile(void);
 void amiga_report_fps_sample(const GameState *state,unsigned frames,uint64_t ticks,uint64_t slowest);

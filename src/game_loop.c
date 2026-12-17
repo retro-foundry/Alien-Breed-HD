@@ -1932,10 +1932,11 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
         {
             Uint64 fps_now = SDL_GetPerformanceCounter();
 #ifdef AB3D_AMIGA
-            if(amiga_fps_log) {
+            if(amiga_fps_log || amiga_benchmark_frames>0) {
                 Uint64 frame_ticks=fps_now-ctx->fps_last_frame_counter;
                 if(frame_ticks>ctx->fps_slowest_frame)ctx->fps_slowest_frame=frame_ticks;
                 ctx->fps_last_frame_counter=fps_now;
+                if(amiga_benchmark_frames>0)amiga_record_frame_time(state,frame_ticks);
             }
 #endif
             Uint64 fps_freq = SDL_GetPerformanceFrequency();
