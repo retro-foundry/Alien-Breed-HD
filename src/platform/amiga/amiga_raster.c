@@ -54,7 +54,7 @@ static WallShadeKey shade_keys[SHADE_SLOTS];
 static uint8_t row_victim[MAP_SLOTS/2],shade_victim[SHADE_SLOTS/2];
 static uint8_t *row_offsets;
 static uint16_t *shade_colors;
-static unsigned mapped_pixels,mapped_pair_pixels,compiled_pixels,compiled_maps;
+static unsigned mapped_pixels,mapped_pair_pixels,compiled_pixels,compiled_maps,magnified_pixels;
 static uint16_t *wall_code;
 static WallRowMap *last_compiled_map;
 static const uint16_t *last_compiled_code;
@@ -237,6 +237,51 @@ bool amiga_raster_wall_mapped_pair(uint16_t *dst,unsigned count,unsigned stride,
     return true;
 }
 
+/* Close walls can repeat a single source texel over many screen rows.
+ * Advance by exact carry boundaries and write eight repeated words at a
+ * time, avoiding the per-pixel fractional addition in the general loop. */
+void amiga_raster_wall_magnified_320(uint16_t *dst,unsigned count,const uint8_t *column,
+    const uint16_t *palette,uint32_t y,uint32_t dy,unsigned mask)
+{
+    magnified_pixels+=count;
+    unsigned row=(y>>16)&mask,run=count,base=0,remainder=0,phase=0;
+    if(dy) {
+        base=65536u/dy;
+        remainder=65536u-base*dy;
+        unsigned fraction=y&65535;
+        run=(65536u-fraction+dy-1)/dy;
+        phase=fraction+run*dy-65536u;
+    }
+    while(count) {
+        if(run>count)run=count;
+        unsigned color=palette[column[row]],groups=run/8,tail=run&7;
+        if(groups) {
+            --groups;
+            __asm__ volatile(
+                "1: move.w %[color],(%[dst])\n\t"
+                "move.w %[color],640(%[dst])\n\t"
+                "move.w %[color],1280(%[dst])\n\t"
+                "move.w %[color],1920(%[dst])\n\t"
+                "move.w %[color],2560(%[dst])\n\t"
+                "move.w %[color],3200(%[dst])\n\t"
+                "move.w %[color],3840(%[dst])\n\t"
+                "move.w %[color],4480(%[dst])\n\t"
+                "lea 5120(%[dst]),%[dst]\n\tdbra %[groups],1b"
+                : [dst] "+&a"(dst),[groups] "+&d"(groups) : [color] "d"(color) : "cc","memory");
+        }
+        if(tail) {
+            --tail;
+            __asm__ volatile("1: move.w %[color],(%[dst])\n\tlea 640(%[dst]),%[dst]\n\tdbra %[tail],1b"
+                : [dst] "+&a"(dst),[tail] "+&d"(tail) : [color] "d"(color) : "cc","memory");
+        }
+        count-=run;
+        row=(row+1)&mask;
+        run=base;
+        if(phase<remainder){++run;phase+=dy;}
+        phase-=remainder;
+    }
+}
+
 void amiga_raster_wall_mapped(uint16_t *dst,unsigned count,unsigned stride,
     const uint8_t *column,const uint16_t *palette,uint32_t y,uint32_t dy,unsigned mask)
 {
@@ -294,7 +339,7 @@ static void amiga_wall_cache_reset(void)
     memset(row_victim,0,sizeof row_victim);
     memset(row_pending,0,sizeof row_pending);
     memset(shade_victim,0,sizeof shade_victim);
-    mapped_pixels=mapped_pair_pixels=compiled_pixels=compiled_maps=0;
+    mapped_pixels=mapped_pair_pixels=compiled_pixels=compiled_maps=magnified_pixels=0;
 }
 
 /* Read four consecutive cached samples and scatter them down one column.
@@ -394,6 +439,7 @@ void amiga_raster_report_cache(void)
            wall_cache_hits,wall_cache_misses,wall_pair_pixels);
     printf("[RTG] Mapped wall pixels=%u paired=%u\n",mapped_pixels,mapped_pair_pixels);
     printf("[RTG] Compiled wall maps=%u pixels=%u\n",compiled_maps,compiled_pixels);
+    printf("[RTG] Magnified grouped wall pixels=%u\n",magnified_pixels);
     report_floor_cache();
 }
 

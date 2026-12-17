@@ -25,6 +25,8 @@ void amiga_prepare_floor_texture(unsigned slot,const uint8_t *texture,const uint
 const AmigaWallTexture *amiga_wall_texture_lookup(const uint8_t *source);
 const AmigaFloorShade *amiga_floor_texture_lookup(const uint8_t *texture,const uint8_t *palette);
 
+void amiga_raster_wall_magnified_320(uint16_t *dst,unsigned count,const uint8_t *column,
+    const uint16_t *palette,uint32_t y,uint32_t dy,unsigned mask);
 void amiga_raster_wall_cached(uint16_t *dst,unsigned count,unsigned stride,
     const uint8_t *column,const uint16_t *palette,uint32_t y,uint32_t dy,unsigned mask);
 void amiga_raster_wall_mapped(uint16_t *dst,unsigned count,unsigned stride,
@@ -152,6 +154,10 @@ static inline void amiga_raster_wall_decoded(uint16_t *dst,unsigned count,unsign
     const uint8_t *column,const uint16_t *palette,uint32_t y,uint32_t dy,unsigned mask)
 {
     if(!count)return;
+    if(stride==320 && count>=32 && dy<=8192) {
+        amiga_raster_wall_magnified_320(dst,count,column,palette,y,dy,mask);
+        return;
+    }
     unsigned row,texel=0;
     --count;
     stride*=2;
