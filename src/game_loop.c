@@ -303,11 +303,25 @@ static void game_loop_prepare_zone_order(GameState *state,GameLoopCtx *ctx)
         int32_t move_dz = (state->mode == MODE_SLAVE) ?
                           (int32_t)state->zdiff2 : (int32_t)state->zdiff1;
 #ifdef AB3D_AMIGA
-        /* order_zones uses the authored graph, integer position and portal
-         * sides. The viewing angle and motion arguments are unused. */
-        if(ctx->order_valid && ctx->ordered_graph==lgr_ptr &&
-           ctx->ordered_x==view_x && ctx->ordered_z==view_z && ctx->ordered_zone==view_plr->zone)
+        /* The viewing angle and motion arguments are unused. A changed
+         * position can retain the same painter order if every previously
+         * evaluated portal side still has the same sign. */
+        bool same_graph=ctx->order_valid && ctx->ordered_graph==lgr_ptr &&
+            ctx->ordered_zone==view_plr->zone;
+        bool same_position=ctx->ordered_x==view_x && ctx->ordered_z==view_z;
+        bool reuse=same_graph && (same_position ||
+            amiga_order_same_sides(&state->level,lgr_ptr,view_x,view_z));
+        if(reuse && !same_position)++amiga_order_side_reuses;
+        if(reuse && !amiga_verify_zone_order) {
+            ctx->ordered_x=(int16_t)view_x;
+            ctx->ordered_z=(int16_t)view_z;
             return;
+        }
+        ZoneOrder previous;
+        if(reuse) {
+            previous.count=state->zone_order_count;
+            memcpy(previous.zones,state->zone_order_zones,previous.count*sizeof(int16_t));
+        }
         ctx->ordered_graph=lgr_ptr;
         ctx->ordered_x=(int16_t)view_x;
         ctx->ordered_z=(int16_t)view_z;
@@ -325,6 +339,17 @@ static void game_loop_prepare_zone_order(GameState *state,GameLoopCtx *ctx)
                (size_t)(zo.count < 256 ? zo.count : 256) * sizeof(int16_t));
         state->zone_order_count = zo.count;
         apply_zone_order_workaround_level8_zone49(state, view_plr);
+#ifdef AB3D_AMIGA
+        if(reuse) {
+            if(previous.count!=state->zone_order_count ||
+               memcmp(previous.zones,state->zone_order_zones,previous.count*sizeof(int16_t))) {
+                fprintf(stderr,"Cached zone order mismatch at (%ld,%ld) zone %d\n",
+                    (long)view_x,(long)view_z,view_plr->zone);
+                exit(1);
+            }
+            ++amiga_order_reuses_verified;
+        }
+#endif
         state->view_list_of_graph_rooms = lgr_ptr;
     }
 }

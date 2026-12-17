@@ -64,6 +64,8 @@ bool amiga_static_scene_cache=true;
 bool amiga_verify_scene_cache;
 bool amiga_verify_native_walls;
 bool amiga_verify_floor_math;
+bool amiga_verify_zone_order;
+unsigned amiga_order_side_reuses,amiga_order_reuses_verified;
 static uint64_t coarse_ticks[AMIGA_STAGE_COUNT];
 static bool p96_copy = true;
 static uint64_t render_ticks, present_ticks;
@@ -79,6 +81,11 @@ static uint64_t worst_frame_ticks,worst_frame_render,worst_frame_present;
 static uint64_t frame_render_ticks,frame_present_ticks;
 static int worst_frame_zone,worst_frame_angle;
 static int32_t worst_frame_x,worst_frame_z;
+static uint64_t worst_steady_ticks;
+static unsigned frames_over_50ms,frames_over_66ms;
+static uint64_t steady_stage_ticks[AMIGA_STAGE_COUNT],frame_stage_ticks[AMIGA_STAGE_COUNT];
+static int steady_zone,steady_angle;
+static int32_t steady_x,steady_z;
 
 void amiga_parse_args(int argc, char **argv)
 {
@@ -95,6 +102,7 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--verify-static-scene-cache") == 0) amiga_verify_scene_cache = true;
         else if (strcmp(argv[i], "--verify-native-walls") == 0) amiga_verify_native_walls = true;
         else if (strcmp(argv[i], "--verify-floor-math") == 0) amiga_verify_floor_math = true;
+        else if (strcmp(argv[i], "--verify-zone-order") == 0) amiga_verify_zone_order = true;
         else if (strcmp(argv[i], "--turn") == 0) amiga_benchmark_turn = true;
         else if (strcmp(argv[i], "--walk") == 0) amiga_benchmark_walk = true;
         else if (strcmp(argv[i], "--route") == 0) amiga_benchmark_route = true;
@@ -236,6 +244,21 @@ void amiga_record_frame_time(const GameState *state,uint64_t ticks)
     ++frame_time_histogram[ms<255?(unsigned)ms:255];
     ++frame_time_count;
     if(ticks*30>clock_frequency)++frames_over_33ms;
+    /* Normal level transitions suppress the first two rendered frames. */
+    if(frame_time_count>2) {
+        if(ticks*20>clock_frequency)++frames_over_50ms;
+        if(ticks*15>clock_frequency)++frames_over_66ms;
+    }
+    if(frame_time_count>2 && ticks>worst_steady_ticks) {
+        worst_steady_ticks=ticks;
+        steady_zone=state->plr1.zone;
+        steady_angle=state->plr1.angpos;
+        steady_x=state->plr1.xoff;
+        steady_z=state->plr1.zoff;
+        if(amiga_coarse_profile)for(unsigned i=0;i<AMIGA_STAGE_COUNT;++i)
+            steady_stage_ticks[i]=coarse_ticks[i]-frame_stage_ticks[i];
+    }
+    if(amiga_coarse_profile)memcpy(frame_stage_ticks,coarse_ticks,sizeof frame_stage_ticks);
     if(ticks>worst_frame_ticks) {
         worst_frame_ticks=ticks;
         worst_frame_render=render_ticks-frame_render_ticks;
@@ -279,6 +302,11 @@ void amiga_reset_profile(void)
     sample_render_count=sample_direct_count=0;
     memset(frame_time_histogram,0,sizeof frame_time_histogram);
     frame_time_count=frames_over_33ms=0;
+    frames_over_50ms=frames_over_66ms=0;
+    amiga_order_side_reuses=amiga_order_reuses_verified=0;
+    worst_steady_ticks=0;
+    memset(frame_stage_ticks,0,sizeof frame_stage_ticks);
+    memset(steady_stage_ticks,0,sizeof steady_stage_ticks);
     worst_frame_ticks=worst_frame_render=worst_frame_present=0;
     frame_render_ticks=frame_present_ticks=0;
 }
@@ -316,6 +344,10 @@ void amiga_report_profile(void)
             (unsigned long)(worst_frame_render*1000000/clock_frequency),
             (unsigned long)(worst_frame_present*1000000/clock_frequency),
             worst_frame_zone,(long)worst_frame_x,(long)worst_frame_z,worst_frame_angle);
+        if(frame_time_count>2)
+            printf("[RTG STEADY] worst=%lu us zone=%d pos=(%ld,%ld) angle=%d over_50ms=%u over_66.7ms=%u (excluding first two frames)\n",
+                (unsigned long)(worst_steady_ticks*1000000/clock_frequency),steady_zone,
+                (long)steady_x,(long)steady_z,steady_angle,frames_over_50ms,frames_over_66ms);
     }
     printf("[RTG PROFILE] render=%lu us/frame (%u), present=%lu us/frame (%u)\n",
            (unsigned long)(render_count && clock_frequency ? render_ticks*1000000/((uint64_t)render_count*clock_frequency) : 0), render_count,
@@ -332,7 +364,11 @@ void amiga_report_profile(void)
         for(unsigned i=0;i<AMIGA_STAGE_COUNT;i++)
             printf("[RTG STAGE] %s=%lu us/frame\n",names[i],
                 (unsigned long)(coarse_ticks[i]*1000000/((uint64_t)render_count*clock_frequency)));
+        if(worst_steady_ticks)for(unsigned i=0;i<AMIGA_STAGE_COUNT;++i)
+            printf("[RTG SLOW] %s=%lu us\n",names[i],(unsigned long)(steady_stage_ticks[i]*1000000/clock_frequency));
     }
+    printf("[RTG ORDER] moved-position reuses=%u verified=%u\n",
+        amiga_order_side_reuses,amiga_order_reuses_verified);
     amiga_raster_report_cache();
     renderer_amiga_scene_report();
     amiga_audio_report();

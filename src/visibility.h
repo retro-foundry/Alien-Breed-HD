@@ -39,6 +39,9 @@ void order_zones(ZoneOrder *out, const LevelState *level,
                  int32_t move_dx, int32_t move_dz,
                  int viewer_angle,
                  const uint8_t *list_of_graph_rooms);
+#ifdef AB3D_AMIGA
+bool amiga_order_same_sides(const LevelState *level,const uint8_t *graph,int32_t x,int32_t z);
+#endif
 
 /*
  * CanItBeSeen - Line-of-sight check between two points.

@@ -90,6 +90,40 @@ static int resolve_lgr_entry_zone_id(const LevelState *level, int16_t entry_word
 #define DOOR_TYPE_ALWAYS_OPEN  4
 #define DOOR_TYPE_NEVER_OPEN  5
 
+#ifdef AB3D_AMIGA
+/* The authored graph stays fixed during a level. OrderZones depends on the
+ * viewer only through these portal-side decisions. Recheck the decisions
+ * taken by its previous traversal before repeating the linked-list sorts. */
+enum { AMIGA_ORDER_SIDE_LIMIT=2048 };
+static uint16_t amiga_order_sides[AMIGA_ORDER_SIDE_LIMIT];
+static unsigned amiga_order_side_count;
+static const uint8_t *amiga_order_floor_lines,*amiga_order_graph;
+
+static inline void amiga_order_record_side(int16_t line,int32_t side)
+{
+    if(amiga_order_side_count>=AMIGA_ORDER_SIDE_LIMIT) {
+        amiga_order_side_count=AMIGA_ORDER_SIDE_LIMIT+1;
+        return;
+    }
+    amiga_order_sides[amiga_order_side_count++]=(uint16_t)line|(side>0?0x8000u:0);
+}
+
+bool amiga_order_same_sides(const LevelState *level,const uint8_t *graph,int32_t x,int32_t z)
+{
+    if(amiga_order_floor_lines!=level->floor_lines || amiga_order_graph!=graph ||
+       amiga_order_side_count>AMIGA_ORDER_SIDE_LIMIT)return false;
+    for(unsigned i=0;i<amiga_order_side_count;++i) {
+        unsigned key=amiga_order_sides[i];
+        const uint8_t *line=level->floor_lines+(key&0x7fff)*FLINE_SIZE;
+        int32_t dx=x-read_be16(line+FLINE_X),dz=z-read_be16(line+FLINE_Z);
+        int32_t side=(int32_t)((uint32_t)(dx*read_be16(line+FLINE_WORD6))-
+                               (uint32_t)(dz*read_be16(line+FLINE_WORD4)));
+        if((side>0)!=((key&0x8000)!=0))return false;
+    }
+    return true;
+}
+#endif
+
 static int resolve_zone_index_from_hint_or_room(const LevelState *level,
                                                 const uint8_t *room,
                                                 int16_t zone_hint)
@@ -195,6 +229,11 @@ void order_zones(ZoneOrder *out, const LevelState *level,
     (void)move_dz;
     (void)viewer_angle;
     out->count = 0;
+#ifdef AB3D_AMIGA
+    amiga_order_side_count=0;
+    amiga_order_floor_lines=level->floor_lines;
+    amiga_order_graph=list_of_graph_rooms;
+#endif
 
     {
         if (!level->data || !level->zone_adds || !level->floor_lines) {
@@ -312,7 +351,12 @@ void order_zones(ZoneOrder *out, const LevelState *level,
                                 d6 |= reg_bit32(b + 1u); /* mark evaluated */
                                 dx = viewer_x - lx;
                                 dz = viewer_z - lz;
+#ifdef AB3D_AMIGA
+                                side=(int32_t)((uint32_t)(dx*word6)-(uint32_t)(dz*word4));
+                                amiga_order_record_side(line_idx,side);
+#else
                                 side = dx * word6 - dz * word4;
+#endif
                                 if (side <= 0) continue;
                                 d6 |= reg_bit32(b + 2u);  /* mustdo */
                             } else {
@@ -373,7 +417,12 @@ void order_zones(ZoneOrder *out, const LevelState *level,
                                 word6 = (int32_t)read_be16(fline + FLINE_WORD6);
                                 dx = viewer_x - lx;
                                 dz = viewer_z - lz;
+#ifdef AB3D_AMIGA
+                                side=(int32_t)((uint32_t)(dx*word6)-(uint32_t)(dz*word4));
+                                amiga_order_record_side(line_idx,side);
+#else
                                 side = dx * word6 - dz * word4;
+#endif
                                 if (side <= 0) continue;
 
                                 conn_node = zone_id_to_node[connect_index];
