@@ -1606,7 +1606,7 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
 {
     if (!state->running) return;
 #ifdef AB3D_AMIGA
-    uint64_t logic_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+    uint64_t logic_start=(amiga_coarse_profile || amiga_benchmark_frames>0)?SDL_GetPerformanceCounter():0;
 #endif
 
     game_log_zone_changes(state);
@@ -1981,10 +1981,11 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
                 if (rounded > 9999) rounded = 9999;
                 state->fps_display = (uint16_t)rounded;
 #ifdef AB3D_AMIGA
+                if(amiga_benchmark_frames>0)amiga_record_hud_fps(state->fps_display);
                 if(amiga_fps_log) {
                     amiga_report_fps_sample(state,ctx->fps_frames_in_sample,fps_dt,ctx->fps_slowest_frame);
-                    ctx->fps_slowest_frame=0;
                 }
+                ctx->fps_slowest_frame=0;
 #endif
                 ctx->fps_sample_start_counter = fps_now;
                 ctx->fps_frames_in_sample = 0;

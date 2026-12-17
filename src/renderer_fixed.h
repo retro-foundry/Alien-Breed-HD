@@ -69,29 +69,45 @@ static inline int32_t renderer_round_shift_away_i32(int32_t value,unsigned shift
     return (value>>shift)+(remainder>=half+(value<0));
 }
 
-/* Exact signed 64/32 division. Most projection/interpolation quotients need
- * one 386 DIV; the high-word step also preserves genuinely wide results.
- * Unlike __divdi3, the divisor's upper word is known to be zero here. */
-static inline int64_t renderer_divide_i64_i32(int64_t numerator, int32_t divisor)
+#ifdef AB3D_AMIGA
+/* Divide the low quotient word using two base-65536 digits. The divisor
+ * has at least 17 bits, and high < divisor. Normalization bounds each
+ * trial quotient to at most two corrections. This uses native 32-bit
+ * division on the 060 even when the original numerator is wide. */
+static inline uint32_t renderer_amiga_divide_low(uint32_t high,uint32_t low,uint32_t divisor)
 {
-#ifdef AB3D_DOS
-    int negative = (numerator < 0) != (divisor < 0);
-    uint64_t magnitude = numerator < 0 ? UINT64_C(0) - (uint64_t)numerator : (uint64_t)numerator;
-    uint32_t denominator = divisor < 0 ? 0u - (uint32_t)divisor : (uint32_t)divisor;
-    uint32_t high = magnitude >> 32, low = magnitude, quotient_high = 0;
-    if (high >= denominator) {
-        quotient_high = high / denominator;
-        high %= denominator;
+    unsigned shift=__builtin_clz(divisor);
+    uint32_t normalized=divisor<<shift;
+    uint32_t v1=normalized>>16,v0=normalized&65535;
+    uint32_t upper=shift?(high<<shift)|(low>>(32-shift)):high;
+    uint32_t lower=low<<shift;
+    uint32_t u1=lower>>16,u0=lower&65535;
+    uint32_t q1=0;
+    if(upper>=v1) {
+        q1=upper/v1;
+        uint32_t remainder=upper-q1*v1;
+        while(q1>=65536u || q1*v0>(remainder<<16)+u1) {
+            --q1;
+            remainder+=v1;
+            if(remainder>=65536u)break;
+        }
     }
-    uint32_t quotient, remainder;
-    __asm__("divl %4" : "=a"(quotient), "=d"(remainder)
-            : "a"(low), "d"(high), "rm"(denominator) : "cc");
-    uint64_t result = ((uint64_t)quotient_high << 32) | quotient;
-    return (int64_t)(negative ? UINT64_C(0) - result : result);
-#elif defined(AB3D_AMIGA)
-    if (numerator >= INT32_MIN && numerator <= INT32_MAX &&
-        !(numerator == INT32_MIN && divisor == -1))
-        return (int32_t)numerator / divisor;
+    uint32_t middle=(upper<<16)+u1-q1*normalized;
+    uint32_t q0=middle/v1;
+    uint32_t remainder=middle-q0*v1;
+    while(q0>=65536u || q0*v0>(remainder<<16)+u0) {
+        --q0;
+        remainder+=v1;
+        if(remainder>=65536u)break;
+    }
+    return (q1<<16)|q0;
+}
+
+/* Keep the rare wide division out of the common narrow projection path.
+ * The same signed quotient is retained for near-plane and large-world
+ * coordinates. */
+static __attribute__((noinline)) int64_t renderer_amiga_divide_wide(int64_t numerator,int32_t divisor)
+{
     int negative = (numerator < 0) != (divisor < 0);
     uint64_t magnitude = numerator < 0 ? -(uint64_t)numerator : (uint64_t)numerator;
     uint32_t denominator = divisor < 0 ? -(uint32_t)divisor : (uint32_t)divisor;
@@ -115,9 +131,41 @@ static inline int64_t renderer_divide_i64_i32(int64_t numerator, int32_t divisor
         uint32_t lower = ((upper % denominator) << 16) | (low & 65535);
         result = ((uint64_t)quotient_high << 32) | (quotient_upper << 16) | (lower / denominator);
     } else {
-        result = magnitude / denominator;
+        uint32_t quotient_high=0;
+        if(high>=denominator) {
+            quotient_high=high/denominator;
+            high-=quotient_high*denominator;
+        }
+        result=((uint64_t)quotient_high<<32)|renderer_amiga_divide_low(high,low,denominator);
     }
     return (int64_t)(negative ? -result : result);
+}
+#endif
+
+/* Exact signed 64/32 division. Most projection/interpolation quotients need
+ * one 386 DIV; the high-word step also preserves genuinely wide results.
+ * Unlike __divdi3, the divisor's upper word is known to be zero here. */
+static inline int64_t renderer_divide_i64_i32(int64_t numerator, int32_t divisor)
+{
+#ifdef AB3D_DOS
+    int negative = (numerator < 0) != (divisor < 0);
+    uint64_t magnitude = numerator < 0 ? UINT64_C(0) - (uint64_t)numerator : (uint64_t)numerator;
+    uint32_t denominator = divisor < 0 ? 0u - (uint32_t)divisor : (uint32_t)divisor;
+    uint32_t high = magnitude >> 32, low = magnitude, quotient_high = 0;
+    if (high >= denominator) {
+        quotient_high = high / denominator;
+        high %= denominator;
+    }
+    uint32_t quotient, remainder;
+    __asm__("divl %4" : "=a"(quotient), "=d"(remainder)
+            : "a"(low), "d"(high), "rm"(denominator) : "cc");
+    uint64_t result = ((uint64_t)quotient_high << 32) | quotient;
+    return (int64_t)(negative ? UINT64_C(0) - result : result);
+#elif defined(AB3D_AMIGA)
+    if (numerator >= INT32_MIN && numerator <= INT32_MAX &&
+        !(numerator == INT32_MIN && divisor == -1))
+        return (int32_t)numerator / divisor;
+    return renderer_amiga_divide_wide(numerator,divisor);
 #else
     return numerator / divisor;
 #endif

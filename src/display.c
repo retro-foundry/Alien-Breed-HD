@@ -5578,6 +5578,7 @@ static void display_draw_display_impl(GameState *state)
     uint64_t start=measure?SDL_GetPerformanceCounter():0;
     RendererPixel *fast_world=g_renderer.cw_buffer;
     bool direct=false;
+    uint64_t history_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
     if(amiga_direct_rtg && display_amiga_canvas_eligible(state,g_renderer.width,g_renderer.height)) {
         bool previous=amiga_render_history_valid(g_window);
         uint16_t *page=amiga_lock_render_page(g_window,fast_world);
@@ -5587,6 +5588,7 @@ static void display_draw_display_impl(GameState *state)
             direct=true;
         } else display_amiga_sync_world();
     } else display_amiga_sync_world();
+    if(history_start)amiga_profile_stage(AMIGA_STAGE_HISTORY,history_start);
 #endif
     renderer_draw_display(state);
 #ifdef AB3D_AMIGA
@@ -5596,7 +5598,7 @@ static void display_draw_display_impl(GameState *state)
     audio_dos_pump();
 #endif
 #ifdef AB3D_AMIGA
-    uint64_t hud_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+    uint64_t hud_start=(amiga_coarse_profile || amiga_benchmark_frames>0)?SDL_GetPerformanceCounter():0;
 #endif
     display_present_cw_frame(state);
 #ifdef AB3D_AMIGA

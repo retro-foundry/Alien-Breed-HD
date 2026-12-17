@@ -14,12 +14,13 @@ typedef struct {
 } AmigaWallTexture;
 
 typedef struct {
-    uint16_t pixels[64*128];
+    uint16_t *pixels;
     bool solid;
 } AmigaFloorShade;
 
 void amiga_raster_release_gameplay_caches(void);
 void amiga_raster_prepare_gameplay_caches(void);
+void amiga_raster_prepare_small_wall_cache(void);
 void amiga_prepare_wall_texture(unsigned slot,const uint8_t *source,size_t bytes);
 void amiga_prepare_floor_texture(unsigned slot,const uint8_t *texture,const uint8_t *palette,unsigned variants);
 const AmigaWallTexture *amiga_wall_texture_lookup(const uint8_t *source);
@@ -84,6 +85,44 @@ static inline void amiga_raster_floor_edge(int16_t *left, int16_t *right,
     int16_t *left_bright, int16_t *right_bright, unsigned count,
     uint32_t x, uint32_t dx, uint32_t bright, uint32_t db)
 {
+    /* Callers prove the complete edge fits signed 16.16. For edges on
+     * one side of zero, the right-edge rounding bias is constant. */
+    if(!count)return;
+    uint32_t last=x+(count-1)*dx;
+    bool positive=x<=0x7fff0000u && last<=0x7fff0000u;
+    if(count>=8 && (positive || ((int32_t)x<=0 && (int32_t)last<=0))) {
+        unsigned rows=count-1,column,shade;
+        unsigned bias=positive?65535:0;
+        if(!left_bright && !right_bright) {
+            __asm__ volatile(
+                "1: move.l %[x],%[column]\n\tswap %[column]\n\t"
+                "cmp.w (%[left])+,%[column]\n\tbge.s 2f\n\tmove.w %[column],-2(%[left])\n\t"
+                "2: move.l %[x],%[column]\n\tadd.l %[bias],%[column]\n\tswap %[column]\n\t"
+                "cmp.w (%[right])+,%[column]\n\tble.s 3f\n\tmove.w %[column],-2(%[right])\n\t"
+                "3: add.l %[dx],%[x]\n\tdbra %[rows],1b"
+                : [left] "+&a"(left),[right] "+&a"(right),[x] "+&d"(x),[rows] "+&d"(rows),
+                  [column] "=&d"(column)
+                : [dx] "d"(dx),[bias] "d"(bias):"cc","memory");
+            return;
+        }
+        if(left_bright && right_bright) {
+            __asm__ volatile(
+                "1: move.l %[bright],%[shade]\n\tswap %[shade]\n\t"
+                "move.l %[x],%[column]\n\tswap %[column]\n\t"
+                "cmp.w (%[left])+,%[column]\n\tbge.s 2f\n\t"
+                "move.w %[column],-2(%[left])\n\tmove.w %[shade],(%[lb])\n\t"
+                "2: move.l %[x],%[column]\n\tadd.l %[bias],%[column]\n\tswap %[column]\n\t"
+                "cmp.w (%[right])+,%[column]\n\tble.s 3f\n\t"
+                "move.w %[column],-2(%[right])\n\tmove.w %[shade],(%[rb])\n\t"
+                "3: addq.l #2,%[lb]\n\taddq.l #2,%[rb]\n\t"
+                "add.l %[dx],%[x]\n\tadd.l %[db],%[bright]\n\tdbra %[rows],1b"
+                : [left] "+&a"(left),[right] "+&a"(right),[lb] "+&a"(left_bright),
+                  [rb] "+&a"(right_bright),[x] "+&d"(x),[bright] "+&d"(bright),
+                  [rows] "+&d"(rows),[column] "=&d"(column),[shade] "=&d"(shade)
+                : [dx] "d"(dx),[db] "d"(db),[bias] "d"(bias):"cc","memory");
+            return;
+        }
+    }
     for (unsigned i=0;i<count;i++) {
         int l=(int32_t)x>>16;
         int r=l+((int32_t)x>0 && (uint16_t)x!=0);
@@ -134,6 +173,36 @@ static inline void amiga_raster_copy_words(uint16_t *dst,const uint16_t *src,uns
             : [src] "+&a"(src),[dst] "+&a"(dst),[pairs] "+&d"(pairs): : "cc","memory");
     }
     if(count&1)*dst=*src;
+}
+
+/* Use complete bus bursts for aligned framebuffer transfers. The source
+ * and destination are distinct buffers, including RTG history pages. */
+static inline void amiga_raster_copy_frame(uint16_t *dst,const uint16_t *src,unsigned count)
+{
+    if(!count)return;
+    if(!(((uintptr_t)dst|(uintptr_t)src|((uintptr_t)count*2))&15)) {
+        unsigned blocks=count/8;
+        __asm__ volatile("1: move16 (%[src])+,(%[dst])+\n\t"
+            "subq.l #1,%[blocks]\n\tbne.s 1b"
+            : [src] "+&a"(src),[dst] "+&a"(dst),[blocks] "+&d"(blocks)
+            : : "cc","memory");
+    } else memcpy(dst,src,(size_t)count*sizeof *src);
+}
+
+/* Gather native sky words from the screen-column offset table. */
+static inline void amiga_raster_sky_row(uint16_t *dst,const uint8_t *source,
+    const uint32_t *offsets,unsigned count)
+{
+    unsigned groups=count/4,index;
+#define SKY_SAMPLE "move.l (%[offsets])+,%[index]\n\tmove.w (%[source],%[index].l),(%[dst])+\n\t"
+    if(groups) {
+        --groups;
+        __asm__ volatile("1: " SKY_SAMPLE SKY_SAMPLE SKY_SAMPLE SKY_SAMPLE "dbra %[groups],1b"
+            : [dst] "+&a"(dst),[offsets] "+&a"(offsets),[groups] "+&d"(groups),[index] "=&d"(index)
+            : [source] "a"(source):"cc","memory");
+    }
+#undef SKY_SAMPLE
+    for(unsigned tail=count&3;tail;--tail)*dst++=*(const uint16_t *)(source+*offsets++);
 }
 
 /* With a constant depth, all columns share the same vertical coordinate.
@@ -360,10 +429,9 @@ static inline void amiga_raster_floor_shaded(uint16_t *dst,unsigned count,
         return;
     }
     /* Carry from V's previous fractional addition is reflected in both
-     * the next sample and the following step. The spare half of each
-     * 128-word texture row holds the following wrapped row. This permits
-     * the two DBcc paths from the original floor loop without an extra
-     * integer correction in the inner loop. */
+     * the next sample and the following step. The extra row at the end
+     * repeats row zero, so a carry can read one full row ahead without
+     * duplicating every texel in the data cache. */
     uint32_t uv=(v<<16)|(((v>>16)&63)<<7)|((u>>16)&63);
     uint32_t uv_step=((uint32_t)dv<<16)|((((uint32_t)dv>>16)&63)<<7)|(((uint32_t)du>>16)&63);
     uint32_t carry_step=uv_step+128;
@@ -374,7 +442,7 @@ static inline void amiga_raster_floor_shaded(uint16_t *dst,unsigned count,
         "add.w %[du],%[u]\n\taddx.l %[step],%[uv]\n\t"
 #define FLOOR_CARRY_SAMPLE \
         "and.w #0x1fbf,%[uv]\n\t" \
-        "move.w 128(%[tile],%[uv].w*2),(%[dst])+\n\t" \
+        "move.w 256(%[tile],%[uv].w*2),(%[dst])+\n\t" \
         "add.w %[du],%[u]\n\taddx.l %[carry],%[uv]\n\t"
     if(groups) {
         --groups;
@@ -392,7 +460,7 @@ static inline void amiga_raster_floor_shaded(uint16_t *dst,unsigned count,
             : [tile] "a"(tile),[du] "d"(du),[step] "d"(uv_step),[carry] "d"(carry_step)
             : "cc","memory");
     }
-    if(pixels&1)*dst=tile[(uv&0x1fbfu)+((groups&255)?64:0)];
+    if(pixels&1)*dst=tile[(uv&0x1fbfu)+((groups&255)?128:0)];
 #undef FLOOR_NORMAL_SAMPLE
 #undef FLOOR_CARRY_SAMPLE
 }
@@ -406,18 +474,37 @@ static inline void amiga_raster_floor_shaded_gouraud(uint16_t *dst,unsigned coun
         return;
     }
     if(gradient<8192) {
+        if(!count)return;
+        const AmigaFloorShade *shade=&shades[(unsigned)level>>16];
+        unsigned fraction=(step<0?~(uint32_t)level:(uint32_t)level)&65535;
+        unsigned distance=65536-fraction;
+        if((count-1)*gradient<distance) {
+            amiga_raster_floor_shaded(dst,count,shade,u,v,du,dv);
+            return;
+        }
+        int direction=step<0?-1:1;
+        unsigned run=(distance+gradient-1)/gradient;
+        unsigned phase=fraction+run*gradient-65536u;
+        unsigned base=65536u/gradient,remainder=65536u-base*gradient;
+        /* The next lighting boundary is base or base+1 samples away.
+         * Carry the exact fractional remainder between runs, including
+         * descending light levels, without a division for every run. */
         while(count) {
-            unsigned fraction=(uint32_t)level&65535;
-            unsigned run=step<0?fraction/gradient+1:(65536-fraction+gradient-1)/gradient;
             if(run>count)run=count;
-            amiga_raster_floor_shaded(dst,run,&shades[(unsigned)level>>16],u,v,du,dv);
+            amiga_raster_floor_shaded(dst,run,shade,u,v,du,dv);
+            count-=run;
+            if(!count)break;
             dst+=run;u+=(uint32_t)du*run;v+=(uint32_t)dv*run;
-            level+=step*(int32_t)run;count-=run;
+            shade+=direction;
+            run=base;
+            if(phase<remainder){++run;phase+=gradient;}
+            phase-=remainder;
         }
         return;
     }
     if(count && gradient<65536) {
-        const uint16_t *tile=shades[(unsigned)level>>16].pixels;
+        const AmigaFloorShade *shade=&shades[(unsigned)level>>16];
+        const uint16_t *tile=shade->pixels;
         intptr_t shade_stride=step<0?-(intptr_t)sizeof(*shades):(intptr_t)sizeof(*shades);
         uint32_t fraction=step<0?~(uint32_t)level:(uint32_t)level;
         uint32_t uv=(v<<16)|(((v>>16)&63)<<7)|((u>>16)&63);
@@ -425,21 +512,21 @@ static inline void amiga_raster_floor_shaded_gouraud(uint16_t *dst,unsigned coun
         uint32_t carry_step=uv_step+128;
         --count;
         /* The lighting fraction advances independently of the UV fraction.
-         * Move to the neighboring full-resolution shade only on carry. */
+         * Load the neighboring full-resolution shade only on carry. */
         __asm__ volatile(
             "1: and.w #0x1fbf,%[uv]\n\t"
             "move.w (%[tile],%[uv].w*2),(%[dst])+\n\t"
             "add.w %[gradient],%[fraction]\n\tbcc.s 4f\n\t"
-            "adda.l %[stride],%[tile]\n\t"
+            "adda.l %[stride],%[shade]\n\tmove.l (%[shade]),%[tile]\n\t"
             "4: add.w %[du],%[u]\n\taddx.l %[step],%[uv]\n\t"
             "dbcs %[count],1b\n\tdbcc %[count],2f\n\tbra.s 3f\n\t"
             "2: and.w #0x1fbf,%[uv]\n\t"
-            "move.w 128(%[tile],%[uv].w*2),(%[dst])+\n\t"
+            "move.w 256(%[tile],%[uv].w*2),(%[dst])+\n\t"
             "add.w %[gradient],%[fraction]\n\tbcc.s 5f\n\t"
-            "adda.l %[stride],%[tile]\n\t"
+            "adda.l %[stride],%[shade]\n\tmove.l (%[shade]),%[tile]\n\t"
             "5: add.w %[du],%[u]\n\taddx.l %[carry],%[uv]\n\t"
             "dbcs %[count],1b\n\tdbcc %[count],2b\n\t3:"
-            : [dst] "+&a"(dst),[tile] "+&a"(tile),[u] "+&d"(u),
+            : [dst] "+&a"(dst),[tile] "+&a"(tile),[shade] "+&a"(shade),[u] "+&d"(u),
               [uv] "+&d"(uv),[fraction] "+&d"(fraction),[count] "+&d"(count)
             : [du] "d"(du),[step] "d"(uv_step),[carry] "d"(carry_step),
               [gradient] "d"(gradient),[stride] "a"(shade_stride)

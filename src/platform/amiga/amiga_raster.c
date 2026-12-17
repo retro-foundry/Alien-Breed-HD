@@ -7,7 +7,7 @@
 #include <exec/execbase.h>
 #include <proto/exec.h>
 
-enum { FLOOR_TEXTURES=3, FLOOR_SHADES=15 };
+enum { FLOOR_TEXTURES=3, FLOOR_SHADES=15, FLOOR_SHADE_STRIDE=FLOOR_SHADES+2 };
 static AmigaWallTexture wall_textures[MAX_WALL_TILES];
 typedef struct {
     const uint8_t *texture,*palette;
@@ -265,15 +265,14 @@ static inline void wall_rect_copy_row(uint16_t *dst,const uint16_t *src,unsigned
 void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
     const AmigaWallRectColumn *columns,unsigned mask,bool cap_top,bool cap_bottom)
 {
-    typedef struct {
-        uint16_t next,x,color;
-    } RowEvent;
-    enum { MAX_EVENTS=320*64+1 };
-    static RowEvent events[MAX_EVENTS];
-    uint16_t heads[256],color_storage[320+8] __attribute__((aligned(16)));
+    /* Each column can contribute at most one event to any row. Store
+     * those events contiguously in display order for the scanline pass. */
+    static uint32_t events[256][320];
+    uint32_t *ends[256];
+    uint16_t color_storage[320+8] __attribute__((aligned(16)));
     uint16_t *colors=color_storage+((uintptr_t)dst&15u)/2u;
-    unsigned event_count=1;
-    memset(heads,0,height*sizeof *heads);
+    unsigned event_count=0;
+    for(unsigned row=0;row<height;++row)ends[row]=events[row];
     rect_pixels+=width*height;
     ++rect_batches;
     uint32_t prior_dy=UINT32_MAX;
@@ -296,8 +295,8 @@ void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
             row=(row+1)&mask;
             uint16_t color=c->palette[c->column[row]];
             if(color!=previous) {
-                events[event_count]=(RowEvent){heads[next],x,color};
-                heads[next]=event_count++;
+                *ends[next]++=(x<<16)|color;
+                ++event_count;
                 previous=color;
             }
             unsigned run=base;
@@ -306,11 +305,20 @@ void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
             next+=run;
         }
     }
-    rect_changes+=event_count-1;
+    rect_changes+=event_count;
     if(cap_top)wall_rect_copy_row(dst-320,colors,width);
     for(unsigned row=0;row<height;++row) {
-        for(unsigned event=heads[row];event;event=events[event].next)
-            colors[events[event].x]=events[event].color;
+        const uint32_t *source=events[row];
+        unsigned count=ends[row]-source;
+        if(count) {
+            --count;
+            unsigned x;
+            __asm__ volatile("1: move.w (%[source])+,%[x]\n\t"
+                "move.w (%[source])+,(%[colors],%[x].w*2)\n\t"
+                "dbra %[count],1b"
+                : [source] "+&a"(source),[count] "+&d"(count),[x] "=&d"(x)
+                : [colors] "a"(colors):"cc","memory");
+        }
         wall_rect_copy_row(dst,colors,width);
         dst+=320;
     }
@@ -607,6 +615,8 @@ void amiga_raster_report_cache(void)
            wall_cache_hits,wall_cache_misses,wall_pair_pixels);
     printf("[RTG] Mapped wall pixels=%u paired=%u\n",mapped_pixels,mapped_pair_pixels);
     printf("[RTG] Compiled wall maps=%u pixels=%u\n",compiled_maps,compiled_pixels);
+    if(amiga_coarse_profile)printf("[RTG MEM] wall maps=%p shades=%p code=%p spans=%p\n",
+        (void *)row_offsets,(void *)shade_colors,(void *)wall_code,(void *)wall_span_colors);
     printf("[RTG] Magnified grouped wall pixels=%u\n",magnified_pixels);
     printf("[RTG] Magnified wall rectangles=%u pixels=%u color changes=%u\n",
         rect_batches,rect_pixels,rect_changes);
@@ -624,11 +634,16 @@ static void amiga_release_wall_caches(void)
     ab3d_aligned_free(row_offsets);row_offsets=NULL;
     ab3d_aligned_free(shade_colors);shade_colors=NULL;
     ab3d_aligned_free(wall_code);wall_code=NULL;
+    if(map_size_chosen && map_slots<2048) {
+        map_size_chosen=false;
+        map_slots=shade_slots=2048;
+    }
     amiga_wall_cache_reset();
 }
 
 static void amiga_prepare_wall_caches(void)
 {
+    if(map_size_chosen && map_slots<2048)return;
     if(!map_size_chosen && AvailMem(MEMF_FAST)<16u*1024*1024)return;
     if(!wall_span_colors)wall_span_colors=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,
         WALL_CACHE_SLOTS*WALL_CACHE_HEIGHT*sizeof *wall_span_colors);
@@ -648,6 +663,33 @@ static void amiga_prepare_wall_caches(void)
         shade_colors=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,shade_slots*WALL_CACHE_HEIGHT*sizeof *shade_colors);
         wall_code=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,map_slots*MAP_CODE_WORDS*sizeof *wall_code);
     }
+}
+
+/* Smaller systems can still benefit from compiled vertical samples.
+ * Try a compact cache only after the level and required buffers exist.
+ * Keep the ordinary sampler available if a Fast RAM allocation fails. */
+void amiga_raster_prepare_small_wall_cache(void)
+{
+    if(map_size_chosen)return;
+    for(unsigned slots=1024;slots>=128;slots/=2) {
+        size_t bytes=(size_t)slots*(WALL_CACHE_HEIGHT+
+            WALL_CACHE_HEIGHT*sizeof *shade_colors+MAP_CODE_WORDS*sizeof *wall_code);
+        if(AvailMem(MEMF_FAST)<bytes+512u*1024)continue;
+        row_offsets=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,slots*WALL_CACHE_HEIGHT);
+        shade_colors=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,slots*WALL_CACHE_HEIGHT*sizeof *shade_colors);
+        wall_code=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,slots*MAP_CODE_WORDS*sizeof *wall_code);
+        if(row_offsets && shade_colors && wall_code) {
+            map_slots=shade_slots=slots;
+            map_size_chosen=true;
+            amiga_wall_cache_reset();
+            printf("[RTG] Compact wall caches: %u maps and shaded columns, %lu KiB Fast RAM\n",
+                slots,(unsigned long)(bytes/1024));
+            return;
+        }
+        amiga_release_wall_caches();
+    }
+    if(amiga_coarse_profile)printf("[RTG MEM] Compact wall cache skipped, %lu KiB Fast RAM free\n",
+        (unsigned long)(AvailMem(MEMF_FAST)/1024));
 }
 
 /* Original wall words pack three five-bit texels. Separate their planes
@@ -697,7 +739,18 @@ typedef struct {
 } FloorSpanKey;
 static FloorSpanKey floor_span_keys[FLOOR_SPAN_SLOTS];
 static uint16_t *floor_span_colors;
+static unsigned floor_span_slots=FLOOR_SPAN_SLOTS;
 static unsigned floor_span_hits,floor_span_misses;
+/* Reserve less memory for stationary-view spans on small accelerators,
+ * leaving room for the compiled wall sampler used during movement. */
+static void amiga_prepare_floor_span_cache(void)
+{
+    if(floor_span_colors)return;
+    floor_span_slots=AvailMem(MEMF_FAST|MEMF_TOTAL)<32u*1024*1024?256:FLOOR_SPAN_SLOTS;
+    floor_span_colors=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,
+        floor_span_slots*FLOOR_SPAN_WIDTH*sizeof *floor_span_colors);
+}
+
 void amiga_raster_release_gameplay_caches(void)
 {
     amiga_release_wall_caches();
@@ -708,9 +761,11 @@ void amiga_raster_release_gameplay_caches(void)
 
 void amiga_raster_prepare_gameplay_caches(void)
 {
+    /* Leave room for the next level's required assets before choosing
+     * a new compact cache at the end of level preparation. */
+    if(map_size_chosen && map_slots<2048)amiga_release_wall_caches();
     amiga_prepare_wall_caches();
-    if(!floor_span_colors)floor_span_colors=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,
-        FLOOR_SPAN_SLOTS*FLOOR_SPAN_WIDTH*sizeof *floor_span_colors);
+    amiga_prepare_floor_span_cache();
     printf("[RTG] Gameplay caches: %u wall row maps, %u shaded columns\n",
         row_offsets && wall_code?map_slots:0,shade_colors?shade_slots:0);
 }
@@ -730,7 +785,7 @@ void amiga_raster_floor_span_cached(uint16_t *dst,unsigned count,const AmigaFloo
     const uint32_t wrap=(64u<<16)-1;
     u&=wrap;v&=wrap;
     unsigned hash=((uintptr_t)shade>>6)^(u>>5)^(v>>1)^((uint32_t)du>>7)^((uint32_t)dv>>4)^((uint32_t)level>>12)^(uint32_t)step^count;
-    unsigned slot=(hash^(hash>>11)^(hash>>22))&(FLOOR_SPAN_SLOTS-1);
+    unsigned slot=(hash^(hash>>11)^(hash>>22))&(floor_span_slots-1);
     FloorSpanKey *key=&floor_span_keys[slot];
     uint16_t *colors=floor_span_colors+slot*FLOOR_SPAN_WIDTH;
     if(key->shade==shade && key->u==u && key->v==v && key->du==(uint32_t)du && key->dv==(uint32_t)dv &&
@@ -755,37 +810,51 @@ void amiga_prepare_floor_texture(unsigned slot,const uint8_t *texture,const uint
         ab3d_aligned_free(floor_span_colors);
         floor_span_colors=NULL;
     }
-    if(texture && !floor_span_colors)
-        floor_span_colors=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,
-            FLOOR_SPAN_SLOTS*FLOOR_SPAN_WIDTH*sizeof *floor_span_colors);
+    if(texture)amiga_prepare_floor_span_cache();
     FloorTexture *floor=&floor_textures[slot];
     ab3d_aligned_free(floor->shades);
     *floor=(FloorTexture){0};
     if(!texture || !palette || !variants)return;
-    size_t shade_bytes=variants*FLOOR_SHADES*sizeof(AmigaFloorShade);
+    /* The unused half of a 128-word UV row can hold a second full
+     * lighting level. Adjacent shades share storage, with one guard row
+     * per pair for the rasterizer's wrapped V carry. */
+    enum { SHADE_PAIRS=(FLOOR_SHADES+1)/2, SHADE_PAIR_WORDS=65*128 };
+    size_t descriptors=(size_t)variants*FLOOR_SHADE_STRIDE*sizeof(AmigaFloorShade);
+    size_t pixel_offset=(descriptors+AB3D_CACHE_LINE_SIZE-1)&~(size_t)(AB3D_CACHE_LINE_SIZE-1);
+    size_t shade_bytes=pixel_offset+(size_t)variants*SHADE_PAIRS*SHADE_PAIR_WORDS*sizeof(uint16_t);
     /* On smaller accelerators keep room for required assets and the title
      * recording. The exact unpacked texture sampler works without this cache. */
     if(AvailMem(MEMF_FAST|MEMF_TOTAL)<32u*1024*1024 &&
        AvailMem(MEMF_FAST)<shade_bytes+8u*1024*1024)return;
     AmigaFloorShade *shades=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,shade_bytes);
     if(!shades)return;
+    uint16_t *pixels=(uint16_t *)((uint8_t *)shades+pixel_offset);
     for(unsigned variant=0;variant<variants;variant++) {
         const uint8_t *source=texture+(variant/4)*256+(variant%4);
         for(unsigned level=0;level<FLOOR_SHADES;level++) {
             const uint16_t *colors=(const uint16_t *)(const void *)palette+level*256;
-            AmigaFloorShade *shade=&shades[variant*FLOOR_SHADES+level];
+            AmigaFloorShade *shade=&shades[variant*FLOOR_SHADE_STRIDE+level+1];
+            shade->pixels=pixels+(variant*SHADE_PAIRS+level/2)*SHADE_PAIR_WORDS+(level&1)*64;
             uint16_t first=colors[source[0]];
             bool solid=true;
             for(unsigned y=0;y<64;y++)for(unsigned x=0;x<64;x++) {
                 uint16_t color=colors[source[y*1024+x*4]];
                 shade->pixels[y*128+x]=color;
-                shade->pixels[((y+63)&63)*128+64+x]=color;
                 solid&=color==first;
             }
+            memcpy(shade->pixels+64*128,shade->pixels,64*sizeof *shade->pixels);
             shade->solid=solid;
         }
+        /* The Gouraud loop advances its descriptor after the final
+         * pixel too. Keep that unused one-step read within the table. */
+        AmigaFloorShade *first=shades+variant*FLOOR_SHADE_STRIDE+1;
+        first[-1]=first[0];
+        first[FLOOR_SHADES]=first[FLOOR_SHADES-1];
     }
     *floor=(FloorTexture){texture,palette,variants,shades};
+    printf("[RTG] Floor texture %u: %lu KiB pre-shaded Fast RAM\n",
+        slot,(unsigned long)(shade_bytes/1024));
+    if(amiga_coarse_profile)printf("[RTG MEM] floor texture %u at %p\n",slot,(void *)shades);
 }
 
 const AmigaFloorShade *amiga_floor_texture_lookup(const uint8_t *texture,const uint8_t *palette)
@@ -796,7 +865,7 @@ const AmigaFloorShade *amiga_floor_texture_lookup(const uint8_t *texture,const u
         uintptr_t offset=(uintptr_t)texture-(uintptr_t)floor->texture;
         if(offset>=1024 || (offset&255)>3)continue;
         unsigned variant=(offset>>8)*4+(offset&3);
-        if(variant<floor->variants)return floor->shades+variant*FLOOR_SHADES;
+        if(variant<floor->variants)return floor->shades+variant*FLOOR_SHADE_STRIDE+1;
     }
     return NULL;
 }

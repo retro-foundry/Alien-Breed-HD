@@ -38,6 +38,8 @@ enum {
     AMIGA_STAGE_SETUP, AMIGA_STAGE_WORLD, AMIGA_STAGE_BACKDROP,
     AMIGA_STAGE_WALL, AMIGA_STAGE_FLOOR, AMIGA_STAGE_OBJECT, AMIGA_STAGE_HUD,
     AMIGA_STAGE_LOGIC, AMIGA_STAGE_ORDER, AMIGA_STAGE_AI,
+    AMIGA_STAGE_HISTORY, AMIGA_STAGE_FLASH, AMIGA_STAGE_WATER, AMIGA_STAGE_FLOOR_RASTER,
+    AMIGA_STAGE_YIELD, AMIGA_STAGE_BENCH_AUDIO, AMIGA_STAGE_AUDIO_CALL,
     AMIGA_STAGE_COUNT
 };
 void amiga_profile_stage(unsigned stage,uint64_t start);
@@ -66,6 +68,7 @@ bool amiga_profile_active(void);
 void amiga_record_render(uint64_t elapsed_ticks);
 void amiga_record_present(uint64_t elapsed_ticks);
 void amiga_record_frame_time(const GameState *state,uint64_t ticks);
+void amiga_record_hud_fps(unsigned fps);
 void amiga_reset_profile(void);
 void amiga_report_profile(void);
 void amiga_report_fps_sample(const GameState *state,unsigned frames,uint64_t ticks,uint64_t slowest);

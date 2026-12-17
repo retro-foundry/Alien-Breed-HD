@@ -21,7 +21,7 @@ enum { SFX_PERIOD=443, MUSIC_CHUNK=512, MUSIC_SLOTS=3, PAULA_CHANNELS=4,
 enum { FLUSH_MUSIC=1, FLUSH_EFFECTS=2 };
 
 typedef struct { int8_t *data; unsigned length; } Sample;
-typedef struct { struct IOAudio request; bool pending; } AudioWrite;
+typedef struct { struct IOAudio request; bool pending,aborting; } AudioWrite;
 typedef struct {
     AudioWrite write;
     int id,volume,emitter;
@@ -61,8 +61,11 @@ static void collect_replies(void)
     while((msg=GetMsg(port))) {
         AudioWrite *write=(AudioWrite *)msg;
         write->pending=false;
-        if(write->request.ioa_Request.io_Error)++errors;
-        ++completed;
+        if(!write->aborting) {
+            if(write->request.ioa_Request.io_Error)++errors;
+            ++completed;
+        }
+        write->aborting=false;
     }
 }
 
@@ -70,9 +73,9 @@ static void stop_write(AudioWrite *write)
 {
     if(!write->pending)return;
     struct IORequest *io=(struct IORequest *)&write->request;
-    if(!CheckIO(io))AbortIO(io);
+    if(!write->aborting && !CheckIO(io))AbortIO(io);
     WaitIO(io);
-    write->pending=false;
+    write->pending=write->aborting=false;
 }
 
 static void submit_write(AudioWrite *write,const int8_t *data,unsigned length,
@@ -88,6 +91,7 @@ static void submit_write(AudioWrite *write,const int8_t *data,unsigned length,
     io->ioa_Volume=volume;
     io->ioa_Cycles=1;
     write->pending=true;
+    write->aborting=false;
     BeginIO((struct IORequest *)io);
     ++submitted;
 }
@@ -127,8 +131,20 @@ static void pump_effects(void)
         }
         if(!effect->restart)continue;
         if(effect->write.pending) {
-            stop_write(&effect->write);
-            ++effect_replacements;
+            /* The audio.device owns this request until its reply arrives.
+             * Ask it to cancel the old sample and let the game task run
+             * while waiting. The reply wakes this task to start the queued
+             * replacement, without holding audio_lock across WaitIO. */
+            if(!effect->write.aborting) {
+                struct IORequest *io=(struct IORequest *)&effect->write.request;
+                if(!CheckIO(io)) {
+                    effect->write.aborting=true;
+                    AbortIO(io);
+                }
+                ++effect_replacements;
+                collect_replies();
+            }
+            if(effect->write.pending)continue;
         }
         effect->restart=false;
         if(effect->id<0)continue;
@@ -325,18 +341,21 @@ void audio_init(void)
 void audio_begin_frame(void)
 {
     if(!opened)return;
+    uint64_t start=amiga_benchmark_frames>0?SDL_GetPerformanceCounter():0;
     ObtainSemaphore(&audio_lock);
     if(++frame_id==0) {
         for(unsigned i=0;i<PAULA_CHANNELS;i++)effects[i].frame=0;
         frame_id=1;
     }
     ReleaseSemaphore(&audio_lock);
+    if(start)amiga_profile_stage(AMIGA_STAGE_AUDIO_CALL,start);
 }
 
 void audio_play_sfx(int id,int volume,int emitter)
 {
     if(!opened||id<0||id>=NUM_NAMED_SFX||volume<=0)return;
     if(volume>255)volume=255;
+    uint64_t start=amiga_benchmark_frames>0?SDL_GetPerformanceCounter():0;
     ObtainSemaphore(&audio_lock);
     /* Logical order of SoundPlayer.s LEFTCHANDATA / RIGHTCHANDATA,
      * with the original two available voices per side in four-channel mode. */
@@ -360,6 +379,7 @@ void audio_play_sfx(int id,int volume,int emitter)
            (id!=15 || emitter<0)) {
             if(volume>effect->volume)effect->volume=volume;
             ReleaseSemaphore(&audio_lock);
+            if(start)amiga_profile_stage(AMIGA_STAGE_AUDIO_CALL,start);
             return;
         }
         unsigned priority=busy?(unsigned)effect->volume:0;
@@ -378,6 +398,7 @@ void audio_play_sfx(int id,int volume,int emitter)
     }
     ReleaseSemaphore(&audio_lock);
     wake_audio();
+    if(start)amiga_profile_stage(AMIGA_STAGE_AUDIO_CALL,start);
 }
 
 void audio_play_sample(int id,int volume) { audio_play_sfx(id,volume,-1); }

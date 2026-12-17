@@ -9072,6 +9072,34 @@ void renderer_draw_wall(int32_t x1, int32_t z1, int32_t x2, int32_t z2,
  * Used for synthesized backdrop ceiling spans. Explicit roof polygons
  * are still rendered by the normal floor/roof span path.
  * ----------------------------------------------------------------------- */
+#ifdef AB3D_AMIGA
+/* All backdrop polygons sample the same sky at a given screen pixel.
+ * Merge touching spans before sampling it, retaining gaps and falling
+ * back to immediate drawing if an unusually fragmented row fills up. */
+typedef struct { int16_t left,right; } AmigaSkySpan;
+static AmigaSkySpan amiga_sky_spans[256][4];
+static uint8_t amiga_sky_span_counts[256];
+static bool amiga_sky_collect_spans;
+
+static bool renderer_amiga_collect_sky_span(int y,int left,int right)
+{
+    AmigaSkySpan *spans=amiga_sky_spans[y];
+    unsigned count=amiga_sky_span_counts[y];
+    for(unsigned i=0;i<count;) {
+        if(left<=spans[i].right+1 && right>=spans[i].left-1) {
+            if(spans[i].left<left)left=spans[i].left;
+            if(spans[i].right>right)right=spans[i].right;
+            spans[i]=spans[--count];
+            i=0;
+        } else ++i;
+    }
+    if(count==4)return false;
+    spans[count++]=(AmigaSkySpan){left,right};
+    amiga_sky_span_counts[y]=count;
+    return true;
+}
+#endif
+
 static void renderer_draw_sky_ceiling_span_ctx(RenderSliceContext *ctx,
                                                int16_t y, int16_t x_left, int16_t x_right)
 {
@@ -9089,6 +9117,10 @@ static void renderer_draw_sky_ceiling_span_ctx(RenderSliceContext *ctx,
     int xl = (x_left < ctx->left_clip) ? ctx->left_clip : x_left;
     int xr = (x_right >= ctx->right_clip) ? ctx->right_clip - 1 : x_right;
     if (xl > xr) return;
+#ifdef AB3D_AMIGA
+    if(amiga_sky_collect_spans && renderer_amiga_collect_sky_span(y,xl,xr))return;
+#endif
+
 
 #if !RENDER_SKY
     {
@@ -9150,7 +9182,6 @@ static void renderer_draw_sky_ceiling_span_ctx(RenderSliceContext *ctx,
             static int g_dos_sky_offsets_valid;
             uint32_t *offsets=native_offsets;
             static const uint8_t *cached_sky;
-            static uint32_t cached_frame;
 #else
             uint32_t *offsets=g_dos_sky_offsets;
 #endif
@@ -9192,18 +9223,24 @@ static void renderer_draw_sky_ceiling_span_ctx(RenderSliceContext *ctx,
                         amiga_sky_rows_height=th;
                         memset(amiga_sky_row_valid,0,sizeof amiga_sky_row_valid);
                     }
-                    if(cached_sky!=s_sky_pixels || cached_frame!=rs->rotate_stamp) {
+                    /* A row depends on the static sky asset and its
+                     * horizontal sampling offsets, not player position. */
+                    if(cached_sky!=s_sky_pixels) {
                         cached_sky=s_sky_pixels;
-                        cached_frame=rs->rotate_stamp;
                         memset(amiga_sky_row_valid,0,sizeof amiga_sky_row_valid);
                     }
                     if(amiga_sky_rows) {
                         RendererPixel *cached_row=amiga_sky_rows+(size_t)source_y*w;
                         if(!amiga_sky_row_valid[source_y]) {
-                            for(int x=0;x<w;x++)cached_row[x]=sky_read_word(source+offsets[x]);
+                            amiga_raster_sky_row(cached_row,source,offsets,w);
                             amiga_sky_row_valid[source_y]=1;
                         }
-                        memcpy(out+xl,cached_row+xl,(xr-xl+1)*sizeof *out);
+                        if(amiga_verify_floor_math)for(int x=xl;x<=xr;++x) {
+                            if(cached_row[x]!=sky_read_word(source+offsets[x])) {
+                                fprintf(stderr,"Native cached sky mismatch\n");exit(1);
+                            }
+                        }
+                        amiga_raster_copy_frame(out+xl,cached_row+xl,xr-xl+1);
                         return;
                     }
                 }
@@ -9354,6 +9391,7 @@ static void renderer_amiga_floor_polygon(RenderSliceContext *ctx,const FloorDraw
     if(last>ctx->bot_clip)last=ctx->bot_clip;
     if(last>=rs->height)last=rs->height-1;
     uint64_t start=ctx->profile_collect_stats?SDL_GetPerformanceCounter():0;
+    uint64_t raster_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
     unsigned spans=0,writes=0;
     for(int row=first;row<=last;row++) {
         int le=left[row],re=right[row];
@@ -9395,6 +9433,7 @@ static void renderer_amiga_floor_polygon(RenderSliceContext *ctx,const FloorDraw
         ctx->workload_stats.floor_pixels+=writes;
         ctx->workload_stats.ticks_floor+=SDL_GetPerformanceCounter()-start;
     }
+    if(raster_start)amiga_profile_stage(AMIGA_STAGE_FLOOR_RASTER,raster_start);
 }
 #endif
 
@@ -18498,6 +18537,7 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
             else if(entry_type==4)amiga_profile_stage(AMIGA_STAGE_OBJECT,amiga_entry_start);
             else if(entry_type==1 || entry_type==2 || (entry_type>=7 && entry_type<=11))
                 amiga_profile_stage(AMIGA_STAGE_FLOOR,amiga_entry_start);
+            if(entry_type==7)amiga_profile_stage(AMIGA_STAGE_WATER,amiga_entry_start);
         }
 #endif
         stream_entry_index++;
@@ -18963,6 +19003,9 @@ static void renderer_draw_world_slice(GameState *state,
     renderer_amiga_scene_frame();
     if(level_blast_light_active(&state->level))amiga_scene_active=false;
     uint64_t amiga_backdrop_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+    amiga_sky_collect_spans=w==320 && h<=256 && s_sky_pixels && s_sky_mode==0 &&
+        !g_pick_capture_active && !g_renderer_rgb_raster_expand && !RENDER_TAGS_ENABLED;
+    if(amiga_sky_collect_spans)memset(amiga_sky_span_counts,0,h);
 #endif
     for (int i = zone_count - 1; i >= 0; i--) {
         int16_t zone_id = zone_prepass->zone_ids[i];
@@ -19017,6 +19060,16 @@ static void renderer_draw_world_slice(GameState *state,
     }
 
 #ifdef AB3D_AMIGA
+    if(amiga_sky_collect_spans) {
+        amiga_sky_collect_spans=false;
+        render_slice_context_reset(&frame_ctx,cs,ce,strip_top,strip_bot);
+        uint64_t flush_start=frame_ctx.profile_collect_stats?SDL_GetPerformanceCounter():0;
+        for(int y=0;y<h;++y)for(unsigned i=0;i<amiga_sky_span_counts[y];++i) {
+            const AmigaSkySpan *span=&amiga_sky_spans[y][i];
+            renderer_draw_sky_ceiling_span_ctx(&frame_ctx,y,span->left,span->right);
+        }
+        if(flush_start)frame_ctx.workload_stats.ticks_backdrop+=SDL_GetPerformanceCounter()-flush_start;
+    }
     if(amiga_backdrop_start)amiga_profile_stage(AMIGA_STAGE_BACKDROP,amiga_backdrop_start);
 #endif
     for (int i = zone_count - 1; i >= 0; i--) {

@@ -32,6 +32,8 @@
 #include "audio.h"
 #ifdef AB3D_DOS
 #include "platform_dos.h"
+#elif defined(AB3D_AMIGA)
+#include "amiga_raster.h"
 #endif
 #include "io.h"
 #include "settings.h"
@@ -657,6 +659,7 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
     display_amiga_prepare_gameplay_ui(state);
     renderer_amiga_prepare_scene_cache();
     renderer_amiga_prepare_gun_frames();
+    amiga_raster_prepare_small_wall_cache();
 #endif
 
     printf("[GAME] Entering main loop...\n");

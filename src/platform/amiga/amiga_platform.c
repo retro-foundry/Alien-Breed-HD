@@ -73,7 +73,8 @@ static bool p96_copy = true;
 static uint64_t render_ticks, present_ticks;
 static unsigned render_count, present_count;
 static uint64_t upload_wait_ticks, upload_copy_ticks, upload_flip_ticks;
-static unsigned upload_count, direct_count;
+static unsigned upload_count, direct_count, flip_retries;
+static uint64_t flip_retry_ticks;
 static uint64_t sample_ticks[AMIGA_STAGE_COUNT],sample_render_ticks;
 static unsigned sample_render_count,sample_direct_count;
 /* Accumulate benchmark latency in memory. Writing a log during each timed
@@ -83,10 +84,12 @@ static uint64_t worst_frame_ticks,worst_frame_render,worst_frame_present;
 static uint64_t frame_render_ticks,frame_present_ticks;
 static int worst_frame_zone,worst_frame_angle;
 static int32_t worst_frame_x,worst_frame_z;
-static uint64_t worst_steady_ticks;
+static uint64_t worst_steady_ticks,steady_render_ticks,steady_present_ticks;
 static unsigned frames_over_50ms,frames_over_66ms;
+static unsigned hud_samples,hud_min_fps,hud_below_30;
+static uint64_t max_logic_ticks,max_yield_ticks,max_audio_ticks;
 static uint64_t steady_stage_ticks[AMIGA_STAGE_COUNT],frame_stage_ticks[AMIGA_STAGE_COUNT];
-static int steady_zone,steady_angle;
+static int steady_zone,steady_angle,steady_hit,steady_water;
 static int32_t steady_x,steady_z;
 
 void amiga_parse_args(int argc, char **argv)
@@ -233,10 +236,12 @@ void SDL_Delay(Uint32 ms)
  * longer than the RTG refresh interval and the flip completed immediately. */
 void amiga_yield_game_task(void)
 {
+    uint64_t start=amiga_benchmark_frames>0?SDL_GetPerformanceCounter():0;
     clock_request->tr_node.io_Command=TR_ADDREQUEST;
     clock_request->tr_time.tv_secs=0;
     clock_request->tr_time.tv_micro=100;
     DoIO(&clock_request->tr_node);
+    if(start)amiga_profile_stage(AMIGA_STAGE_YIELD,start);
 }
 bool amiga_profile_active(void) { return amiga_benchmark_frames>0 || profile_render || amiga_coarse_profile; }
 void amiga_record_render(uint64_t elapsed_ticks) { render_ticks += elapsed_ticks; ++render_count; }
@@ -251,17 +256,27 @@ void amiga_record_frame_time(const GameState *state,uint64_t ticks)
     if(frame_time_count>2) {
         if(ticks*20>clock_frequency)++frames_over_50ms;
         if(ticks*15>clock_frequency)++frames_over_66ms;
+        uint64_t logic=coarse_ticks[AMIGA_STAGE_LOGIC]-frame_stage_ticks[AMIGA_STAGE_LOGIC];
+        uint64_t yield=coarse_ticks[AMIGA_STAGE_YIELD]-frame_stage_ticks[AMIGA_STAGE_YIELD];
+        uint64_t audio=coarse_ticks[AMIGA_STAGE_AUDIO_CALL]-frame_stage_ticks[AMIGA_STAGE_AUDIO_CALL];
+        if(logic>max_logic_ticks)max_logic_ticks=logic;
+        if(yield>max_yield_ticks)max_yield_ticks=yield;
+        if(audio>max_audio_ticks)max_audio_ticks=audio;
     }
     if(frame_time_count>2 && ticks>worst_steady_ticks) {
         worst_steady_ticks=ticks;
+        steady_render_ticks=render_ticks-frame_render_ticks;
+        steady_present_ticks=present_ticks-frame_present_ticks;
         steady_zone=state->plr1.zone;
         steady_angle=state->plr1.angpos;
+        steady_hit=state->mode==MODE_SLAVE?state->hitcol2:state->hitcol;
+        steady_water=renderer_get_last_fill_screen_water();
         steady_x=state->plr1.xoff;
         steady_z=state->plr1.zoff;
-        if(amiga_coarse_profile)for(unsigned i=0;i<AMIGA_STAGE_COUNT;++i)
+        for(unsigned i=0;i<AMIGA_STAGE_COUNT;++i)
             steady_stage_ticks[i]=coarse_ticks[i]-frame_stage_ticks[i];
     }
-    if(amiga_coarse_profile)memcpy(frame_stage_ticks,coarse_ticks,sizeof frame_stage_ticks);
+    memcpy(frame_stage_ticks,coarse_ticks,sizeof frame_stage_ticks);
     if(ticks>worst_frame_ticks) {
         worst_frame_ticks=ticks;
         worst_frame_render=render_ticks-frame_render_ticks;
@@ -273,6 +288,14 @@ void amiga_record_frame_time(const GameState *state,uint64_t ticks)
     }
     frame_render_ticks=render_ticks;
     frame_present_ticks=present_ticks;
+}
+
+void amiga_record_hud_fps(unsigned fps)
+{
+    if(++hud_samples>1) {
+        if(fps<hud_min_fps)hud_min_fps=fps;
+        if(fps<30)++hud_below_30;
+    }
 }
 
 static unsigned amiga_frame_percentile_ms(unsigned percentile)
@@ -298,7 +321,8 @@ void amiga_reset_profile(void)
     render_ticks = present_ticks = 0;
     render_count = present_count = 0;
     upload_wait_ticks = upload_copy_ticks = upload_flip_ticks = 0;
-    upload_count = direct_count = 0;
+    upload_count = direct_count = flip_retries = 0;
+    flip_retry_ticks=0;
     memset(coarse_ticks, 0, sizeof coarse_ticks);
     memset(sample_ticks, 0, sizeof sample_ticks);
     sample_render_ticks=0;
@@ -306,8 +330,10 @@ void amiga_reset_profile(void)
     memset(frame_time_histogram,0,sizeof frame_time_histogram);
     frame_time_count=frames_over_33ms=0;
     frames_over_50ms=frames_over_66ms=0;
+    max_logic_ticks=max_yield_ticks=max_audio_ticks=0;
+    hud_samples=hud_below_30=0;hud_min_fps=UINT_MAX;
     amiga_order_side_reuses=amiga_order_reuses_verified=0;
-    worst_steady_ticks=0;
+    worst_steady_ticks=steady_render_ticks=steady_present_ticks=0;
     memset(frame_stage_ticks,0,sizeof frame_stage_ticks);
     memset(steady_stage_ticks,0,sizeof steady_stage_ticks);
     worst_frame_ticks=worst_frame_render=worst_frame_present=0;
@@ -348,9 +374,12 @@ void amiga_report_profile(void)
             (unsigned long)(worst_frame_present*1000000/clock_frequency),
             worst_frame_zone,(long)worst_frame_x,(long)worst_frame_z,worst_frame_angle);
         if(frame_time_count>2)
-            printf("[RTG STEADY] worst=%lu us zone=%d pos=(%ld,%ld) angle=%d over_50ms=%u over_66.7ms=%u (excluding first two frames)\n",
+            printf("[RTG STEADY] worst=%lu us zone=%d pos=(%ld,%ld) angle=%d render=%lu us present=%lu us over_50ms=%u over_66.7ms=%u (excluding first two frames)\n",
                 (unsigned long)(worst_steady_ticks*1000000/clock_frequency),steady_zone,
-                (long)steady_x,(long)steady_z,steady_angle,frames_over_50ms,frames_over_66ms);
+                (long)steady_x,(long)steady_z,steady_angle,
+                (unsigned long)(steady_render_ticks*1000000/clock_frequency),
+                (unsigned long)(steady_present_ticks*1000000/clock_frequency),
+                frames_over_50ms,frames_over_66ms);
     }
     printf("[RTG PROFILE] render=%lu us/frame (%u), present=%lu us/frame (%u)\n",
            (unsigned long)(render_count && clock_frequency ? render_ticks*1000000/((uint64_t)render_count*clock_frequency) : 0), render_count,
@@ -362,11 +391,30 @@ void amiga_report_profile(void)
                (unsigned long)(upload_copy_ticks*1000000/denominator),
                (unsigned long)(upload_flip_ticks*1000000/denominator), direct_count, upload_count);
     }
+    if(upload_count && clock_frequency)
+        printf("[RTG FLIP] retries=%u wait=%lu us\n",flip_retries,
+            (unsigned long)(flip_retry_ticks*1000000/clock_frequency));
+    if(frame_time_count>2 && clock_frequency)
+        printf("[RTG STEADY WORK] logic=%lu us hud+copy=%lu us yield=%lu us benchmark_audio=%lu us audio_calls=%lu us\n",
+            (unsigned long)(steady_stage_ticks[AMIGA_STAGE_LOGIC]*1000000/clock_frequency),
+            (unsigned long)(steady_stage_ticks[AMIGA_STAGE_HUD]*1000000/clock_frequency),
+            (unsigned long)(steady_stage_ticks[AMIGA_STAGE_YIELD]*1000000/clock_frequency),
+            (unsigned long)(steady_stage_ticks[AMIGA_STAGE_BENCH_AUDIO]*1000000/clock_frequency),
+            (unsigned long)(steady_stage_ticks[AMIGA_STAGE_AUDIO_CALL]*1000000/clock_frequency));
+    if(frame_time_count>2 && clock_frequency)
+        printf("[RTG WORK MAX] logic=%lu us yield=%lu us audio_calls=%lu us\n",
+            (unsigned long)(max_logic_ticks*1000000/clock_frequency),
+            (unsigned long)(max_yield_ticks*1000000/clock_frequency),
+            (unsigned long)(max_audio_ticks*1000000/clock_frequency));
+    if(hud_samples>1)
+        printf("[RTG HUD FPS] minimum=%u samples=%u below30=%u (excluding first sample)\n",
+            hud_min_fps,hud_samples-1,hud_below_30);
     if(amiga_coarse_profile && render_count && clock_frequency) {
-        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI"};
+        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI","history","flash","water","floor raster","yield","benchmark audio","audio calls"};
         for(unsigned i=0;i<AMIGA_STAGE_COUNT;i++)
             printf("[RTG STAGE] %s=%lu us/frame\n",names[i],
                 (unsigned long)(coarse_ticks[i]*1000000/((uint64_t)render_count*clock_frequency)));
+        if(worst_steady_ticks)printf("[RTG SLOW] hit=%d water=%d\n",steady_hit,steady_water);
         if(worst_steady_ticks)for(unsigned i=0;i<AMIGA_STAGE_COUNT;++i)
             printf("[RTG SLOW] %s=%lu us\n",names[i],(unsigned long)(steady_stage_ticks[i]*1000000/clock_frequency));
     }
@@ -510,15 +558,37 @@ enum { FLIP_SAFE=1, FLIP_DISPLAYED=2 };
 static void finish_flip(SDL_Window *w, unsigned required)
 {
     while (w->pending & required) {
-        WaitPort(w->flip_port);
         struct Message *msg;
         while ((msg = GetMsg(w->flip_port))) {
             struct DBufInfo *info = w->pages[w->front]->sb_DBufInfo;
             if (msg == &info->dbi_SafeMessage) w->pending &= ~FLIP_SAFE;
             if (msg == &info->dbi_DispMessage) w->pending &= ~FLIP_DISPLAYED;
         }
+        if(w->pending & required)WaitPort(w->flip_port);
     }
 }
+
+/* SafeMessage permits writing the old buffer. DispMessage is only needed
+ * before requesting the next swap, allowing rendering to overlap the
+ * display of the previous page. A temporary Intuition refusal can be
+ * retried after a timer yield without waiting a whole chipset frame. */
+static void present_page(SDL_Window *w)
+{
+    finish_flip(w,FLIP_DISPLAYED);
+    unsigned back=w->front^1;
+    if(!ChangeScreenBuffer(w->screen,w->pages[back])) {
+        bool measure=amiga_profile_active();
+        uint64_t start=measure?SDL_GetPerformanceCounter():0;
+        do {
+            ++flip_retries;
+            SDL_Delay(1);
+        } while(!ChangeScreenBuffer(w->screen,w->pages[back]));
+        if(measure)flip_retry_ticks+=SDL_GetPerformanceCounter()-start;
+    }
+    w->front=back;
+    w->pending=FLIP_SAFE|FLIP_DISPLAYED;
+}
+
 static void release_pages(SDL_Window *w)
 {
     if (w->pending) finish_flip(w, FLIP_SAFE | FLIP_DISPLAYED);
@@ -739,7 +809,7 @@ void amiga_discard_render_history(void)
 uint16_t *amiga_lock_render_page(SDL_Window *w,const uint16_t *history)
 {
     if(!w || !w->flip_port || w->render_lock)return NULL;
-    finish_flip(w,FLIP_SAFE|FLIP_DISPLAYED);
+    finish_flip(w,FLIP_SAFE);
     struct BitMap *back=w->pages[w->front^1]->sb_BitMap;
     if(!GetCyberMapAttr(back,CYBRMATTR_ISCYBERGFX) ||
        !GetCyberMapAttr(back,CYBRMATTR_ISLINEARMEM) ||
@@ -759,21 +829,23 @@ uint16_t *amiga_lock_render_page(SDL_Window *w,const uint16_t *history)
     w->render_lock=lock;
     w->render_pixels=(uint16_t *)(uintptr_t)address;
     w->retain_render_history=history!=NULL;
-    if(history && !w->render_history)amiga_raster_copy_words(w->render_pixels,history,(unsigned)w->width*w->height);
+    if(history && !w->render_history)amiga_raster_copy_frame(w->render_pixels,history,(unsigned)w->width*w->height);
     return w->render_pixels;
 }
 
 bool amiga_read_render_history(SDL_Window *w,uint16_t *history)
 {
     if(!w || !w->render_history || !history)return false;
-    finish_flip(w,FLIP_SAFE|FLIP_DISPLAYED);
+    finish_flip(w,FLIP_SAFE);
     struct BitMap *front=w->pages[w->front]->sb_BitMap;
     ULONG address=0,pitch=0,format=0;
     APTR lock=LockBitMapTags(front,LBMI_BASEADDRESS,(ULONG)&address,
         LBMI_BYTESPERROW,(ULONG)&pitch,LBMI_PIXFMT,(ULONG)&format,TAG_DONE);
     bool ok=lock && address && pitch>=(ULONG)w->width*2 && format==PIXFMT_RGB16PC;
-    if(ok)for(int y=0;y<w->height;y++)
-        amiga_raster_copy_words(history+(size_t)y*w->width,
+    if(ok && pitch==(ULONG)w->width*2)
+        amiga_raster_copy_frame(history,(const uint16_t *)(uintptr_t)address,(unsigned)w->width*w->height);
+    else if(ok)for(int y=0;y<w->height;y++)
+        amiga_raster_copy_frame(history+(size_t)y*w->width,
             (const uint16_t *)((const uint8_t *)(uintptr_t)address+(size_t)y*pitch),w->width);
     if(lock)UnLockBitMap(lock);
     w->render_history=false;
@@ -789,10 +861,7 @@ void amiga_show_pixels(SDL_Window *w,const uint16_t *pixels)
         UnLockBitMap(w->render_lock);
         w->render_lock=NULL;
         w->render_pixels=NULL;
-        unsigned back=w->front^1;
-        while(!ChangeScreenBuffer(w->screen,w->pages[back]))WaitTOF();
-        w->front=back;
-        w->pending=FLIP_SAFE|FLIP_DISPLAYED;
+        present_page(w);
         w->render_history=w->retain_render_history;
         if(measure) {
             upload_flip_ticks+=SDL_GetPerformanceCounter()-start;
@@ -803,7 +872,7 @@ void amiga_show_pixels(SDL_Window *w,const uint16_t *pixels)
     }
     w->render_history=false;
     if(w->flip_port) {
-        finish_flip(w,FLIP_SAFE|FLIP_DISPLAYED);
+        finish_flip(w,FLIP_SAFE);
         target.BitMap=w->pages[w->front^1]->sb_BitMap;
     } else target.BitMap=w->screen->RastPort.BitMap;
     uint64_t begin_copy=measure?SDL_GetPerformanceCounter():0;
@@ -827,11 +896,7 @@ void amiga_show_pixels(SDL_Window *w,const uint16_t *pixels)
     }
     }
     uint64_t end_copy=measure?SDL_GetPerformanceCounter():0;
-    if(w->flip_port) {
-        unsigned back=w->front^1;
-        while(!ChangeScreenBuffer(w->screen,w->pages[back])) WaitTOF();
-        w->front=back;w->pending=FLIP_SAFE|FLIP_DISPLAYED;
-    }
+    if(w->flip_port)present_page(w);
     if(measure) {
         upload_wait_ticks += begin_copy-start;
         upload_copy_ticks += end_copy-begin_copy;

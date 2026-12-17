@@ -1,6 +1,7 @@
 #include "amiga_internal.h"
 #include "renderer_alloc.h"
 #include "renderer_pixel.h"
+#include "amiga_raster.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -131,6 +132,7 @@ void amiga_prepare_flash_luts(void)
         flash_lut[alpha]=flash_tables+(level-1)*FLASH_COLORS;
     }
     printf("[RTG] Damage flash tables: %lu KiB Fast RAM\n",(unsigned long)(bytes/1024));
+    if(amiga_coarse_profile)printf("[RTG MEM] Damage flash tables at %p\n",(void *)flash_tables);
 }
 
 static inline const uint16_t *amiga_flash_table(unsigned alpha)
@@ -165,6 +167,7 @@ bool amiga_copy_hit_world(SDL_Renderer *r,const uint16_t *source,int w,int h,
     const uint16_t *lut=amiga_flash_table(alpha);
     if(!lut || !source || dest->x || dest->y || dest->w!=w || dest->h!=h ||
        w!=r->window->width || h!=r->window->height || !amiga_can_borrow_world_canvas(r))return false;
+    uint64_t flash_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
     if(allow_direct) {
         /* The flash must never become retained world history. The renderer
          * keeps the unmodified source in Fast RAM and overwrites this page. */
@@ -178,6 +181,7 @@ bool amiga_copy_hit_world(SDL_Renderer *r,const uint16_t *source,int w,int h,
         }
     }
     amiga_copy_flash_pixels(r->pixels,source,(size_t)w*h,lut);
+    if(flash_start)amiga_profile_stage(AMIGA_STAGE_FLASH,flash_start);
     return true;
 }
 
@@ -559,22 +563,7 @@ void amiga_copy_world(SDL_Renderer *r,const uint16_t *source,int w,int h,const S
 {
     int pitch=r->window->width;
     if(dest->x==0&&dest->y==0&&dest->w==w&&dest->h==h&&w==pitch&&h==r->window->height) {
-        size_t bytes=(size_t)w*h*sizeof *source;
-#if defined(__mc68060__) || defined(__mc68040__)
-        if(!(((uintptr_t)source|(uintptr_t)r->pixels|bytes)&15)) {
-            const uint16_t *src=source;
-            uint16_t *dst=r->pixels;
-            unsigned blocks=bytes/16;
-            __asm__ volatile(
-                "1: move16 (%[src])+,(%[dst])+\n\t"
-                "subq.l #1,%[blocks]\n\t"
-                "bne.s 1b"
-                : [src] "+&a"(src),[dst] "+&a"(dst),[blocks] "+&d"(blocks)
-                : : "cc","memory");
-            return;
-        }
-#endif
-        memcpy(r->pixels,source,bytes);
+        amiga_raster_copy_frame(r->pixels,source,(unsigned)w*h);
         return;
     }
     /* Preserve the selected aspect and clear only the border around the 3D view. */

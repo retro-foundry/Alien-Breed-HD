@@ -358,7 +358,11 @@ int main(int argc, char *argv[])
                 printf("[RTG BENCH] Walked %d frames in %lu ms to (%ld,%ld)\n",ctx.frame_count,
                     (unsigned long)((amiga_clock_us()-start)/1000), (long)g_state.plr1.xoff,(long)g_state.plr1.zoff);
             }
-            if (i % 20 == 0) audio_play_sample(21, 255);
+            if(i%20==0) {
+                uint64_t start_audio=SDL_GetPerformanceCounter();
+                audio_play_sample(21,255);
+                amiga_profile_stage(AMIGA_STAGE_BENCH_AUDIO,start_audio);
+            }
             int before_frame = ctx.frame_count;
             game_loop_tick(&g_state, &ctx);
             turn_observed |= initial_angle!=g_state.plr1.angpos;
