@@ -5632,8 +5632,30 @@ static inline uint32_t renderer_amiga_wall_z(uint32_t inv)
 #endif
 
 #ifdef AB3D_AMIGA
+/* The authored sprite palettes are immutable big-endian 0RGB words.
+ * Prepare their native colors before play, while retaining the original
+ * palette for callers that need its 12-bit colors. */
+static const uint8_t *amiga_sprite_palette_sources[MAX_SPRITE_TYPES];
+static unsigned amiga_sprite_palette_bytes[MAX_SPRITE_TYPES];
+static uint16_t amiga_sprite_palette_colors[MAX_SPRITE_TYPES][15*32];
+
+static void renderer_amiga_prepare_sprite_palettes(void)
+{
+    for(unsigned type=0;type<MAX_SPRITE_TYPES;++type) {
+        const uint8_t *source=g_renderer.sprite_pal_data[type];
+        size_t bytes=g_renderer.sprite_pal_size[type];
+        if(bytes>sizeof amiga_sprite_palette_colors[type])bytes=sizeof amiga_sprite_palette_colors[type];
+        bytes&=~(size_t)1;
+        amiga_sprite_palette_sources[type]=source;
+        amiga_sprite_palette_bytes[type]=source?(unsigned)bytes:0;
+        if(source)for(unsigned i=0;i<bytes/2;++i)
+            amiga_sprite_palette_colors[type][i]=renderer_pixel_from_be(source+i*2);
+    }
+}
+
 void renderer_amiga_prepare_gameplay(void)
 {
+    renderer_amiga_prepare_sprite_palettes();
     renderer_amiga_prepare_wall_depth();
     renderer_amiga_prepare_floor_rows(g_renderer.height);
     amiga_raster_prepare_gameplay_caches();
@@ -11882,12 +11904,29 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
         /* These original shade blocks are prepared at build time. */
         spr_cw = (const RendererPixel *)(const void *)(pal + level_off);
 #else
+#ifdef AB3D_AMIGA
+        if((unsigned)sprite_type<MAX_SPRITE_TYPES &&
+           pal==amiga_sprite_palette_sources[sprite_type] &&
+           level_off+64<=amiga_sprite_palette_bytes[sprite_type]) {
+            spr_cw=amiga_sprite_palette_colors[sprite_type]+level_off/2;
+            if(amiga_verify_native_sprites)for(unsigned ti=1;ti<32;++ti) {
+                if(spr_cw[ti]!=renderer_pixel_from_be(pal+level_off+ti*2)) {
+                    fprintf(stderr,"Native sprite palette mismatch\n");exit(1);
+                }
+            }
+            if(g_renderer_rgb_raster_expand)for(unsigned ti=1;ti<32;++ti)
+                spr_rgb[ti]=amiga12_to_argb((uint16_t)((pal[level_off+ti*2]<<8)|pal[level_off+ti*2+1]));
+        } else
+#endif
         for (int ti = 1; ti < 32; ti++) {
             uint32_t ci = level_off + (uint32_t)ti * 2;
             if (ci + 1 < pal_size) {
                 uint16_t c12 = (uint16_t)((pal[ci] << 8) | pal[ci + 1]);
                 spr_cw_storage[ti] = renderer_pixel_from_c12(c12);
-                spr_rgb[ti] = amiga12_to_argb(c12);
+#ifdef AB3D_AMIGA
+                if(g_renderer_rgb_raster_expand)
+#endif
+                    spr_rgb[ti] = amiga12_to_argb(c12);
             } else {
                 spr_cw_storage[ti] = 0;
                 spr_rgb[ti] = 0;
@@ -11935,6 +11974,9 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
     geom_dx_starts[0] = dx_start;
     geom_dx_ends[0] = dx_end;
     if (have_geometric_zone_clip) {
+#ifdef AB3D_AMIGA
+        uint64_t billboard_clip_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
         int32_t half_span_world = billboard_world_w / 2;
         int64_t off_x64;
         int64_t off_z64;
@@ -11973,6 +12015,9 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
                                                                 NULL,
                                                                 NULL,
                                                                 RENDERER_GEOM_CLIP_MAX_SPANS);
+#ifdef AB3D_AMIGA
+        if(billboard_clip_start)amiga_profile_stage(AMIGA_STAGE_BILLBOARD_CLIP,billboard_clip_start);
+#endif
         if (geom_dx_count <= 0) {
             if (profile_collect_stats) {
                 ctx->workload_stats.sprite_pixels_wall_occluded +=
@@ -12430,6 +12475,15 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
                     if(profile_collect_stats)sprite_opaque_writes_total+=drawn;
                     continue;
                 }
+#elif defined(AB3D_AMIGA) && !AB3D_CW_COL_MAJOR
+                if(!amiga_verify_native_sprites && !have_pick && !pick_graphic &&
+                   !spill_visualize && !mark_sprite_pick_zone_none) {
+                    unsigned drawn=amiga_raster_sprite_column(cw+pix_cw,col_bot-col_top+1,rw,
+                        use_col_texel_lut?col_texel_lut:src_base,spr_cw,row_src_lut+row_lut_idx,
+                        (unsigned)max_src_row_col,(unsigned)texel_shift,use_col_texel_lut!=0);
+                    if(profile_collect_stats)sprite_opaque_writes_total+=drawn;
+                    continue;
+                }
 #endif
                 if (fast_common_no_spill) {
                     const int *row_src_ptr = row_src_lut + row_lut_idx;
@@ -12591,6 +12645,9 @@ static void renderer_draw_sprite_ctx_timed(RenderSliceContext *ctx,
                                            int16_t billboard_view_right_z)
 {
     if (!ctx) return;
+#ifdef AB3D_AMIGA
+    uint64_t billboard_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
 
     if (ctx->profile_collect_stats) {
         uint64_t sprite_t0 = SDL_GetPerformanceCounter();
@@ -12637,6 +12694,9 @@ static void renderer_draw_sprite_ctx_timed(RenderSliceContext *ctx,
                                  billboard_view_right_x,
                                  billboard_view_right_z);
     }
+#ifdef AB3D_AMIGA
+    if(billboard_start)amiga_profile_stage(AMIGA_STAGE_BILLBOARD,billboard_start);
+#endif
 }
 
 /* -----------------------------------------------------------------------
@@ -13790,8 +13850,16 @@ static int renderer_compute_billboard_world_segment(int32_t world_x,
     half_span_world = world_w / 2;
     if (half_span_world < 1) half_span_world = 1;
 
-    off_x64 = ((int64_t)view_right_x * (int64_t)half_span_world) / 16384;
-    off_z64 = ((int64_t)view_right_z * (int64_t)half_span_world) / 16384;
+#ifdef AB3D_AMIGA
+    if(half_span_world<=65535) {
+        off_x64=((int32_t)view_right_x*half_span_world)/16384;
+        off_z64=((int32_t)view_right_z*half_span_world)/16384;
+    } else
+#endif
+    {
+        off_x64 = ((int64_t)view_right_x * (int64_t)half_span_world) / 16384;
+        off_z64 = ((int64_t)view_right_z * (int64_t)half_span_world) / 16384;
+    }
     if (off_x64 == 0 && off_z64 == 0) {
         if (view_right_x != 0) {
             off_x64 = (view_right_x > 0) ? 1 : -1;
@@ -15079,18 +15147,68 @@ static void renderer_dos_billboard_project(int slot, const ObjRotatedPoint *poin
  * Its storage also retains DOS's original stable-slot candidate optimization. */
 static const GameState *g_renderer_object_index_state;
 
+#ifdef AB3D_AMIGA
+/* Portal membership depends on the integer endpoints of the displayed
+ * billboard and its source room. Horizontal portal geometry is static
+ * within a loaded level, including vertically moving doors and lifts. */
+enum { AMIGA_BILLBOARD_CACHE_ROOMS=8 };
+typedef struct {
+    int32_t x0,z0,x1,z1;
+    int16_t source;
+    uint8_t count;
+    int16_t rooms[AMIGA_BILLBOARD_CACHE_ROOMS];
+} AmigaBillboardRooms;
+static AmigaBillboardRooms amiga_billboard_rooms[RENDERER_OBJECT_SLOTS];
+static unsigned amiga_billboard_room_hits,amiga_billboard_room_misses,amiga_billboard_room_verified;
+
+static void renderer_amiga_reset_billboard_rooms(void)
+{
+    memset(amiga_billboard_rooms,0,sizeof amiga_billboard_rooms);
+    amiga_billboard_room_hits=amiga_billboard_room_misses=amiga_billboard_room_verified=0;
+}
+#endif
+
 static void renderer_index_billboard_rooms(GameState *state, unsigned slot,
                                            int16_t source, int32_t x, int32_t z, int width)
 {
     int16_t rooms[RENDERER_MAX_ZONE_ORDER];
-    int count = renderer_collect_billboard_zones(&state->level, source, x, z, width,
-                                                 (int16_t)(g_renderer.cosval / 2),
-                                                 (int16_t)(-g_renderer.sinval / 2),
-                                                 rooms, RENDERER_MAX_ZONE_ORDER);
-    for (int i = 0; i < count; i++) renderer_objects_add_room(&state->level, rooms[i], slot);
+    int count;
+#ifdef AB3D_AMIGA
+    int32_t x0,z0,x1,z1;
+    if(!renderer_compute_billboard_world_segment(x,z,width,(int16_t)(g_renderer.cosval/2),
+        (int16_t)(-g_renderer.sinval/2),&x0,&z0,&x1,&z1))return;
+    AmigaBillboardRooms *cached=&amiga_billboard_rooms[slot];
+    if(cached->count && cached->source==source && cached->x0==x0 &&
+       cached->z0==z0 && cached->x1==x1 && cached->z1==z1) {
+        ++amiga_billboard_room_hits;
+        if(amiga_verify_native_sprites) {
+            count=renderer_collect_segment_zones(&state->level,source,x0,z0,x1,z1,
+                                                  rooms,RENDERER_MAX_ZONE_ORDER);
+            if(count!=cached->count || memcmp(rooms,cached->rooms,count*sizeof *rooms)) {
+                fprintf(stderr,"Native billboard room cache mismatch\n");exit(1);
+            }
+            ++amiga_billboard_room_verified;
+        }
+        for(unsigned i=0;i<cached->count;++i)renderer_objects_add_room(&state->level,cached->rooms[i],slot);
+        return;
+    }
+    ++amiga_billboard_room_misses;
+    count=renderer_collect_segment_zones(&state->level,source,x0,z0,x1,z1,
+                                          rooms,RENDERER_MAX_ZONE_ORDER);
+    cached->count=0;
+    if(count>0 && count<=AMIGA_BILLBOARD_CACHE_ROOMS) {
+        cached->x0=x0;cached->z0=z0;cached->x1=x1;cached->z1=z1;
+        cached->source=source;cached->count=(uint8_t)count;
+        memcpy(cached->rooms,rooms,count*sizeof *rooms);
+    }
+#else
+    count=renderer_collect_billboard_zones(&state->level,source,x,z,width,
+        (int16_t)(g_renderer.cosval/2),(int16_t)(-g_renderer.sinval/2),rooms,RENDERER_MAX_ZONE_ORDER);
+#endif
+    for(int i=0;i<count;++i)renderer_objects_add_room(&state->level,rooms[i],slot);
 }
 
-static int renderer_billboard_on_screen(const GameState *state, unsigned slot, int point, int width)
+static int renderer_billboard_on_screen(int64_t scale, unsigned slot, int point, int width)
 {
     const ObjRotatedPoint *rotated = &g_renderer.obj_rotated[point];
 #ifdef AB3D_AMIGA
@@ -15098,7 +15216,7 @@ static int renderer_billboard_on_screen(const GameState *state, unsigned slot, i
 #endif
 #if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     (void)width;
-    renderer_dos_billboard_project((int)slot, rotated, renderer_sprite_scale_x_fp16_for_state(&g_renderer, state));
+    renderer_dos_billboard_project((int)slot, rotated, scale);
     int pixels = g_dos_billboard_geometry[slot].estimated_width;
     int center = g_dos_billboard_geometry[slot].screen_x;
 #else
@@ -15106,7 +15224,7 @@ static int renderer_billboard_on_screen(const GameState *state, unsigned slot, i
     int z = ROT_Z_INT(rotated->z);
     if (z < 1) return 0;
     int pixels = renderer_project_billboard_size(width,
-                          renderer_sprite_scale_x_fp16_for_state(&g_renderer, state), z);
+                          scale, z);
     int center = project_x_to_pixels(rotated->x_fine, rotated->z);
 #endif
     return center + pixels - pixels / 2 > 0 && center - pixels / 2 < g_renderer.width;
@@ -15134,6 +15252,7 @@ static void renderer_prepare_object_rooms(GameState *state)
     renderer_objects_prepare(level, g_renderer.obj_rotated, ROT_Z_FROM_INT(SPRITE_NEAR_CLIP_Z));
     g_renderer_object_index_state = state;
     if (!state->cfg_billboard_sprite_rendering_enhancement) return;
+    int64_t scale=renderer_sprite_scale_x_fp16_for_state(&g_renderer,state);
     uint8_t objects[256];
     unsigned count = renderer_objects_for_room(level, -1, NULL, 0, objects);
     for (unsigned i = 0; i < count; i++) {
@@ -15146,7 +15265,7 @@ static void renderer_prepare_object_rooms(GameState *state)
 #else
         renderer_resolve_billboard_world_size_for_spill(obj, 0, &width, &height);
 #endif
-        if (!renderer_billboard_on_screen(state, slot, rd16(obj), width)) continue;
+        if (!renderer_billboard_on_screen(scale, slot, rd16(obj), width)) continue;
         renderer_object_world_position(state, rd16(obj), &x, &z);
         int16_t display_zone = renderer_billboard_display_zone(state, rd16(obj), rd16(obj + 12), x, z);
         renderer_index_billboard_rooms(state, slot, display_zone, x, z, width);
@@ -15165,7 +15284,7 @@ static void renderer_prepare_object_rooms(GameState *state)
 #else
             renderer_resolve_billboard_world_size_for_spill(obj, 1, &width, &height);
 #endif
-            if (!renderer_billboard_on_screen(state, slot, rd16(obj), width)) continue;
+            if (!renderer_billboard_on_screen(scale, slot, rd16(obj), width)) continue;
             renderer_object_world_position(state, rd16(obj), &x, &z);
             int16_t display_zone = renderer_billboard_display_zone(state, rd16(obj), rd16(obj + 12), x, z);
             renderer_index_billboard_rooms(state, slot, display_zone, x, z, width);
@@ -15194,7 +15313,7 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
 
     int32_t y_off = r->yoff;
     const int64_t sprite_scale_x_for_estimate = renderer_sprite_scale_x_fp16_for_state(r, state);
-    const int64_t explosion_sprite_scale_x_for_estimate = renderer_sprite_scale_x_fp16_for_state(r, state);
+    const int64_t explosion_sprite_scale_x_for_estimate = sprite_scale_x_for_estimate;
     const int16_t billboard_view_right_x = (int16_t)(r->cosval / 2);
     const int16_t billboard_view_right_z = (int16_t)(-r->sinval / 2);
     /* Build one depth-sorted list for objects and particles so painter order is consistent. */
@@ -15585,7 +15704,7 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
     const int expl_vect = 8;
     const SpriteFrame *expl_ft = sprite_frames_table[expl_vect].frames;
     const int expl_ft_count = sprite_frames_table[expl_vect].count;
-    const int64_t explosion_sprite_scale_x = renderer_sprite_scale_x_fp16_for_state(r, state);
+    const int64_t explosion_sprite_scale_x = sprite_scale_x_for_estimate;
     if (ctx->profile_collect_stats)
         ctx->workload_stats.ticks_object_select += SDL_GetPerformanceCounter() - select_start;
     int reverse_billboards=0;
@@ -15872,7 +15991,7 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
             }
         }
 
-        int64_t sprite_scale_x = renderer_sprite_scale_x_fp16_for_state(r, state);
+        int64_t sprite_scale_x = sprite_scale_x_for_estimate;
         if (explosion_billboard) {
             sprite_scale_x = explosion_sprite_scale_x;
         }
@@ -16358,6 +16477,7 @@ static int renderer_lift_wall_texture_info_for_gfx_off(const LevelState *level,
 static void renderer_reset_level_sky_cache_internal(void)
 {
 #ifdef AB3D_AMIGA
+    renderer_amiga_reset_billboard_rooms();
     amiga_rotation_valid=false;
     amiga_lgr_source=amiga_lgr_level=NULL;
     memset(amiga_automap_commits,0,sizeof amiga_automap_commits);
@@ -19469,7 +19589,13 @@ static void renderer_draw_display_impl(GameState *state)
 #if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     memset(g_dos_billboard_geometry_valid, 0, sizeof(g_dos_billboard_geometry_valid));
 #endif
+#ifdef AB3D_AMIGA
+    uint64_t billboard_index_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
     renderer_prepare_object_rooms(state);
+#ifdef AB3D_AMIGA
+    if(billboard_index_start)amiga_profile_stage(AMIGA_STAGE_BILLBOARD_INDEX,billboard_index_start);
+#endif
 #ifdef AB3D_DOS
     /* ObjDraw's camera/point rejects are shared by every room this frame.
      * Keep original object-slot order for equal-depth insertion ordering. */

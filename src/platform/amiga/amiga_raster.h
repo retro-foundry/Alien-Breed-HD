@@ -53,6 +53,9 @@ typedef struct {
 typedef struct { unsigned visible,drawn; } AmigaSpriteCoverage;
 AmigaSpriteCoverage amiga_raster_sprite_rows_320(uint16_t *dst,unsigned width,unsigned height,
     const AmigaSpriteRows *sprite);
+unsigned amiga_raster_sprite_column(uint16_t *dst,unsigned count,unsigned stride,
+    const uint8_t *source,const uint16_t *palette,const int *rows,unsigned limit,
+    unsigned shift,bool decoded);
 void amiga_raster_floor_span_cached(uint16_t *dst,unsigned count,const AmigaFloorShade *shade,
     uint32_t u,uint32_t v,int32_t du,int32_t dv,int32_t level,int32_t step);
 void amiga_raster_report_cache(void);

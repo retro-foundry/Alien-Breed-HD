@@ -197,6 +197,17 @@ static inline int32_t renderer_sky_step_cached(RendererSkyStepCache *cache,int32
  * scales retain the original wide numerator and denominator. */
 static inline int64_t renderer_project_size_fp16(int32_t size,int64_t scale,int32_t depth)
 {
+#ifdef AB3D_AMIGA
+    /* For positive billboard sizes, floor(size*scale/(depth*65536))
+     * equals floor(floor(size*scale/65536)/depth). Under these bounds
+     * the two partial products and their sum fit unsigned 32 bits. */
+    if(size>=0 && size<=65535 && scale>=0 && scale<=UINT32_MAX && depth>0) {
+        uint32_t native=(uint32_t)scale;
+        uint32_t projected=(uint32_t)size*(native>>16)+
+            (((uint32_t)size*(uint16_t)native)>>16);
+        return projected/(uint32_t)depth;
+    }
+#endif
 #if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     if(!(scale&65535))
         return renderer_divide_i64_i32((int64_t)size*(scale>>16),depth);

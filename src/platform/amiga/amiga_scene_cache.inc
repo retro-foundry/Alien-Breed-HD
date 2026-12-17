@@ -88,6 +88,7 @@ static void renderer_amiga_scene_reset(void)
 void renderer_amiga_invalidate_scene_cache(void)
 {
     renderer_amiga_scene_reset();
+    renderer_amiga_reset_billboard_rooms();
     memset(amiga_automap_commits,0,sizeof amiga_automap_commits);
     amiga_rotation_valid=false;
     amiga_lgr_source=amiga_lgr_level=NULL;
@@ -103,6 +104,8 @@ void renderer_amiga_scene_report(void)
         amiga_scene_hits,amiga_scene_captures,amiga_scene_verified,amiga_scene_pixels,amiga_scene_bytes);
     if(amiga_verify_native_walls)printf("[RTG] Native wall strips verified=%u\n",amiga_wall_verified);
     printf("[RTG] Native geometry queries=%u verified=%u\n",amiga_geometry_fast_queries,amiga_geometry_verified);
+    printf("[RTG] Billboard room cache hits=%u misses=%u verified=%u\n",
+        amiga_billboard_room_hits,amiga_billboard_room_misses,amiga_billboard_room_verified);
     if(amiga_verify_floor_math)printf("[RTG] Native floor rows verified=%u\n",amiga_floor_math_verified);
     if(amiga_verify_floor_math)printf("[RTG] Native floor edges verified=%u\n",amiga_floor_edges_verified);
     printf("[RTG] Static group key misses=%u clip replays=%u collisions=%u\n",

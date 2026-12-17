@@ -88,6 +88,7 @@ static uint64_t worst_steady_ticks,steady_render_ticks,steady_present_ticks;
 static unsigned frames_over_50ms,frames_over_66ms;
 static unsigned hud_samples,hud_min_fps,hud_below_30;
 static uint64_t max_logic_ticks,max_yield_ticks,max_audio_ticks;
+static uint64_t max_object_ticks,max_billboard_ticks,max_billboard_index_ticks;
 static uint64_t steady_stage_ticks[AMIGA_STAGE_COUNT],frame_stage_ticks[AMIGA_STAGE_COUNT];
 static int steady_zone,steady_angle,steady_hit,steady_water;
 static int32_t steady_x,steady_z;
@@ -262,6 +263,14 @@ void amiga_record_frame_time(const GameState *state,uint64_t ticks)
         if(logic>max_logic_ticks)max_logic_ticks=logic;
         if(yield>max_yield_ticks)max_yield_ticks=yield;
         if(audio>max_audio_ticks)max_audio_ticks=audio;
+        if(amiga_coarse_profile) {
+            uint64_t object=coarse_ticks[AMIGA_STAGE_OBJECT]-frame_stage_ticks[AMIGA_STAGE_OBJECT];
+            uint64_t billboard=coarse_ticks[AMIGA_STAGE_BILLBOARD]-frame_stage_ticks[AMIGA_STAGE_BILLBOARD];
+            uint64_t index=coarse_ticks[AMIGA_STAGE_BILLBOARD_INDEX]-frame_stage_ticks[AMIGA_STAGE_BILLBOARD_INDEX];
+            if(object>max_object_ticks)max_object_ticks=object;
+            if(billboard>max_billboard_ticks)max_billboard_ticks=billboard;
+            if(index>max_billboard_index_ticks)max_billboard_index_ticks=index;
+        }
     }
     if(frame_time_count>2 && ticks>worst_steady_ticks) {
         worst_steady_ticks=ticks;
@@ -331,6 +340,7 @@ void amiga_reset_profile(void)
     frame_time_count=frames_over_33ms=0;
     frames_over_50ms=frames_over_66ms=0;
     max_logic_ticks=max_yield_ticks=max_audio_ticks=0;
+    max_object_ticks=max_billboard_ticks=max_billboard_index_ticks=0;
     hud_samples=hud_below_30=0;hud_min_fps=UINT_MAX;
     amiga_order_side_reuses=amiga_order_reuses_verified=0;
     worst_steady_ticks=steady_render_ticks=steady_present_ticks=0;
@@ -410,10 +420,14 @@ void amiga_report_profile(void)
         printf("[RTG HUD FPS] minimum=%u samples=%u below30=%u (excluding first sample)\n",
             hud_min_fps,hud_samples-1,hud_below_30);
     if(amiga_coarse_profile && render_count && clock_frequency) {
-        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI","history","flash","water","floor raster","yield","benchmark audio","audio calls"};
+        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI","history","flash","water","floor raster","yield","benchmark audio","audio calls","billboard draw","billboard clip","billboard index"};
         for(unsigned i=0;i<AMIGA_STAGE_COUNT;i++)
             printf("[RTG STAGE] %s=%lu us/frame\n",names[i],
                 (unsigned long)(coarse_ticks[i]*1000000/((uint64_t)render_count*clock_frequency)));
+        printf("[RTG OBJECT MAX] object=%lu us billboard=%lu us index=%lu us\n",
+            (unsigned long)(max_object_ticks*1000000/clock_frequency),
+            (unsigned long)(max_billboard_ticks*1000000/clock_frequency),
+            (unsigned long)(max_billboard_index_ticks*1000000/clock_frequency));
         if(worst_steady_ticks)printf("[RTG SLOW] hit=%d water=%d\n",steady_hit,steady_water);
         if(worst_steady_ticks)for(unsigned i=0;i<AMIGA_STAGE_COUNT;++i)
             printf("[RTG SLOW] %s=%lu us\n",names[i],(unsigned long)(steady_stage_ticks[i]*1000000/clock_frequency));

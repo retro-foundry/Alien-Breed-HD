@@ -428,7 +428,7 @@ typedef struct {
 typedef struct {
     uint16_t x,count;
 } AmigaSpriteSpan;
-static unsigned sprite_row_calls,sprite_row_pixels;
+static unsigned sprite_row_calls,sprite_row_pixels,sprite_column_calls,sprite_column_pixels;
 
 AmigaSpriteCoverage amiga_raster_sprite_rows_320(uint16_t *dst,unsigned width,unsigned height,
     const AmigaSpriteRows *sprite)
@@ -440,7 +440,8 @@ AmigaSpriteCoverage amiga_raster_sprite_rows_320(uint16_t *dst,unsigned width,un
     if(!available)return result;
     AmigaSpriteGroup groups[320];
     AmigaSpriteSpan spans[160];
-    uint16_t colors[320] __attribute__((aligned(16)));
+    uint16_t color_storage[320+8] __attribute__((aligned(16)));
+    uint16_t *colors=color_storage+((uintptr_t)dst&15u)/2u;
     unsigned group_count=0,previous=UINT32_MAX;
     uint32_t u=sprite->u;
     for(unsigned x=0;x<width;++x,u+=sprite->du) {
@@ -493,7 +494,7 @@ AmigaSpriteCoverage amiga_raster_sprite_rows_320(uint16_t *dst,unsigned width,un
             uint16_t *out=target+span->x;
             const uint16_t *source=colors+span->x;
             for(unsigned r=0;r<run;++r,out+=320)
-                amiga_raster_copy_words(out,source,span->count);
+                wall_rect_copy_row(out,source,span->count);
         }
         result.drawn+=opaque*run;
         y+=run;v+=run*sprite->dv;
@@ -501,6 +502,43 @@ AmigaSpriteCoverage amiga_raster_sprite_rows_320(uint16_t *dst,unsigned width,un
     ++sprite_row_calls;
     sprite_row_pixels+=result.drawn;
     return result;
+}
+
+/* The row map is monotonic. Trim an incomplete WAD strip once, then
+ * sample opaque words directly along the destination column. */
+unsigned amiga_raster_sprite_column(uint16_t *dst,unsigned count,unsigned stride,
+    const uint8_t *source,const uint16_t *palette,const int *rows,unsigned limit,
+    unsigned shift,bool decoded)
+{
+    while(count && (unsigned)rows[count-1]>limit)--count;
+    if(!count)return 0;
+    unsigned index,texel=0,drawn=0;
+    --count;
+    uintptr_t step=(uintptr_t)stride*2;
+    if(decoded) {
+        __asm__ volatile(
+            "1: move.l (%[rows])+,%[index]\n\t"
+            "move.b (%[source],%[index].l),%[texel]\n\tbeq.s 2f\n\t"
+            "move.w (%[palette],%[texel].w*2),(%[dst])\n\taddq.l #1,%[drawn]\n\t"
+            "2: adda.l %[step],%[dst]\n\tdbra %[count],1b"
+            : [dst] "+&a"(dst),[rows] "+&a"(rows),[count] "+&d"(count),
+              [index] "=&d"(index),[texel] "+&d"(texel),[drawn] "+&d"(drawn)
+            : [source] "a"(source),[palette] "a"(palette),[step] "a"(step):"cc","memory");
+    } else {
+        __asm__ volatile(
+            "1: move.l (%[rows])+,%[index]\n\t"
+            "move.w (%[source],%[index].l*2),%[texel]\n\t"
+            "lsr.w %[shift],%[texel]\n\tand.w #31,%[texel]\n\tbeq.s 2f\n\t"
+            "move.w (%[palette],%[texel].w*2),(%[dst])\n\taddq.l #1,%[drawn]\n\t"
+            "2: adda.l %[step],%[dst]\n\tdbra %[count],1b"
+            : [dst] "+&a"(dst),[rows] "+&a"(rows),[count] "+&d"(count),
+              [index] "=&d"(index),[texel] "=&d"(texel),[drawn] "+&d"(drawn)
+            : [source] "a"(source),[palette] "a"(palette),[step] "a"(step),
+              [shift] "d"(shift):"cc","memory");
+    }
+    ++sprite_column_calls;
+    sprite_column_pixels+=drawn;
+    return drawn;
 }
 
 static void amiga_wall_cache_reset(void)
@@ -515,7 +553,7 @@ static void amiga_wall_cache_reset(void)
     memset(shade_victim,0,sizeof shade_victim);
     mapped_pixels=mapped_pair_pixels=compiled_pixels=compiled_maps=magnified_pixels=0;
     rect_pixels=rect_batches=rect_changes=0;
-    sprite_row_calls=sprite_row_pixels=0;
+    sprite_row_calls=sprite_row_pixels=sprite_column_calls=sprite_column_pixels=0;
 }
 
 /* Read four consecutive cached samples and scatter them down one column.
@@ -622,6 +660,7 @@ void amiga_raster_report_cache(void)
         rect_batches,rect_pixels,rect_changes);
     printf("[RTG] Sprite row draws=%u pixels=%u verified=%u\n",
         sprite_row_calls,sprite_row_pixels,amiga_native_sprites_verified);
+    printf("[RTG] Sprite column draws=%u pixels=%u\n",sprite_column_calls,sprite_column_pixels);
     report_floor_cache();
 }
 

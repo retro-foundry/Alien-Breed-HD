@@ -21,7 +21,7 @@ static inline size_t sprite_native_payload_size(const uint8_t header[8],size_t f
  * the original Amiga order. memcpy permits unaligned samples without aliasing. */
 static inline uint16_t sprite_word_read(const uint8_t *p)
 {
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     uint16_t word;
     memcpy(&word,p,sizeof(word));
     return word;
