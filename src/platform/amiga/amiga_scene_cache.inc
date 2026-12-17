@@ -104,6 +104,7 @@ void renderer_amiga_scene_report(void)
     if(amiga_verify_native_walls)printf("[RTG] Native wall strips verified=%u\n",amiga_wall_verified);
     printf("[RTG] Native geometry queries=%u verified=%u\n",amiga_geometry_fast_queries,amiga_geometry_verified);
     if(amiga_verify_floor_math)printf("[RTG] Native floor rows verified=%u\n",amiga_floor_math_verified);
+    if(amiga_verify_floor_math)printf("[RTG] Native floor edges verified=%u\n",amiga_floor_edges_verified);
     printf("[RTG] Static group key misses=%u clip replays=%u collisions=%u\n",
         amiga_scene_key_misses,amiga_scene_clip_replays,amiga_scene_collisions);
 }

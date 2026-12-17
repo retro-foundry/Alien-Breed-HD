@@ -258,7 +258,7 @@ static inline void wall_rect_copy_row(uint16_t *dst,const uint16_t *src,unsigned
     amiga_raster_copy_words(dst,src,width&7);
 }
 
-/* A highly magnified rectangular wall has at most 32 changes of source
+/* A magnified rectangular wall has at most 64 changes of source
  * row in a 256-pixel column. Schedule those changes by screen row and copy
  * the live colors from Fast RAM in display order. This replaces strided
  * word writes with contiguous longword writes even at varying depth. */
@@ -268,7 +268,7 @@ void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
     typedef struct {
         uint16_t next,x,color;
     } RowEvent;
-    enum { MAX_EVENTS=320*32+1 };
+    enum { MAX_EVENTS=320*64+1 };
     static RowEvent events[MAX_EVENTS];
     uint16_t heads[256],color_storage[320+8] __attribute__((aligned(16)));
     uint16_t *colors=color_storage+((uintptr_t)dst&15u)/2u;

@@ -4317,6 +4317,45 @@ void renderer_dos_check_projection_cache(void)
 }
 #endif
 
+#ifdef AB3D_AMIGA
+static unsigned amiga_floor_edges_verified;
+/* When both projected endpoints lie in this signed range, the 16.16
+ * interpolation step and every clipped intermediate fit in a signed long.
+ * Reuse the same edge walker without computing wide products per edge. */
+static inline bool renderer_amiga_floor_edge_narrow(int64_t sx1,int64_t sx2,
+    int sy1,int sy2,int dy,int first,int last,int h,int eb1,int eb2,
+    int16_t *left,int16_t *right,int16_t *left_bright,int16_t *right_bright)
+{
+    if(sx1<-16384 || sx1>16383 || sx2<-16384 || sx2>16383 ||
+       (uint32_t)sy1+0x100000u>0x200000u || (uint32_t)sy2+0x100000u>0x200000u ||
+       !dy || first<0 || last>=h || first>last ||
+       first<(dy>0?sy1:sy2) || last>(dy>0?sy2:sy1))return false;
+    bool gouraud=left_bright || right_bright;
+    if(gouraud && ((uint32_t)eb1+16384u>32767u || (uint32_t)eb2+16384u>32767u))return false;
+    int32_t dx=((int32_t)sx2-(int32_t)sx1)*65536/dy;
+    int offset=first-(dy>0?sy1:sy2);
+    int32_t x=(int32_t)(dy>0?sx1:sx2)*65536+dx*offset;
+    int32_t db=0,b=0;
+    if(gouraud) {
+        db=(eb2-eb1)*65536/dy;
+        b=(dy>0?eb1:eb2)*65536+db*offset;
+    }
+    if(amiga_verify_floor_math) {
+        int64_t ref_dx=renderer_divide_i64_i32((sx2-sx1)*65536,dy);
+        int64_t ref_x=(dy>0?sx1:sx2)*65536+ref_dx*offset;
+        int64_t ref_db=renderer_divide_i64_i32(((int64_t)eb2-eb1)*65536,dy);
+        int64_t ref_b=(int64_t)(dy>0?eb1:eb2)*65536+ref_db*offset;
+        if(x!=ref_x || dx!=ref_dx || (gouraud && (b!=ref_b || db!=ref_db))) {
+            fprintf(stderr,"Native floor edge interpolation mismatch\n");exit(1);
+        }
+        ++amiga_floor_edges_verified;
+    }
+    raster_floor_edge(left+first,right+first,left_bright?left_bright+first:NULL,
+        right_bright?right_bright+first:NULL,last-first+1,(uint32_t)x,(uint32_t)dx,(uint32_t)b,(uint32_t)db);
+    return true;
+}
+#endif
+
 /* Project world Y to current render pixel-space Y using nearest-pixel rounding.
  * Matching wall/floor rounding avoids 1px seams along shared edges.
  * vz is in 24.8 fixed-point (ROT_Z_FRAC_BITS fractional bits). */
@@ -7700,7 +7739,7 @@ static void renderer_wall_flat_rows(RenderSliceContext *ctx, int first, int last
      * pattern. Reuse that code across the whole wall; short strips retain
      * the contiguous row gather. */
     if(decoded && width==320 && count>=16 && cb-ct+1>=48) {
-        if((uint32_t)dy<=8192 && cb-ct+1>=64 && cb-ct+1<=256) {
+        if((uint32_t)dy<=16384 && cb-ct+1>=64 && cb-ct+1<=256) {
             AmigaWallRectColumn rect[count];
             for(int i=0;i<count;++i)
                 rect[i]=(AmigaWallRectColumn){columns[i].strip,shared_palette?shared_palette:columns[i].palette,y,dy};
@@ -7981,7 +8020,7 @@ static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext
         unsigned count=cb-ct+1;
         int left=x==first && x>ctx->slice_left,right=x==last && x+1<ctx->slice_right;
         bool cap_top=ct>ctx->top_clip,cap_bottom=!floor_occluded && cb<ctx->bot_clip;
-        if(rect_enabled && !left && !right && dy<=8192 && count>=64 && count<=256) {
+        if(rect_enabled && !left && !right && dy<=16384 && count>=64 && count<=256) {
             if(rect.width && (rect.out+rect.width!=out || rect.height!=count ||
                rect.cap_top!=cap_top || rect.cap_bottom!=cap_bottom))
                 renderer_amiga_flush_wall_rect(&rect,mask);
@@ -16940,6 +16979,14 @@ static void renderer_tessellate_sky_ceiling_ctx(RenderSliceContext *ctx,
         if (row_end   > y_max) row_end   = y_max;
         if (row_start > row_end) continue;
 
+#ifdef AB3D_AMIGA
+        if(renderer_amiga_floor_edge_narrow(sx1,sx2,sy1_raw,sy2_raw,dy_raw,row_start,row_end,h,
+                                            0,0,left_edge,right_edge,NULL,NULL)) {
+            if(row_start<poly_top)poly_top=row_start;
+            if(row_end>poly_bot)poly_bot=row_end;
+            continue;
+        }
+#endif
         int64_t x_fp = (int64_t)sx1 << 16;
         int64_t dx_fp = renderer_divide_i64_i32((int64_t)(sx2 - sx1) * 65536, dy_raw);
         if (sy1_raw < sy2_raw) {
@@ -17991,6 +18038,14 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
                 if (row_end > y_max_clamp) row_end = y_max_clamp;
                 if (row_start > row_end) continue;
 
+#ifdef AB3D_AMIGA
+                if(renderer_amiga_floor_edge_narrow(sx1,sx2,sy1_raw,sy2_raw,dy_raw,row_start,row_end,h,
+                    eb1,eb2,left_edge,right_edge_tab,left_bright_tab,right_bright_tab)) {
+                    if(row_start<poly_top)poly_top=row_start;
+                    if(row_end>poly_bot)poly_bot=row_end;
+                    continue;
+                }
+#endif
                 /* Use fixed-point for better precision */
                 int64_t x_fp = sx1 * 65536;
                 int64_t dx_fp = renderer_divide_i64_i32((sx2 - sx1) * 65536, dy_raw);

@@ -367,24 +367,34 @@ static inline void amiga_raster_floor_shaded(uint16_t *dst,unsigned count,
     uint32_t uv=(v<<16)|(((v>>16)&63)<<7)|((u>>16)&63);
     uint32_t uv_step=((uint32_t)dv<<16)|((((uint32_t)dv>>16)&63)<<7)|(((uint32_t)du>>16)&63);
     uint32_t carry_step=uv_step+128;
-    __asm__ volatile(
-        "1: and.w #0x1fbf,%[uv]\n\t"
-        "move.w (%[tile],%[uv].w*2),(%[dst])+\n\t"
-        "add.w %[du],%[u]\n\t"
-        "addx.l %[step],%[uv]\n\t"
-        "dbcs %[count],1b\n\t"
-        "dbcc %[count],2f\n\t"
-        "bra.s 3f\n\t"
-        "2: and.w #0x1fbf,%[uv]\n\t"
-        "move.w 128(%[tile],%[uv].w*2),(%[dst])+\n\t"
-        "add.w %[du],%[u]\n\t"
-        "addx.l %[carry],%[uv]\n\t"
-        "dbcs %[count],1b\n\t"
-        "dbcc %[count],2b\n\t"
-        "3:"
-        : [dst] "+&a"(dst),[u] "+&d"(u),[uv] "+&d"(uv),[count] "+&d"(count)
-        : [tile] "a"(tile),[du] "d"(du),[step] "d"(uv_step),[carry] "d"(carry_step)
-        : "cc","memory");
+    unsigned pixels=count+1,groups=pixels/2;
+#define FLOOR_NORMAL_SAMPLE \
+        "and.w #0x1fbf,%[uv]\n\t" \
+        "move.w (%[tile],%[uv].w*2),(%[dst])+\n\t" \
+        "add.w %[du],%[u]\n\taddx.l %[step],%[uv]\n\t"
+#define FLOOR_CARRY_SAMPLE \
+        "and.w #0x1fbf,%[uv]\n\t" \
+        "move.w 128(%[tile],%[uv].w*2),(%[dst])+\n\t" \
+        "add.w %[du],%[u]\n\taddx.l %[carry],%[uv]\n\t"
+    if(groups) {
+        --groups;
+        __asm__ volatile(
+            "1: " FLOOR_NORMAL_SAMPLE
+            "bcs.s 3f\n\t"
+            "2: " FLOOR_NORMAL_SAMPLE
+            "dbcs %[groups],1b\n\tdbcc %[groups],4f\n\tbra.s 5f\n\t"
+            "4: " FLOOR_CARRY_SAMPLE
+            "bcc.s 2b\n\t"
+            "3: " FLOOR_CARRY_SAMPLE
+            "dbcs %[groups],1b\n\tdbcc %[groups],4b\n\t"
+            "5: scs %[groups]"
+            : [dst] "+&a"(dst),[u] "+&d"(u),[uv] "+&d"(uv),[groups] "+&d"(groups)
+            : [tile] "a"(tile),[du] "d"(du),[step] "d"(uv_step),[carry] "d"(carry_step)
+            : "cc","memory");
+    }
+    if(pixels&1)*dst=tile[(uv&0x1fbfu)+((groups&255)?64:0)];
+#undef FLOOR_NORMAL_SAMPLE
+#undef FLOOR_CARRY_SAMPLE
 }
 
 static inline void amiga_raster_floor_shaded_gouraud(uint16_t *dst,unsigned count,
