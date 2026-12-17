@@ -165,6 +165,55 @@ The 360-frame Level 2 route now completes in 4.240 seconds with all
 frames below 33.3 ms. The 640x480 floor comparison and the original Paula
 water-filter diagnostic also pass with the new renderer.
 
+### December 17 latency and Fast RAM pass
+
+The packed floor and ceiling cache retains all 15 original lighting levels
+and both texture axes at full resolution. Pairing the shade rows reduces
+its storage from about 7.7 MiB to 4.2 MiB. The wall rasterizer now reads
+contiguous color-change events, the floor edge and Gouraud loops use exact
+integer steps, and identical sky spans are combined before drawing.
+Paula sound replacements wait for the cancelled request's reply
+asynchronously. The RTG path overlaps safe back-buffer rendering with the
+previous page's display confirmation.
+
+These measurements use the same cycle-timed 50 MHz 68060 WinUAE profile,
+native RGB565PC pages, the in-game FPS counter and active Paula DMA, with
+host audio muted. The three 40 MB Level 1 routes each run for 720 rendered
+frames. The 24 MB test runs for 140 frames with walking and turning.
+
+| Route | Current average | Frames over 33.3 ms, previous / current | Slowest steady frame, previous / current | Lowest HUD FPS |
+| --- | ---: | ---: | ---: | ---: |
+| 320x240 movement and damage flashes, 40 MB | 44.0 FPS | 102 / 73 | 38.1 / 38.9 ms | 29 |
+| 320x240 movement, firing and damage flashes, 40 MB | 44.5 FPS | 127 / 86 | 38.0 / 38.8 ms | 28 |
+| 320x256 movement, firing and damage flashes, 40 MB | 43.5 FPS | 160 / 141 | 39.3 / 39.3 ms | 27 |
+| 320x240 walking and turning, 24 MB | 30.8 FPS | 78 / 55 | 42.0 / 39.9 ms | 27 |
+
+The HUD minimum is the lowest rounded 250 ms FPS sample after the first
+sample. The slowest steady frame excludes the first two startup frames.
+All four routes completed with zero steady frames exceeding 50 ms and
+zero Paula underruns or errors. The 30 FPS minimum remains unmet in the
+most complex scenes, especially the close walls during damage flashes.
+The worst individual 320x240 frames were about 0.8 ms longer than in the
+previous build even though fewer frames exceeded 33.3 ms.
+
+The 24 MB route uses a compact 128-entry compiled wall map and shade cache
+occupying approximately 290 KiB. Smaller systems reserve less memory for
+stationary floor spans and select a compact cache after required level
+allocations have succeeded.
+
+The native renderer verification matched 2242 wall strips, 55457 floor
+rows, 11032 polygon edges, 66 sprites and 992 geometry queries on the
+220-frame route. The 640x480 floor and sky comparisons also passed.
+Separate m68k checks matched 320 wall rectangles, 12000 floor edges,
+8192 floor samples, 4096 Gouraud spans, 512 sprite rectangles, 512 sky
+rows, 64 framebuffer copies and 65536 signed wide divisions. The sky
+span union matched 100000 randomized coverage cases.
+
+The shorter 360-frame Level 2 combat route completed in 4.339 seconds
+with every frame below 33.3 ms. The original Paula filter diagnostic
+passed above, at and below the water surface, including with visual tint
+disabled. The desktop Visual Studio Release target also built successfully.
+
 The renderer retains native-resolution geometry, texture sampling, sprite
 clipping and 50 Hz gameplay simulation. It reuses exact opaque terrain groups
 during stationary views. The measured RTG upload time was zero in the walking
