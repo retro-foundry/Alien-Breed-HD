@@ -16881,7 +16881,7 @@ static inline int16_t renderer_amiga_point_brightness(const LevelState *level,in
     if(point<0 || point>=count)return 0;
     int16_t encoded=rd16(level->point_brights+point*4+upper*2);
     int8_t base=(int8_t)encoded;
-    if(base<0 || !(encoded&0x0f00))return base;
+    if(!level_blast_light_active(level) && (base<0 || !(encoded&0x0f00)))return base;
     return level_get_point_brightness(level,point,upper);
 }
 #include "amiga_scene_cache.inc"
@@ -18503,6 +18503,7 @@ static void renderer_draw_world_slice(GameState *state,
 #ifdef AB3D_AMIGA
     renderer_amiga_prepare_motion_zones(&state->level);
     renderer_amiga_scene_frame();
+    if(level_blast_light_active(&state->level))amiga_scene_active=false;
     uint64_t amiga_backdrop_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
 #endif
     for (int i = zone_count - 1; i >= 0; i--) {

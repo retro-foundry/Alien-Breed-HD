@@ -147,6 +147,16 @@ typedef struct {
  * In the original code these are absolute Amiga memory pointers.
  * Here they are byte offsets or C pointers into allocated buffers.
  * ----------------------------------------------------------------------- */
+/* Anims.s Flash adds to the current zone and point brightness tables.
+ * Two 50 Hz ticks retain the original approximate 25 Hz draw duration
+ * even when the renderer can present intervening interpolated frames. */
+enum { BLAST_LIGHT_ZONES=300, BLAST_LIGHT_POINTS=2048 };
+typedef struct {
+    int16_t zones[BLAST_LIGHT_ZONES];
+    int16_t points[BLAST_LIGHT_POINTS];
+    bool active;
+} BlastLighting;
+
 typedef struct {
     uint8_t *data;               /* LEVELDATA - raw level data buffer */
     size_t   data_byte_count;    /* size of data buffer when loaded from file; 0 = unknown */
@@ -179,6 +189,8 @@ typedef struct {
     uint8_t *water_list;          /* WaterList - water zones + oscillation data */
     int16_t bright_anim_values[3];    /* Amiga brightAnimTable: current value for anim 1,2,3 (pulse,flicker,fire) */
     unsigned int bright_anim_indices[3]; /* Current index into pulse_anim / flicker_anim / fire_flicker_anim */
+    BlastLighting blast_light[2];
+    unsigned blast_light_slot;
     uint8_t *workspace;           /* WorkSpace bitmask for zone visibility */
     uint8_t *list_of_graph_rooms; /* ListOfGraphRooms - rooms visible from current */
     uint8_t *floor_tile;          /* floortile - 256x256 floor texture sheet */

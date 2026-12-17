@@ -297,6 +297,53 @@ static void check_death_animation_timing(void)
     puts("PASS: per-call red-enemy death cadence, persistent corpses and authored prop frames retained");
 }
 
+/* Anims.s Flash: add the capped change to the source room, every
+ * ToListOfGraph record and both sides of each ToZonePts vertex. */
+static void check_blast_lighting(void)
+{
+    LevelState level=geometry;
+    int zones=level_zone_slot_count(&level);
+    int points=level_point_count(&level);
+    assert(zones<=BLAST_LIGHT_ZONES && points<=BLAST_LIGHT_POINTS);
+    int16_t zone_base[BLAST_LIGHT_ZONES][2],point_base[BLAST_LIGHT_POINTS][2];
+    int zone_hits[BLAST_LIGHT_ZONES]={0},point_hits[BLAST_LIGHT_POINTS]={0};
+    int source=1;
+    const uint8_t *room=level_get_zone_data_ptr(&level,source);
+    assert(room);
+    ++zone_hits[source];
+    for(const uint8_t *p=room+ZONE_OFF_LIST_OF_GRAPH;obj_w(p)>=0;p+=8) {
+        int z=obj_w(p);
+        assert(z<zones);
+        ++zone_hits[z];
+    }
+    for(const uint8_t *p=room+obj_w(room+ZONE_OFF_PTS);obj_w(p)>=0;p+=2) {
+        int point=obj_w(p);
+        assert(point<points);
+        ++point_hits[point];
+    }
+    for(int z=0;z<zones;++z)for(int upper=0;upper<2;++upper)
+        zone_base[z][upper]=level_get_zone_brightness(&level,z,upper);
+    for(int p=0;p<points;++p)for(int upper=0;upper<2;++upper)
+        point_base[p][upper]=level_get_point_brightness(&level,p,upper);
+
+    level_blast_light_flash(&level,source,64);
+    for(int phase=0;phase<4;++phase) {
+        /* Repeated render lookups leave the simulation clock untouched.
+         * A second blast one VBlank later expires independently. */
+        int change=phase==0?-20:phase==1?-27:phase==2?-7:0;
+        for(int z=0;z<zones;++z)for(int upper=0;upper<2;++upper)
+            assert(level_get_zone_brightness(&level,z,upper)==zone_base[z][upper]+change*zone_hits[z]);
+        for(int p=0;p<points;++p)for(int upper=0;upper<2;++upper)
+            assert(level_get_point_brightness(&level,p,upper)==point_base[p][upper]+change*point_hits[p]);
+        level_blast_light_advance(&level,1);
+        if(phase==0)level_blast_light_flash(&level,source,7);
+    }
+    level_blast_light_flash(&level,source,40);
+    level_blast_light_advance(&level,3);
+    assert(!level_blast_light_active(&level));
+    puts("PASS: Flash source room, graph rooms, shared vertices, both halves, overlapping flashes and VBlank expiry");
+}
+
 int main(void)
 {
     math_tables_init(); size_t bytes;
@@ -310,5 +357,6 @@ int main(void)
     check_boundaries();
     check_explosive_weapons();
     check_death_animation_timing();
+    check_blast_lighting();
     return 0;
 }

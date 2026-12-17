@@ -6148,6 +6148,8 @@ void compute_blast(GameState *state, int32_t x, int32_t z, int32_t y,
         return;
     }
 
+    level_blast_light_flash(&state->level,src_zone,max_damage);
+
     int16_t viewer_x = (int16_t)x;
     int16_t viewer_z = (int16_t)z;
     int16_t viewer_y = (int16_t)(y >> 7);

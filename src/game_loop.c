@@ -1753,6 +1753,7 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
             input_consume_mouse_deltas();
 
             /* ---- Phase 10: Zone brightness animation (bright_anim_values updated; rendering reads from zone data) ---- */
+            level_blast_light_advance(&state->level,state->temp_frames);
             bright_anim_handler(state);
 
             /* ---- Phase 11: Original multiplayer CanItBeSeen path is absent in this single-view runtime. ---- */

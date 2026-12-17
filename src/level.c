@@ -281,6 +281,8 @@ int level_parse(LevelState *level)
     }
     /* Setup belongs to this geometry load and is applied after parsing. */
     level->draw_group_count = 0;
+    level->blast_light[0].active = level->blast_light[1].active = false;
+    level->blast_light_slot = 0;
 
     printf("[LEVEL] Parsing level data...\n");
 
@@ -1481,6 +1483,74 @@ static inline unsigned zone_anim_type_from_word(int16_t word)
     return 0;
 }
 
+void level_blast_light_advance(LevelState *level, int ticks)
+{
+    if(ticks<=0 || !level_blast_light_active(level))return;
+    if(ticks>=2) {
+        level->blast_light[0].active=false;
+        level->blast_light[1].active=false;
+    } else {
+        level->blast_light_slot^=1;
+        level->blast_light[level->blast_light_slot].active=false;
+    }
+}
+
+void level_blast_light_flash(LevelState *level, int zone, int force)
+{
+    int zones=level_zone_slot_count(level);
+    if(force<=0 || zone<0 || zone>=zones || zone>=BLAST_LIGHT_ZONES ||
+       !level->data || !level->zone_adds)return;
+    int32_t offset=read_long(level->zone_adds+zone*4);
+    size_t length=level->data_byte_count;
+    if(offset<0 || (length && (size_t)offset+ZONE_OFF_LIST_OF_GRAPH+2>length))return;
+    int change=force<20?-force:-20;
+    BlastLighting *light=&level->blast_light[level->blast_light_slot];
+    if(!light->active) {
+        memset(light,0,sizeof *light);
+        light->active=true;
+    }
+
+    /* Flash: both halves of the source room, both brightness words of
+     * every ToZonePts vertex, and each entry of its ToListOfGraph. The
+     * same offset applies to upper and lower brightness. */
+    light->zones[zone]=(int16_t)(light->zones[zone]+change);
+    int points=level_point_count(level);
+    int32_t point_offset=offset+read_word(level->data+offset+ZONE_OFF_PTS);
+    if(point_offset>=0) {
+        for(int i=0;i<points && (!length || (size_t)point_offset+2<=length);++i,point_offset+=2) {
+            int point=read_word(level->data+point_offset);
+            if(point<0)break;
+            if(point<points && point<BLAST_LIGHT_POINTS)
+                light->points[point]=(int16_t)(light->points[point]+change);
+        }
+    }
+    size_t graph_offset=(size_t)offset+ZONE_OFF_LIST_OF_GRAPH;
+    for(int i=0;i<zones && (!length || graph_offset+2<=length);++i,graph_offset+=8) {
+        int room=read_word(level->data+graph_offset);
+        if(room<0)break;
+        if(room<zones && room<BLAST_LIGHT_ZONES)
+            light->zones[room]=(int16_t)(light->zones[room]+change);
+    }
+}
+
+static inline int16_t level_blast_zone_offset(const LevelState *level,unsigned zone)
+{
+    if(zone>=BLAST_LIGHT_ZONES)return 0;
+    int change=0;
+    for(unsigned i=0;i<2;++i)
+        if(level->blast_light[i].active)change+=level->blast_light[i].zones[zone];
+    return (int16_t)change;
+}
+
+static inline int16_t level_blast_point_offset(const LevelState *level,unsigned point)
+{
+    if(point>=BLAST_LIGHT_POINTS)return 0;
+    int change=0;
+    for(unsigned i=0;i<2;++i)
+        if(level->blast_light[i].active)change+=level->blast_light[i].points[point];
+    return (int16_t)change;
+}
+
 int16_t level_get_zone_brightness(const LevelState *level, int16_t zone_id, int use_upper)
 {
     int zone_slots = level_zone_slot_count(level);
@@ -1501,12 +1571,9 @@ int16_t level_get_zone_brightness(const LevelState *level, int16_t zone_id, int 
     else
         word = (int16_t)((zd[off] << 8) | zd[off + 1]);
     unsigned anim = zone_anim_type_from_word(word);
-    if (anim == 0)
-        return word;
-    /* Amiga: animated zone brightness = table value only (no base, no clamp). add.w ZoneBright,d6 uses full range e.g. -10..10 */
-    if (anim >= 1 && anim <= 3)
-        return (int16_t)level->bright_anim_values[anim - 1];
-    return word;
+    /* Animated zone brightness uses the original table value before Flash. */
+    if(anim>=1 && anim<=3)word=level->bright_anim_values[anim-1];
+    return (int16_t)(word+level_blast_zone_offset(level,(unsigned)zone_id));
 }
 
 int level_point_count(const LevelState *level)
@@ -1557,7 +1624,7 @@ int16_t level_get_point_brightness(const LevelState *level, int16_t point_id, in
             }
         }
 
-        return (int16_t)(int8_t)(d2 & 0xFF); /* ext.w d2 */
+        return (int16_t)((int8_t)(d2 & 0xFF)+level_blast_point_offset(level,(unsigned)point_id));
     }
 }
 

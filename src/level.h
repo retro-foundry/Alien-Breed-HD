@@ -190,6 +190,15 @@ int level_parse(LevelState *level);
  * Points + 4 + index*4, so the actual point count includes that final point. */
 int level_point_count(const LevelState *level);
 
+/* Anims.s Flash, with a fixed VBlank lifetime independent of presentation. */
+void level_blast_light_advance(LevelState *level, int ticks);
+void level_blast_light_flash(LevelState *level, int zone, int force);
+static inline bool level_blast_light_active(const LevelState *level)
+{
+    return level->blast_light[0].active || level->blast_light[1].active;
+}
+
+
 /*
  * Assign clip data to zone graph lists.
  * Translated from AB3DI.s assignclips loop (~line 812-843).
