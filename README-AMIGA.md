@@ -135,6 +135,9 @@ overall occurred during the cold startup at 57.1 ms and 62.1 ms, respectively.
 At 320x256 the current combat route averaged 38.8 FPS, with a 41 ms
 99th percentile and a 42.9 ms slowest steady frame. The 24 MB walking
 and turning test also completed using 2048 wall maps and shaded columns.
+A shorter 360-frame Level 2 combat route completed in 4.888 seconds, with
+zero frames over 33.3 ms and a 27.8 ms slowest steady frame. A 640x480
+floor-math comparison and the Paula hardware water-filter diagnostic passed.
 
 The renderer retains native-resolution geometry, texture sampling, sprite
 clipping and 50 Hz gameplay simulation. It reuses exact opaque terrain groups
