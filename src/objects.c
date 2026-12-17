@@ -137,9 +137,10 @@ enum {
 
 /* Amiga sprite animation cadence in logic-vblank units.
  * Anims.s ItsABullet and ItsABarrel advance sprite frames once per ObjMoveAnim
- * call, not by TempFrames. The modern loop runs logic at 50 Hz, so two
- * vblank units preserve the original typical draw-loop cadence for these
- * visual-only frame sequences while movement/lifetimes still use TempFrames. */
+ * call. The modern loop uses two VBlanks per authored frame to preserve
+ * the typical 25 Hz Amiga cadence at different display frame rates.
+ * Movement/lifetimes still use TempFrames; rendering/interpolation never
+ * advances an animation. */
 #define SPRITE_ANIM_FRAME_STEP_VBLANKS 2
 
 static int32_t enemy_move_y_for_context(const GameObject *obj,
@@ -1422,12 +1423,9 @@ static bool enemy_check_damage_with_robot_blast(GameObject *obj, const EnemyPara
         {
             int16_t bx = 0, bz = 0;
             get_object_pos(&state->level, (int)OBJ_CID(obj), &bx, &bz);
+            object_play_noise(obj, state, 15, 400);
             compute_blast(state, bx, bz, ((int32_t)obj_w(obj->raw + 4)) << 7,
                           robot_blast_damage, OBJ_ZONE(obj), obj->obj.in_top);
-            explosion_spawn(state, bx, bz, OBJ_ZONE(obj), obj->obj.in_top,
-                            ((int32_t)obj_w(obj->raw + 4)) << 7,
-                            120, 100);
-            object_play_noise(obj, state, 15, 400);
             enemy_convert_to_blue_key(obj, state);
         }
         return true;
@@ -3950,10 +3948,6 @@ void object_handle_gas_pipe(GameObject *obj, GameState *state)
 void object_handle_barrel(GameObject *obj, GameState *state)
 {
     obj->obj.worry = 0;
-    /* Keep visibility bits updated so PlayerShoot's can_see gate can
-     * treat barrels consistently with other targetable objects. */
-    enemy_update_can_see(obj, state);
-
     /* Anims.s ItsABarrel: exploding state is vect=8, frame increments 0..7 then remove. */
     if (obj_w(obj->raw + 8) == 8) {
         int16_t tf = state->temp_frames;
@@ -3970,8 +3964,7 @@ void object_handle_barrel(GameObject *obj, GameState *state)
 
         int16_t frame = obj_w(obj->raw + 10);
         while (steps-- > 0) {
-            obj->raw[6] = (uint8_t)((uint8_t)obj->raw[6] + 4u);
-            obj->raw[7] = (uint8_t)((uint8_t)obj->raw[7] + 4u);
+            obj_sw(obj->raw+6,(int16_t)((uint16_t)obj_w(obj->raw+6)+0x0404u));
             frame = (int16_t)(frame + 1);
             if (frame == 8) {
                 OBJ_SET_ZONE(obj, -1);
@@ -3981,6 +3974,9 @@ void object_handle_barrel(GameObject *obj, GameState *state)
         obj_sw(obj->raw + 10, frame);
         return;
     }
+
+    /* Intact barrels still use PlayerShoot's can_see gate. */
+    enemy_update_can_see(obj, state);
 
     /* Keep barrel anchored to floor each tick (y = floor>>7 - 60). */
     {
@@ -4398,12 +4394,17 @@ void object_handle_bullet(GameObject *obj, GameState *state)
         }
 
         const BulletAnimFrame *table = bullet_pop_tables[shot_size];
-        int pop_step_vblanks = SPRITE_ANIM_FRAME_STEP_VBLANKS;
         int16_t pop_accum = SHOT_ANIM_ACCUM(*obj);
-        if (pop_accum < 0) pop_accum = 0;
-        pop_accum = (int16_t)(pop_accum + anim_ticks);
-        int anim_steps = pop_accum / pop_step_vblanks;
-        pop_accum = (int16_t)(pop_accum % pop_step_vblanks);
+        int anim_steps;
+        if(pop_accum==SHOT_POP_FIRST_FRAME_PENDING) {
+            anim_steps=1;
+            pop_accum=0;
+        } else {
+            if(pop_accum<0)pop_accum=0;
+            pop_accum=(int16_t)(pop_accum+anim_ticks);
+            anim_steps=pop_accum/SPRITE_ANIM_FRAME_STEP_VBLANKS;
+            pop_accum=(int16_t)(pop_accum%SPRITE_ANIM_FRAME_STEP_VBLANKS);
+        }
         SHOT_SET_ANIM_ACCUM(*obj, pop_accum);
         if (anim_steps < 1) return;
 
@@ -4818,7 +4819,7 @@ void object_handle_bullet(GameObject *obj, GameState *state)
         if (timed_out) {
             SHOT_STATUS(*obj) = 1;
             SHOT_ANIM(*obj) = 0;
-            SHOT_SET_ANIM_ACCUM(*obj, 0);
+            SHOT_SET_ANIM_ACCUM(*obj, SHOT_POP_FIRST_FRAME_PENDING);
             SHOT_SET_LIFE(*obj, 0);
 
             bullet_play_impact_noise(obj, state, shot_size);
@@ -4843,7 +4844,11 @@ void object_handle_bullet(GameObject *obj, GameState *state)
                               timeout_explosive_force,
                               blast_zone, blast_top);
             }
-            /* Position already committed at lab above. */
+            /* The pop stays at the committed impact point. Interpolating
+             * from the projectile's previous position would make the blast
+             * slide through a wall between simulation ticks. */
+            if(state->level.prev_object_points)
+                memcpy(state->level.prev_object_points+(size_t)idx*8u,bullet_pts,8);
         }
         return;
     }
@@ -4878,8 +4883,16 @@ void object_handle_bullet(GameObject *obj, GameState *state)
     /* Set bullet to popping */
     SHOT_STATUS(*obj) = 1;
     SHOT_ANIM(*obj) = 0;
-    SHOT_SET_ANIM_ACCUM(*obj, 0);
+    SHOT_SET_ANIM_ACCUM(*obj, SHOT_POP_FIRST_FRAME_PENDING);
     SHOT_SET_LIFE(*obj, 0);
+
+    /* Resolve the point before calculating spatial sound gain or spawning
+     * the blast. Synchronize interpolation history at the impact boundary. */
+    obj_sl(bullet_pts, (int32_t)best_hit_x << 16);
+    obj_sl(bullet_pts + 4, (int32_t)best_hit_z << 16);
+    if(state->level.prev_object_points)
+        memcpy(state->level.prev_object_points+(size_t)idx*8u,bullet_pts,8);
+    obj_sw(obj->raw + 4, (int16_t)(accypos >> 7));
 
     /* Hit sound + explosive splash */
     bullet_play_impact_noise(obj, state, shot_size);
@@ -4901,10 +4914,6 @@ void object_handle_bullet(GameObject *obj, GameState *state)
                       blast_zone, blast_top);
     }
 
-    /* Pop at resolved hit point so impact doesn't appear to pass through. */
-    obj_sl(bullet_pts, (int32_t)best_hit_x << 16);
-    obj_sl(bullet_pts + 4, (int32_t)best_hit_z << 16);
-    obj_sw(obj->raw + 4, (int16_t)(accypos >> 7));
 }
 
 /* Door/lift wall list: 10 bytes per entry:
@@ -5922,7 +5931,7 @@ static void spawn_blast_particles(GameState *state, int32_t x, int32_t z, int32_
             SHOT_STATUS(*part) = 1;
             SHOT_SIZE(*part) = 2;                /* RockPop */
             SHOT_ANIM(*part) = (uint8_t)start_anim;
-            SHOT_SET_ANIM_ACCUM(*part, 0);
+            SHOT_SET_ANIM_ACCUM(*part, SHOT_POP_FIRST_FRAME_PENDING);
             SHOT_SET_LIFE(*part, 0);
             part->raw[14] = 0x20;
             part->raw[15] = 0x20;

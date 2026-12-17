@@ -208,6 +208,7 @@ static void check_explosive_weapons(void)
             obj_sw(points + cid * 8, -736); obj_sw(points + cid * 8 + 4, 328);
             object_handle_bullet(&projectile, &state);
             assert(OBJ_ZONE(corpse) < 0 && gib_count() > 0);
+            assert(!memcmp(points+cid*8,previous_points+cid*8,8)); /* Pop must not interpolate from the flight path. */
             assert(noises == 1 && last_noise == 15); /* Weapon explosion only. */
         }
     }
@@ -297,6 +298,69 @@ static void check_death_animation_timing(void)
     puts("PASS: per-call red-enemy death cadence, persistent corpses and authored prop frames retained");
 }
 
+/* Anims.s RockPop is shared by rockets, grenades and the twelve
+ * ComputeBlast flame particles. Its sizes increase from 100 to 230 and
+ * the original frame/height sequence is independent of the display FPS. */
+static void check_explosion_cadence(void)
+{
+    const uint8_t frames[]={0,1,2,3,4,4,5,5,6,6,7,7,8,8};
+    const int cadences[]={1,2,3,4,5,7};
+    const int guns[]={AB3D_GUN_ROCKET,AB3D_GUN_GRENADE_LAUNCHER};
+    unsigned checks=0;
+    for(unsigned gun=0;gun<2;++gun)for(int first=0;first<=3;++first)
+        for(unsigned c=0;c<sizeof cadences/sizeof cadences[0];++c) {
+            GameObject pop={0};
+            int y=1024*128,expected_y=y;
+            OBJ_SET_ZONE(&pop,1);
+            SHOT_SIZE(pop)=guns[gun];
+            SHOT_STATUS(pop)=1;
+            SHOT_ANIM(pop)=first;
+            SHOT_SET_ANIM_ACCUM(pop,SHOT_POP_FIRST_FRAME_PENDING);
+            SHOT_SET_ACCYPOS(pop,y);
+            state.temp_frames=cadences[c];
+            object_handle_bullet(&pop,&state);
+            int emitted=first;
+            if(first!=1)expected_y-=4*128;
+            for(int elapsed=0;;) {
+                assert(OBJ_ZONE(&pop)==1 && SHOT_STATUS(pop));
+                assert(pop.raw[6]==100+10*emitted && pop.raw[7]==pop.raw[6]);
+                assert(obj_w(pop.raw+8)==8 && obj_w(pop.raw+10)==frames[emitted]);
+                assert(pop.raw[14]==32 && pop.raw[15]==32);
+                assert(SHOT_ACCYPOS(pop)==expected_y && obj_w(pop.raw+4)==expected_y/128);
+                assert(SHOT_ANIM(pop)==emitted+1);
+                ++checks;
+                elapsed+=cadences[c];
+                int target=first+elapsed/2;
+                object_handle_bullet(&pop,&state);
+                if(target>=14) {
+                    assert(OBJ_ZONE(&pop)<0 && !SHOT_STATUS(pop));
+                    break;
+                }
+                while(emitted<target) {
+                    ++emitted;
+                    if(emitted!=1)expected_y-=4*128;
+                }
+            }
+        }
+    for(unsigned c=0;c<sizeof cadences/sizeof cadences[0];++c) {
+        GameObject barrel={0};
+        OBJ_SET_ZONE(&barrel,1);
+        barrel.obj.number=OBJ_NBR_BARREL;
+        obj_sw(barrel.raw+8,8);
+        obj_sw(barrel.raw+6,0x2020);
+        state.temp_frames=cadences[c];
+        for(int elapsed=state.temp_frames;;elapsed+=state.temp_frames) {
+            object_handle_barrel(&barrel,&state);
+            int frame=elapsed/2;
+            if(frame>=8) {assert(OBJ_ZONE(&barrel)<0);break;}
+            assert(obj_w(barrel.raw+10)==frame);
+            assert((uint16_t)obj_w(barrel.raw+6)==0x2020+frame*0x404);
+            ++checks;
+        }
+    }
+    printf("PASS: %u explosion entries match RockPop/ItsABarrel at six logic cadences\n",checks);
+}
+
 /* Anims.s Flash: add the capped change to the source room, every
  * ToListOfGraph record and both sides of each ToZonePts vertex. */
 static void check_blast_lighting(void)
@@ -358,5 +422,6 @@ int main(void)
     check_explosive_weapons();
     check_death_animation_timing();
     check_blast_lighting();
+    check_explosion_cadence();
     return 0;
 }

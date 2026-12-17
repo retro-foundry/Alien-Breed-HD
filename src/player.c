@@ -624,7 +624,7 @@ static void init_instant_pop_slot(GameObject *shot, int gun_idx, int16_t zone,
     SHOT_SET_GRAV(*shot, 0);
     SHOT_SIZE(*shot) = (int8_t)gun_idx;
     SHOT_ANIM(*shot) = 0;
-    SHOT_SET_ANIM_ACCUM(*shot, 0);
+    SHOT_SET_ANIM_ACCUM(*shot, SHOT_POP_FIRST_FRAME_PENDING);
     SHOT_SET_ACCYPOS(*shot, accypos);
     obj_sw(shot->raw + 4, (int16_t)(accypos >> 7));
     shot->obj.worry = 127;

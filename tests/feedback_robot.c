@@ -243,6 +243,7 @@ static void check_level8_routes(void)
         assert(obj->obj.number == OBJ_NBR_KEY && obj->obj.can_see == 8);
         assert(OBJ_ZONE(obj) == start_zone); /* Its own blast must leave the key collectible. */
         assert(attacks == before);
+        assert(state.num_explosions==0); /* Robot.s uses only ComputeBlast flames. */
         for (int i = 0; i < NASTY_SHOT_SLOT_COUNT; i++) assert(OBJ_ZONE(&shots[i]) == -1);
     }
     puts("PASS: original 120/400 death blast strengths, blue key, and no post-death projectile volley");

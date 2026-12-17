@@ -182,6 +182,9 @@ static inline void obj_sl(uint8_t *p, int32_t v) {
 #define SHOT_YVEL(o)      obj_w((o).raw + 42)   /* td[24] abs 42 */
 #define SHOT_ACCYPOS(o)   obj_l((o).raw + 44)   /* td[26] abs 44 */
 #define SHOT_GRAV(o)      obj_w((o).raw + 54)   /* td[36] abs 54 */
+/* A new popping shot emits its first authored entry on the next object
+ * update, then consumes elapsed VBlanks for subsequent visual entries. */
+#define SHOT_POP_FIRST_FRAME_PENDING (-1)
 #define SHOT_ANIM_ACCUM(o) obj_w((o).raw + 56)  /* td[38] abs 56: Defs.i shotimpact, reused as visual cadence accumulator */
 #define SHOT_LIFE(o)      obj_w((o).raw + 58)   /* td[40] abs 58 */
 #define SHOT_FLAGS(o)     obj_w((o).raw + 60)   /* td[42] abs 60 */

@@ -348,7 +348,11 @@ void audio_play_sfx(int id,int volume,int emitter)
             quietest=0;
             break;
         }
-        if(busy && frame_id && effect->frame==frame_id && effect->id==id) {
+        /* SoundPlayer.s FindChannel identifies a voice by IDNUM, not by
+         * Samplenum. Distinct Boom emitters in a barrel/rocket chain must
+         * compete for their own physical Paula channels. */
+        if(busy && frame_id && effect->frame==frame_id && effect->id==id &&
+           (id!=15 || emitter<0)) {
             if(volume>effect->volume)effect->volume=volume;
             ReleaseSemaphore(&audio_lock);
             return;
