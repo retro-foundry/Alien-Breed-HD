@@ -45,6 +45,11 @@ typedef struct {
 static unsigned map_slots=2048,shade_slots=2048;
 static bool map_size_chosen;
 static WallRowMap row_maps[MAP_SLOTS];
+typedef struct {
+    uint32_t y,dy;
+    uint16_t count,mask;
+} WallRowPending;
+static WallRowPending row_pending[MAP_SLOTS/2];
 static WallShadeKey shade_keys[SHADE_SLOTS];
 static uint8_t row_victim[MAP_SLOTS/2],shade_victim[SHADE_SLOTS/2];
 static uint8_t *row_offsets;
@@ -69,9 +74,22 @@ static const uint8_t *wall_row_map(unsigned count,uint32_t y,uint32_t dy,unsigne
         ++slot;++key;
         if(key->count!=count || key->y!=y || key->dy!=dy || key->mask!=mask) {
             slot=bucket*2+row_victim[bucket];
+            if(row_maps[slot].compiled && !row_maps[slot^1].compiled)slot^=1;
+            key=&row_maps[slot];
+            bool compiled=key->compiled;
+            /* A novel clipped span may be used only once. Preserve compiled
+             * sampling code until the competing key has been seen twice. */
+            if(compiled) {
+                WallRowPending *pending=&row_pending[bucket];
+                if(pending->count!=count || pending->mask!=mask || pending->y!=y || pending->dy!=dy) {
+                    *pending=(WallRowPending){y,dy,count,mask};
+                    return NULL;
+                }
+                pending->count=0;
+            }
             row_victim[bucket]=(slot&1)^1;
-            row_maps[slot]=(WallRowMap){.y=y,.dy=dy,.count=count,.mask=mask};
-            return NULL;
+            *key=(WallRowMap){.y=y,.dy=dy,.count=count,.mask=mask};
+            if(!compiled)return NULL;
         }
     }
     row_victim[bucket]=(slot&1)^1;
@@ -274,6 +292,7 @@ static void amiga_wall_cache_reset(void)
     memset(row_maps,0,sizeof row_maps);
     memset(shade_keys,0,sizeof shade_keys);
     memset(row_victim,0,sizeof row_victim);
+    memset(row_pending,0,sizeof row_pending);
     memset(shade_victim,0,sizeof shade_victim);
     mapped_pixels=mapped_pair_pixels=compiled_pixels=compiled_maps=0;
 }
