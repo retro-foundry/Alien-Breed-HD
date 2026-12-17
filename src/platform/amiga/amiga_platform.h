@@ -18,6 +18,7 @@ extern bool amiga_benchmark_turn;
 extern bool amiga_benchmark_walk;
 extern bool amiga_benchmark_route;
 extern bool amiga_benchmark_hit_flash;
+extern bool amiga_verify_water_filter;
 extern bool amiga_fps_log;
 extern bool amiga_no_audio;
 extern bool amiga_direct_rtg;
@@ -34,6 +35,8 @@ enum {
 void amiga_profile_stage(unsigned stage,uint64_t start);
 void amiga_push_key(SDL_Scancode code, bool down);
 void amiga_audio_report(void);
+/* 1 active, 0 bypassed, -1 unavailable or not driving the pin. */
+int amiga_paula_filter_state(void);
 bool amiga_begin_world_canvas(SDL_Renderer *renderer,const uint16_t *source,
                               const SDL_Rect *areas,unsigned count);
 void amiga_end_world_canvas(SDL_Renderer *renderer);

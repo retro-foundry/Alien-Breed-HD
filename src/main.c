@@ -47,6 +47,7 @@
 #include "amiga_platform.h"
 #include "game_loop.h"
 #include "renderer.h"
+#include "level.h"
 #endif
 #ifdef AB3D_DOS
 #include "platform_dos.h"
@@ -143,6 +144,60 @@ void tear_down_game(GameState *state)
 
     printf("TearDownGame complete\n");
 }
+
+#ifdef AB3D_AMIGA
+/* Level A zone 85 contains the authored water quad spanning
+ * (-96,3136)..(16,3232). Render the ordinary game loop at the center,
+ * using its live water height and the same audio call as normal play. */
+static bool verify_amiga_water_filter(GameState *state, GameLoopCtx *ctx)
+{
+    const int zone=85;
+    const uint8_t *room=level_get_zone_data_ptr(&state->level,zone);
+    if(state->current_level!=0 || !room || obj_w(room)!=zone || amiga_paula_filter_state()!=0) {
+        fprintf(stderr,"[PAULA FILTER] Verification requires level A and initialized Paula audio\n");
+        return false;
+    }
+    int32_t plane=obj_l(room+ZONE_OFF_WATER);
+    PlayerState *p=&state->plr1;
+    p->zone=zone;
+    p->roompt=(int32_t)(room-state->level.data);
+    p->xoff=p->oldxoff=-40*65536;
+    p->zoff=p->oldzoff=3184*65536;
+    p->angpos=p->oldangpos=0;
+    p->look_y=p->oldlook_y=0;
+    p->stood_in_top=0;
+    state->zone_order_count=1;
+    state->zone_order_zones[0]=zone;
+    state->view_list_of_graph_rooms=room+ZONE_OFF_LIST_OF_GRAPH;
+
+    const int heights[]={512,0,-512,512,-512};
+    const int expected[]={0,-1,15,0,15};
+    for(unsigned i=0;i<sizeof heights/sizeof heights[0];++i) {
+        p->yoff=p->oldyoff=plane-heights[i];
+        /* Keep this a visual test without movement or interpolation changing
+         * the authored test position. The normal frame still presents it. */
+        ctx->pending_vblanks=0;
+        ctx->vblank_remainder_ms=0;
+        ctx->last_ticks=SDL_GetTicks();
+        if(i==4)state->cfg_post_tint=false;
+        game_loop_tick(state,ctx);
+        int fill=renderer_get_last_fill_screen_water();
+        int filter=amiga_paula_filter_state();
+        printf("[PAULA FILTER] eye=%ld water=%ld fill=%d active=%d tint=%d\n",
+            (long)p->yoff,(long)plane,fill,filter,state->cfg_post_tint);
+        if(fill!=expected[i] || filter!=(expected[i]!=0))return false;
+        /* The original Boom sample exercises Paula while each state is held
+         * over multiple VBlanks. Both dry and wet samples use the same DMA. */
+        audio_stop_all();
+        audio_set_underwater(fill!=0);
+        audio_play_sample(15,255);
+        SDL_Delay(1600);
+        if(amiga_paula_filter_state()!=filter)return false;
+    }
+    audio_stop_all();
+    return amiga_paula_filter_state()==0;
+}
+#endif
 
 /*
  * main - Entry point
@@ -257,6 +312,12 @@ int main(int argc, char *argv[])
         play_the_game_prepare_level(&g_state, &ready);
         GameLoopCtx ctx;
         game_loop_ctx_init(&ctx, &g_state);
+        if(amiga_verify_water_filter) {
+            bool pass=verify_amiga_water_filter(&g_state,&ctx);
+            printf("[PAULA FILTER] %s\n",pass?"PASS":"FAIL");
+            tear_down_game(&g_state);
+            return pass?0:1;
+        }
         srand(1);
         int initial_angle=g_state.plr1.angpos;
         bool turn_observed=false;

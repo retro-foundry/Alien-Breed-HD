@@ -9,6 +9,9 @@ Paula plays up to four original signed 8-bit sound effects from Chip RAM via
 `audio.device` at period 443. The package includes stereo PCM recordings of the
 original tracker modules, also played through Paula. Music is loaded in
 small Fast RAM blocks so it can use fragmented memory.
+At the water surface and underwater, the game enables the original Amiga
+hardware audio low-pass filter through CIA-A PA1. Above water it bypasses
+that filter, and on exit it restores the previous system setting.
 
 ## Playing
 
@@ -47,6 +50,11 @@ then rotate in the next part of the level. `--profile-coarse` also reports
 rendering, presentation, and actual FPS samples during normal gameplay.
 Both profiling options add timing overhead. Omit them when measuring FPS. `--fast-ram-raster` forces drawing in Fast RAM
 when using an RTG board whose video memory is slower for CPU rendering.
+
+Use `--benchmark 1 --level 1 --verify-water-filter --width 320 --height 240 --depth 16`
+to exercise the original Level A water surface, with Paula playback in each
+filter state. The log reports the CIA-A filter state and its restoration on
+exit. In WinUAE, select emulated audio filtering (`sound_filter=emulated`).
 
 ## Performance
 

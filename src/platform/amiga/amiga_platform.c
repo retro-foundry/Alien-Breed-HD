@@ -52,6 +52,7 @@ bool amiga_benchmark_turn;
 bool amiga_benchmark_walk;
 bool amiga_benchmark_route;
 bool amiga_benchmark_hit_flash;
+bool amiga_verify_water_filter;
 bool amiga_fps_log;
 bool amiga_no_audio;
 static bool profile_render;
@@ -86,6 +87,7 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--walk") == 0) amiga_benchmark_walk = true;
         else if (strcmp(argv[i], "--route") == 0) amiga_benchmark_route = true;
         else if (strcmp(argv[i], "--hit-flash") == 0) amiga_benchmark_hit_flash = true;
+        else if (strcmp(argv[i], "--verify-water-filter") == 0) amiga_verify_water_filter = true;
         else if (strcmp(argv[i], "--fps-log") == 0) amiga_fps_log = true;
         else if (strcmp(argv[i], "--p96-copy") == 0) p96_copy = true;
         else if (strcmp(argv[i], "--cgx-copy") == 0) p96_copy = false;

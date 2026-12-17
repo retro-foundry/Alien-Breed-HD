@@ -42,8 +42,8 @@ static bool opened,task_ready,shutdown_requested,music_continuation;
 static unsigned flush_requested,channels,music_mask,next_slot;
 static unsigned submitted,completed,underruns,errors,effect_starts,effect_replacements;
 static int master=100;
-static bool underwater,filter_saved;
-static uint8_t original_filter_bit;
+static bool filter_saved;
+static uint8_t original_filter_bit,original_filter_direction;
 static int8_t *dma_music;
 static uint8_t **music;
 static unsigned music_blocks;
@@ -310,10 +310,15 @@ void audio_init(void)
     if(!audio_task)fatal("Cannot start audio task","Exec");
     Wait(1ul<<ack_bit);
     if(!task_ready)fatal("Unable to allocate native Paula channels or buffers","audio.device");
-    /* Preserve the machine's previous filter setting, including on exit. */
+    /* CIA-A PA1 is the active-low audio filter control. Save both the pin
+     * state and its direction, and drive the dry setting before enabling
+     * the output. Restore both on every normal exit. */
+    Disable();
     original_filter_bit=*(volatile uint8_t *)0xbfe001&2;
+    original_filter_direction=*(volatile uint8_t *)0xbfe201&2;
+    __asm__ volatile("bset.b #1,0xbfe001\n\tbset.b #1,0xbfe201":::"cc","memory");
     filter_saved=true;
-    __asm__ volatile("bset.b #1,0xbfe001":::"cc","memory");
+    Enable();
     printf("[PAULA] Original four-channel DMA, channels=$%x, sample period=%d\n",channels,SFX_PERIOD);
 }
 
@@ -384,15 +389,23 @@ void audio_set_master_volume(int volume)
     if(opened)ReleaseSemaphore(&audio_lock);
 }
 
+int amiga_paula_filter_state(void)
+{
+    if(!filter_saved || !(*(volatile uint8_t *)0xbfe201&2))return -1;
+    return !(*(volatile uint8_t *)0xbfe001&2);
+}
+
 void audio_set_underwater(int enabled)
 {
-    if(!filter_saved || underwater==(enabled!=0))return;
-    underwater=enabled!=0;
-    /* AB3DI.s fillscrnwater switches the CIA-A LED/audio filter bit.
-     * Use the original hardware filter instead of a software effect. */
+    if(!filter_saved || amiga_paula_filter_state()==(enabled!=0))return;
+    /* AB3DI.s fillscrnwater switches the CIA-A LED/audio filter bit for
+     * both the surface and underwater states. Read the actual pin instead
+     * of caching the last request, because AmigaOS also uses the LED. */
     Disable();
-    if(underwater)__asm__ volatile("bclr.b #1,0xbfe001":::"cc","memory");
+    if(enabled)__asm__ volatile("bclr.b #1,0xbfe001":::"cc","memory");
     else __asm__ volatile("bset.b #1,0xbfe001":::"cc","memory");
+    if(!(*(volatile uint8_t *)0xbfe201&2))
+        __asm__ volatile("bset.b #1,0xbfe201":::"cc","memory");
     Enable();
 }
 
@@ -580,9 +593,18 @@ void audio_shutdown(void)
     }
     if(filter_saved) {
         Disable();
+        if(!original_filter_direction)__asm__ volatile("bclr.b #1,0xbfe201":::"cc","memory");
         if(original_filter_bit)__asm__ volatile("bset.b #1,0xbfe001":::"cc","memory");
         else __asm__ volatile("bclr.b #1,0xbfe001":::"cc","memory");
+        if(original_filter_direction)__asm__ volatile("bset.b #1,0xbfe201":::"cc","memory");
         Enable();
         filter_saved=false;
+        if(amiga_verify_water_filter) {
+            unsigned port_bit=*(volatile uint8_t *)0xbfe001&2;
+            unsigned direction=*(volatile uint8_t *)0xbfe201&2;
+            printf("[PAULA FILTER] Restored PA1=%u direction=%u\n",port_bit!=0,direction!=0);
+            if(direction!=original_filter_direction || (direction && port_bit!=original_filter_bit))
+                fatal("CIA-A filter restoration failed","PA1");
+        }
     }
 }
