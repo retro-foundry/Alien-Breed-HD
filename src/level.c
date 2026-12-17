@@ -21,8 +21,8 @@
 #define AB3D_ATTR_UNUSED
 #endif
 
-#if defined(AB3D_DOS)
-/* One DOS render/game thread: no TLS templates or emulated TLS heap blocks. */
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+/* One render/game thread: no TLS templates or emulated TLS heap blocks. */
 #define AB3D_THREAD_LOCAL
 #elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
 #define AB3D_THREAD_LOCAL _Thread_local

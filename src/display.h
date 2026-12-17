@@ -66,6 +66,13 @@ void display_clear_screen_tint(void);
 void display_draw_line_of_text(const char *text, int line);
 void display_draw_line_of_text_alpha(const char *text, int line, int alpha);
 void display_clear_text_screen(void);
+#ifdef AB3D_AMIGA
+void display_amiga_prepare_gameplay_ui(GameState *state);
+void display_amiga_begin_menu(void);
+void display_amiga_end_menu(void);
+void display_amiga_begin_level_text(void);
+void display_amiga_end_level_text(void);
+#endif
 #ifdef AB3D_DOS
 void display_text_reset_pages(void);
 int display_text_next_page(void);

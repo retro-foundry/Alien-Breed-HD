@@ -43,6 +43,11 @@
 #include "io.h"
 #include "renderer_3dobj.h"
 #include "settings.h"
+#ifdef AB3D_AMIGA
+#include "amiga_platform.h"
+#include "game_loop.h"
+#include "renderer.h"
+#endif
 #ifdef AB3D_DOS
 #include "platform_dos.h"
 #include "game_loop.h"
@@ -80,6 +85,17 @@ static void setup_game(GameState *state)
         exit(1);
     }
     settings_load(state);
+#ifdef AB3D_AMIGA
+    int width, height;
+    int selected = amiga_select_mode(&width, &height);
+    if (selected <= 0) {
+        if (selected < 0) fprintf(stderr, "[RTG] %s\n", SDL_GetError());
+        SDL_Quit();
+        ab3d_log_shutdown();
+        exit(selected < 0 ? 1 : 0);
+    }
+    amiga_apply_settings(state);
+#endif
     fflush(stdout);
 
     display_init(state);
@@ -133,6 +149,9 @@ void tear_down_game(GameState *state)
  */
 int main(int argc, char *argv[])
 {
+#ifdef AB3D_AMIGA
+    amiga_parse_args(argc, argv);
+#endif
 #ifdef AB3D_DOS
     dos_platform_bootstrap(argv[0]);
 #endif
@@ -228,6 +247,75 @@ int main(int argc, char *argv[])
         display_draw_display(&g_state);
         if(dos_check_enabled)dos_check_ui_screens(&g_state);
         if(dos_screen_size_check_enabled)display_dos_check_screen_sizes(&g_state);
+    } else
+#endif
+#ifdef AB3D_AMIGA
+    if (amiga_benchmark_frames > 0) {
+        play_game_load_shared_assets(&g_state);
+        play_game_apply_front_menu_result(&g_state, GAME_LOOP_FRONT_MENU_NEW_GAME);
+        bool ready = false;
+        play_the_game_prepare_level(&g_state, &ready);
+        GameLoopCtx ctx;
+        game_loop_ctx_init(&ctx, &g_state);
+        srand(1);
+        int initial_angle=g_state.plr1.angpos;
+        bool turn_observed=false;
+        bool walking = amiga_benchmark_walk || amiga_benchmark_route;
+        if(walking)amiga_push_key(SDL_SCANCODE_UP,true);
+        else if(amiga_benchmark_turn)amiga_push_key(SDL_SCANCODE_RIGHT,true);
+        uint64_t start = amiga_clock_us();
+        amiga_reset_profile();
+        int initial_x = g_state.plr1.xoff, initial_z = g_state.plr1.zoff;
+        /* Reproduce movement through the opening corridor, rotation in the
+         * next room, and a second movement/rotation sequence. */
+        unsigned route_phase=0;
+        static const unsigned route_ms[]={3600,8600,12200,15800};
+        static const SDL_Scancode route_keys[]={SDL_SCANCODE_UP,SDL_SCANCODE_RIGHT,
+            SDL_SCANCODE_UP,SDL_SCANCODE_RIGHT,SDL_SCANCODE_LEFT};
+        unsigned next_hit_ms=2500;
+        for (int i = 0; i < amiga_benchmark_frames && g_state.running; ++i) {
+            unsigned elapsed_ms=(unsigned)((amiga_clock_us()-start)/1000);
+            if(amiga_benchmark_route && route_phase<sizeof route_ms/sizeof route_ms[0] && elapsed_ms>=route_ms[route_phase]) {
+                amiga_push_key(route_keys[route_phase],false);
+                ++route_phase;
+                amiga_push_key(route_keys[route_phase],true);
+            }
+            if(amiga_benchmark_hit_flash && elapsed_ms>=next_hit_ms) {
+                g_state.hitcol=0xf00;
+                next_hit_ms+=2500;
+            }
+            if(!amiga_benchmark_route && walking && amiga_benchmark_turn && elapsed_ms>=3600) {
+                walking=false;
+                amiga_push_key(SDL_SCANCODE_UP,false);
+                amiga_push_key(SDL_SCANCODE_RIGHT,true);
+                printf("[RTG BENCH] Walked %d frames in %lu ms to (%ld,%ld)\n",ctx.frame_count,
+                    (unsigned long)((amiga_clock_us()-start)/1000), (long)g_state.plr1.xoff,(long)g_state.plr1.zoff);
+            }
+            if (i % 20 == 0) audio_play_sample(21, 255);
+            int before_frame = ctx.frame_count;
+            game_loop_tick(&g_state, &ctx);
+            turn_observed |= initial_angle!=g_state.plr1.angpos;
+            if (ctx.frame_count == before_frame) SDL_Delay(1);
+            else amiga_yield_game_task();
+        }
+        printf("[RTG BENCH] %d rendered frames in %lu ms, menu=%d\n", ctx.frame_count,
+               (unsigned long)((amiga_clock_us() - start) / 1000), ctx.ingame_menu_open);
+        amiga_report_profile();
+        if(amiga_benchmark_route)amiga_push_key(route_keys[route_phase],false);
+        if(amiga_benchmark_walk || amiga_benchmark_route) {
+            amiga_push_key(SDL_SCANCODE_UP,false);
+            printf("[RTG BENCH] position (%ld,%ld) -> (%ld,%ld)\n", (long)initial_x,(long)initial_z,
+                (long)g_state.plr1.xoff,(long)g_state.plr1.zoff);
+        }
+        if(amiga_benchmark_turn) {
+            amiga_push_key(SDL_SCANCODE_RIGHT,false);
+            printf("[RTG BENCH] camera angle %d -> %d\n",initial_angle,g_state.plr1.angpos);
+            if(!turn_observed) {
+                fprintf(stderr,"[RTG BENCH] camera did not turn\n");
+                tear_down_game(&g_state);
+                return 1;
+            }
+        }
     } else
 #endif
     play_game(&g_state);

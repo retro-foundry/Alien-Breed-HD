@@ -55,6 +55,37 @@ static inline void ab3d_aligned_free(void *p)
     _aligned_free(p);
 }
 
+#elif defined(AB3D_AMIGA)
+
+#include <exec/memory.h>
+#include <proto/exec.h>
+
+/* Explicitly allocate aligned renderer storage in accelerator Fast RAM. */
+static inline void *ab3d_aligned_alloc(size_t align, size_t size)
+{
+    if (align < sizeof(void *)) align = sizeof(void *);
+    if ((align & (align - 1)) || size > SIZE_MAX - align - 2 * sizeof(void *)) return NULL;
+    size_t bytes = size + align - 1 + 2 * sizeof(void *);
+    void *base = AllocMem(bytes, MEMF_FAST);
+    if (!base) return NULL;
+    uintptr_t ptr = ((uintptr_t)base + 2 * sizeof(void *) + align - 1) & ~(uintptr_t)(align - 1);
+    ((void **)ptr)[-1] = base;
+    ((size_t *)ptr)[-2] = bytes;
+    return (void *)ptr;
+}
+static inline void *ab3d_aligned_calloc(size_t align, size_t count, size_t size)
+{
+    if (count && size > SIZE_MAX / count) return NULL;
+    size_t total = count * size;
+    void *p = ab3d_aligned_alloc(align,total);
+    if (p) memset(p,0,total);
+    return p;
+}
+static inline void ab3d_aligned_free(void *p)
+{
+    if (p) FreeMem(((void **)p)[-1], ((size_t *)p)[-2]);
+}
+
 #elif defined(AB3D_DOS)
 
 /* The bundled DJGPP memalign rejects ordinary unaligned malloc results.

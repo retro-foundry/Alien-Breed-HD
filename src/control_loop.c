@@ -318,6 +318,9 @@ void play_the_game_present_level_text(GameState *state, int alpha)
     display_dos_begin_level_text();
 #endif
     play_the_game_prepare_level_text_lines(state->current_level);
+#ifdef AB3D_AMIGA
+    display_amiga_begin_level_text();
+#endif
     display_present_text_screen_alpha(alpha);
 }
 
@@ -411,6 +414,8 @@ void play_the_game_clear_level_text(GameState *state)
 #ifdef AB3D_DOS
     display_dos_end_level_text();
     display_text_reset_pages();
+#elif defined(AB3D_AMIGA)
+    display_amiga_end_level_text();
 #endif
     if (state) input_clear_keyboard(state->key_map);
     display_clear_text_screen();
@@ -517,6 +522,9 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
     }
 
     /* ---- Load level data ---- */
+#ifdef AB3D_AMIGA
+    renderer_amiga_prepare_gameplay();
+#endif
 #ifdef AB3D_DOS
     /* Reload the front-end picture on demand; it is not resident in a level. */
     display_release_title_memory();
@@ -645,6 +653,10 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
      * modern double-buffer history at the same boundary so the first new-level
      * frame cannot sample pixels from the previous level. */
     renderer_clear_frame_history();
+#ifdef AB3D_AMIGA
+    display_amiga_prepare_gameplay_ui(state);
+    renderer_amiga_prepare_scene_cache();
+#endif
 
     printf("[GAME] Entering main loop...\n");
 }
@@ -704,6 +716,9 @@ void play_the_game_finalize_session(GameState *state)
 #ifdef AB3D_DOS
     /* Quit during the briefing must restore graphics before menu cleanup. */
     display_dos_end_level_text();
+#elif defined(AB3D_AMIGA)
+    display_amiga_end_level_text();
+    display_amiga_end_menu();
 #endif
     /* ---- Cleanup for main menu (AB3DI.s CleanupForMainMenu ~4774) ---- */
     audio_mt_end();
@@ -1089,8 +1104,12 @@ static int control_run_front_menu(GameState *state)
     game_loop_front_menu_init(&ctx, state);
     for (;;) {
         int result = game_loop_front_menu_tick(state, &ctx);
-        if (result != GAME_LOOP_FRONT_MENU_NONE)
+        if (result != GAME_LOOP_FRONT_MENU_NONE) {
+#ifdef AB3D_AMIGA
+            display_amiga_end_menu();
+#endif
             return result;
+        }
         SDL_Delay(16);
     }
 }

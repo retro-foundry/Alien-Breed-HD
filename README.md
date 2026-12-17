@@ -1,6 +1,6 @@
 # Alien Breed 3D I (PC Port)
 
-A C port of Alien Breed 3D I (Amiga), translating the original 68000 assembly into C and rendering with SDL2 on Windows, Linux, and macOS. A 486 DOS build uses SDL3's DOS backend.
+A C port of Alien Breed 3D I (Amiga), translating the original 68000 assembly into C and rendering with SDL2 on Windows, Linux, and macOS. A 486 DOS build uses SDL3's DOS backend. A native Amiga RTG build uses an AmigaOS screen-mode requester, Fast RAM rendering and Paula audio. See [Amiga RTG build and playing instructions](README-AMIGA.md).
 
 The project keeps Amiga data formats and game behavior where possible, while running natively on modern platforms.
 
@@ -25,10 +25,10 @@ The project keeps Amiga data formats and game behavior where possible, while run
 No Amiga binary is executed by this port.
 
 Desktop and web menus use the supplied widescreen artwork in
-`amiga/data/gfx/TitleScreen.png` at its full resolution. DOS continues to use
+`amiga/data/gfx/TitleScreen.png` at its full resolution. DOS and Amiga RTG use
 the original `amiga/data/includes/titlescrnraw` and
 `amiga/data/pal/TitleScrnPal`; both original assets remain preserved. The
-desktop-only PNG is excluded from DOS packages.
+desktop-only PNG is excluded from DOS and Amiga RTG packages.
 
 See [billboard spill notes](docs/billboard-spill.md) for cross-zone sprite
 visibility fixes and regression coverage.

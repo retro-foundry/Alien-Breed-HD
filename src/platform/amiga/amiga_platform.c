@@ -1,0 +1,919 @@
+#include "amiga_internal.h"
+#include "renderer_pixel.h"
+#include "renderer.h"
+#include "amiga_raster.h"
+
+#include <clib/alib_protos.h>
+#include <cybergraphx/cybergraphics.h>
+#include <devices/timer.h>
+#include <devices/inputevent.h>
+#include <exec/memory.h>
+#include <dos/dos.h>
+#include <graphics/displayinfo.h>
+#include <graphics/gfxbase.h>
+#include <libraries/asl.h>
+#include <libraries/lowlevel.h>
+#include <proto/asl.h>
+#include <proto/cybergraphics.h>
+#include <proto/exec.h>
+#include <proto/graphics.h>
+#include <proto/intuition.h>
+#include <proto/lowlevel.h>
+#include <proto/Picasso96.h>
+#include <proto/timer.h>
+#include <utility/hooks.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <limits.h>
+
+unsigned int __stack_size = 512 * 1024;
+struct IntuitionBase *IntuitionBase;
+struct GfxBase *GfxBase;
+struct Library *CyberGfxBase, *AslBase, *LowLevelBase;
+struct Library *P96Base;
+struct Device *TimerBase;
+SDL_Window *amiga_window;
+static SDL_Window *amiga_game_window;
+bool amiga_direct_rtg=true;
+static struct MsgPort *clock_port;
+static struct timerequest *clock_request;
+static uint64_t clock_start;
+static ULONG clock_frequency;
+static ULONG screen_mode = INVALID_ID;
+static int request_width, request_height, request_depth;
+static Uint32 initialized;
+static char last_error[256];
+int amiga_benchmark_frames;
+int amiga_benchmark_level;
+bool amiga_benchmark_turn;
+bool amiga_benchmark_walk;
+bool amiga_benchmark_route;
+bool amiga_benchmark_hit_flash;
+bool amiga_fps_log;
+bool amiga_no_audio;
+static bool profile_render;
+bool amiga_coarse_profile;
+bool amiga_static_scene_cache=true;
+bool amiga_verify_scene_cache;
+bool amiga_verify_native_walls;
+static uint64_t coarse_ticks[AMIGA_STAGE_COUNT];
+static bool p96_copy = true;
+static uint64_t render_ticks, present_ticks;
+static unsigned render_count, present_count;
+static uint64_t upload_wait_ticks, upload_copy_ticks, upload_flip_ticks;
+static unsigned upload_count, direct_count;
+static uint64_t sample_ticks[AMIGA_STAGE_COUNT],sample_render_ticks;
+static unsigned sample_render_count,sample_direct_count;
+
+void amiga_parse_args(int argc, char **argv)
+{
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) request_width = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) request_height = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--depth") == 0 && i + 1 < argc) request_depth = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--benchmark") == 0 && i + 1 < argc) amiga_benchmark_frames = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--level") == 0 && i + 1 < argc) amiga_benchmark_level = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--nosound") == 0) amiga_no_audio = true;
+        else if (strcmp(argv[i], "--profile-render") == 0) profile_render = true;
+        else if (strcmp(argv[i], "--profile-coarse") == 0) amiga_coarse_profile = true;
+        else if (strcmp(argv[i], "--no-static-scene-cache") == 0) amiga_static_scene_cache = false;
+        else if (strcmp(argv[i], "--verify-static-scene-cache") == 0) amiga_verify_scene_cache = true;
+        else if (strcmp(argv[i], "--verify-native-walls") == 0) amiga_verify_native_walls = true;
+        else if (strcmp(argv[i], "--turn") == 0) amiga_benchmark_turn = true;
+        else if (strcmp(argv[i], "--walk") == 0) amiga_benchmark_walk = true;
+        else if (strcmp(argv[i], "--route") == 0) amiga_benchmark_route = true;
+        else if (strcmp(argv[i], "--hit-flash") == 0) amiga_benchmark_hit_flash = true;
+        else if (strcmp(argv[i], "--fps-log") == 0) amiga_fps_log = true;
+        else if (strcmp(argv[i], "--p96-copy") == 0) p96_copy = true;
+        else if (strcmp(argv[i], "--cgx-copy") == 0) p96_copy = false;
+        else if (strcmp(argv[i], "--direct-rtg") == 0) amiga_direct_rtg = true;
+        else if (strcmp(argv[i], "--fast-ram-raster") == 0) amiga_direct_rtg = false;
+    }
+}
+
+int SDL_SetError(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    vsnprintf(last_error, sizeof last_error, format, args);
+    va_end(args);
+    return -1;
+}
+const char *SDL_GetError(void) { return last_error; }
+void SDL_free(void *p) { free(p); }
+char *SDL_getenv(const char *name)
+{
+    if (profile_render && strcmp(name,"AB3D_PROFILE_RENDER")==0) return "1";
+    if (profile_render && strcmp(name,"AB3D_PROFILE_RENDER_EVERY_MS")==0) return "5000";
+    return getenv(name);
+}
+char *SDL_GetBasePath(void)
+{
+    char *path = malloc(sizeof "PROGDIR:");
+    if (path) strcpy(path, "PROGDIR:");
+    return path;
+}
+size_t SDL_strlcpy(char *dst, const char *src, size_t capacity)
+{
+    size_t n = strlen(src);
+    if (capacity) {
+        size_t copy = n < capacity - 1 ? n : capacity - 1;
+        memcpy(dst, src, copy); dst[copy] = 0;
+    }
+    return n;
+}
+float SDL_sqrtf(float value) { return sqrtf(value); }
+/* Workbench launches have no guaranteed visible console. Report required
+ * allocation failures in both the log and an Intuition requester. */
+void amiga_report_fast_memory_failure(const char *purpose,size_t bytes)
+{
+    ULONG free_bytes=AvailMem(MEMF_FAST),largest=AvailMem(MEMF_FAST|MEMF_LARGEST);
+    unsigned long needed=(unsigned long)(bytes/1024+(bytes%1024!=0));
+    fprintf(stderr,"[MEMORY] Insufficient Fast RAM for %s. Required memory: %lu KiB. "
+        "Available: %lu KiB (largest block %lu KiB).\n",
+        purpose,needed,(unsigned long)(free_bytes/1024),(unsigned long)(largest/1024));
+    fflush(stderr);
+    SDL_SetError("Insufficient Fast RAM for %s (%lu KiB required, %lu KiB largest available)",
+        purpose,needed,(unsigned long)(largest/1024));
+    if(IntuitionBase && !amiga_benchmark_frames) {
+        const char *detail=strrchr(purpose,'/');
+        if(!detail)detail=strrchr(purpose,':');
+        detail=detail?detail+1:purpose;
+        char message[256];
+        snprintf(message,sizeof message,
+            "Insufficient Fast RAM.\n%.37s\nRequired memory: %lu KiB\nAvailable: %lu KiB\nLargest block: %lu KiB\n40 MB used in performance tests.\nFree memory or use a smaller RTG mode.",
+            detail,needed,(unsigned long)(free_bytes/1024),(unsigned long)(largest/1024));
+        struct EasyStruct request={sizeof request,0,(STRPTR)"Alien Breed 3D - Fast RAM",
+            (STRPTR)"%s",(STRPTR)"OK"};
+        ULONG args[]={(ULONG)(uintptr_t)message};
+        EasyRequestArgs(IntuitionBase->ActiveWindow,&request,NULL,args);
+    }
+}
+
+void *SDL_LoadFile(const char *path, size_t *size)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) return NULL;
+    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return NULL; }
+    long bytes = ftell(file);
+    if (bytes < 0) { fclose(file); return NULL; }
+    rewind(file);
+    unsigned char *data = malloc((size_t)bytes + 1);
+    if(!data)amiga_report_fast_memory_failure(path,(size_t)bytes+1);
+    if (data && fread(data, 1, (size_t)bytes, file) != (size_t)bytes) { free(data); data = NULL; }
+    fclose(file);
+    if (data) { data[bytes] = 0; if (size) *size = (size_t)bytes; }
+    return data;
+}
+
+Uint64 SDL_GetPerformanceCounter(void)
+{
+    struct EClockVal now;
+    ReadEClock(&now);
+    return ((uint64_t)now.ev_hi << 32) | now.ev_lo;
+}
+Uint64 SDL_GetPerformanceFrequency(void) { return clock_frequency; }
+uint64_t amiga_clock_us(void)
+{
+    return (SDL_GetPerformanceCounter() - clock_start) * UINT64_C(1000000) / clock_frequency;
+}
+Uint32 SDL_GetTicks(void)
+{
+    uint64_t elapsed=SDL_GetPerformanceCounter()-clock_start;
+    if(elapsed<=UINT32_MAX) {
+        uint32_t ticks=(uint32_t)elapsed;
+        uint32_t seconds=ticks/clock_frequency;
+        return seconds*1000+(ticks-seconds*clock_frequency)*1000/clock_frequency;
+    }
+    return (Uint32)(elapsed*1000/clock_frequency);
+}
+void SDL_Delay(Uint32 ms)
+{
+    while (ms) {
+        unsigned slice = ms > 10 ? 10 : ms;
+        clock_request->tr_node.io_Command = TR_ADDREQUEST;
+        clock_request->tr_time.tv_secs = 0;
+        clock_request->tr_time.tv_micro = slice * 1000;
+        DoIO(&clock_request->tr_node);
+        ms -= slice;
+    }
+}
+/* Let the OS schedule other ready tasks even when a rendered frame took
+ * longer than the RTG refresh interval and the flip completed immediately. */
+void amiga_yield_game_task(void)
+{
+    clock_request->tr_node.io_Command=TR_ADDREQUEST;
+    clock_request->tr_time.tv_secs=0;
+    clock_request->tr_time.tv_micro=100;
+    DoIO(&clock_request->tr_node);
+}
+bool amiga_profile_active(void) { return amiga_benchmark_frames>0 || profile_render || amiga_coarse_profile; }
+void amiga_record_render(uint64_t elapsed_ticks) { render_ticks += elapsed_ticks; ++render_count; }
+void amiga_record_present(uint64_t elapsed_ticks) { present_ticks += elapsed_ticks; ++present_count; }
+void amiga_profile_stage(unsigned stage,uint64_t start)
+{
+    coarse_ticks[stage]+=SDL_GetPerformanceCounter()-start;
+}
+void amiga_reset_profile(void)
+{
+    render_ticks = present_ticks = 0;
+    render_count = present_count = 0;
+    upload_wait_ticks = upload_copy_ticks = upload_flip_ticks = 0;
+    upload_count = direct_count = 0;
+    memset(coarse_ticks, 0, sizeof coarse_ticks);
+    memset(sample_ticks, 0, sizeof sample_ticks);
+    sample_render_ticks=0;
+    sample_render_count=sample_direct_count=0;
+}
+/* Record the same 250 ms measurement used by the on-screen FPS counter.
+ * Without coarse profiling this adds no timing calls to the raster loops. */
+void amiga_report_fps_sample(const GameState *state,unsigned frames,uint64_t ticks,uint64_t slowest)
+{
+    unsigned long ms=(unsigned long)(ticks*1000/clock_frequency);
+    printf("[RTG FPS] %u frames/%lu ms fps=%u zone=%d pos=(%ld,%ld) angle=%d hit=%d water=%d energy=%d slowest=%lu us\n",
+        frames,ms,state->fps_display,state->plr1.zone,(long)state->plr1.xoff,(long)state->plr1.zoff,
+        state->plr1.angpos,state->hitcol,renderer_get_last_fill_screen_water(),state->plr1.energy,
+        (unsigned long)(slowest*1000000/clock_frequency));
+    if(amiga_coarse_profile && render_count>sample_render_count) {
+        uint64_t denominator=(uint64_t)(render_count-sample_render_count)*clock_frequency;
+        printf("[RTG SAMPLE] render=%lu wall=%lu floor=%lu object=%lu hud=%lu logic=%lu direct=%u/%u\n",
+            (unsigned long)((render_ticks-sample_render_ticks)*1000000/denominator),
+            (unsigned long)((coarse_ticks[AMIGA_STAGE_WALL]-sample_ticks[AMIGA_STAGE_WALL])*1000000/denominator),
+            (unsigned long)((coarse_ticks[AMIGA_STAGE_FLOOR]-sample_ticks[AMIGA_STAGE_FLOOR])*1000000/denominator),
+            (unsigned long)((coarse_ticks[AMIGA_STAGE_OBJECT]-sample_ticks[AMIGA_STAGE_OBJECT])*1000000/denominator),
+            (unsigned long)((coarse_ticks[AMIGA_STAGE_HUD]-sample_ticks[AMIGA_STAGE_HUD])*1000000/denominator),
+            (unsigned long)((coarse_ticks[AMIGA_STAGE_LOGIC]-sample_ticks[AMIGA_STAGE_LOGIC])*1000000/denominator),
+            direct_count-sample_direct_count,render_count-sample_render_count);
+        memcpy(sample_ticks,coarse_ticks,sizeof sample_ticks);
+        sample_render_count=render_count;
+        sample_direct_count=direct_count;
+        sample_render_ticks=render_ticks;
+    }
+}
+void amiga_report_profile(void)
+{
+    printf("[RTG PROFILE] render=%lu us/frame (%u), present=%lu us/frame (%u)\n",
+           (unsigned long)(render_count && clock_frequency ? render_ticks*1000000/((uint64_t)render_count*clock_frequency) : 0), render_count,
+           (unsigned long)(present_count && clock_frequency ? present_ticks*1000000/((uint64_t)present_count*clock_frequency) : 0), present_count);
+    if (upload_count && clock_frequency) {
+        uint64_t denominator = (uint64_t)upload_count * clock_frequency;
+        printf("[RTG PROFILE] page wait=%lu us, upload=%lu us, flip=%lu us, direct=%u/%u\n",
+               (unsigned long)(upload_wait_ticks*1000000/denominator),
+               (unsigned long)(upload_copy_ticks*1000000/denominator),
+               (unsigned long)(upload_flip_ticks*1000000/denominator), direct_count, upload_count);
+    }
+    if(amiga_coarse_profile && render_count && clock_frequency) {
+        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI"};
+        for(unsigned i=0;i<AMIGA_STAGE_COUNT;i++)
+            printf("[RTG STAGE] %s=%lu us/frame\n",names[i],
+                (unsigned long)(coarse_ticks[i]*1000000/((uint64_t)render_count*clock_frequency)));
+    }
+    amiga_raster_report_cache();
+    renderer_amiga_scene_report();
+    amiga_audio_report();
+}
+
+void SDL_SetMainReady(void) {}
+int SDL_Init(Uint32 flags)
+{
+    if (!TimerBase) {
+        clock_port = CreateMsgPort();
+        if (clock_port) clock_request = CreateIORequest(clock_port, sizeof *clock_request);
+        if (!clock_request || OpenDevice(TIMERNAME, UNIT_MICROHZ, &clock_request->tr_node, 0))
+            return SDL_SetError("Cannot open timer.device");
+        TimerBase = clock_request->tr_node.io_Device;
+        struct EClockVal now;
+        clock_frequency = ReadEClock(&now);
+        clock_start = ((uint64_t)now.ev_hi << 32) | now.ev_lo;
+        if (!clock_frequency) return SDL_SetError("No EClock");
+    }
+    if (flags & SDL_INIT_VIDEO) {
+        if (!IntuitionBase) IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 39);
+        if (!GfxBase) GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39);
+        if (!CyberGfxBase) CyberGfxBase = OpenLibrary("cybergraphics.library", 40);
+        if (p96_copy && !P96Base) P96Base = OpenLibrary("Picasso96API.library", 2);
+        if (!IntuitionBase || !GfxBase || !CyberGfxBase)
+            return SDL_SetError("AmigaOS 3.x and a Picasso96/CyberGraphX RTG driver are required");
+    }
+    if ((flags & SDL_INIT_GAMECONTROLLER) && !LowLevelBase)
+        LowLevelBase = OpenLibrary("lowlevel.library", 40);
+    initialized |= flags;
+    return 0;
+}
+int SDL_InitSubSystem(Uint32 flags) { return SDL_Init(flags); }
+Uint32 SDL_WasInit(Uint32 flags) { return flags ? initialized & flags : initialized; }
+void SDL_QuitSubSystem(Uint32 flags) { initialized &= ~flags; }
+void SDL_Quit(void)
+{
+    if (amiga_window) SDL_DestroyWindow(amiga_window);
+    if (LowLevelBase) { CloseLibrary(LowLevelBase); LowLevelBase = NULL; }
+    if (P96Base) { CloseLibrary(P96Base); P96Base = NULL; }
+    if (CyberGfxBase) { CloseLibrary(CyberGfxBase); CyberGfxBase = NULL; }
+    if (GfxBase) { CloseLibrary((struct Library *)GfxBase); GfxBase = NULL; }
+    if (IntuitionBase) { CloseLibrary((struct Library *)IntuitionBase); IntuitionBase = NULL; }
+    if (TimerBase) { CloseDevice(&clock_request->tr_node); TimerBase = NULL; }
+    if (clock_request) { DeleteIORequest(clock_request); clock_request = NULL; }
+    if (clock_port) { DeleteMsgPort(clock_port); clock_port = NULL; }
+    initialized = 0;
+}
+
+static bool supported_mode(ULONG mode)
+{
+    if (mode == INVALID_ID || !IsCyberModeID(mode)) return false;
+    ULONG w = GetCyberIDAttr(CYBRIDATTR_WIDTH, mode), h = GetCyberIDAttr(CYBRIDATTR_HEIGHT, mode);
+    ULONG d = GetCyberIDAttr(CYBRIDATTR_DEPTH, mode);
+    return w >= 320 && h >= 200 && w <= 1920 && h <= 1200 && (d == 15 || d == 16 || d == 24 || d == 32);
+}
+static ULONG find_mode(unsigned w, unsigned h)
+{
+    static const unsigned depths[] = {16, 15, 32, 24};
+    for (unsigned i = 0; i < sizeof depths / sizeof *depths; ++i) {
+        if (request_depth && request_depth != depths[i] && !(request_depth==32 && depths[i]==24)) continue;
+        ULONG mode = BestCModeIDTags(CYBRBIDTG_NominalWidth,w,CYBRBIDTG_NominalHeight,h,
+            CYBRBIDTG_Depth,depths[i],TAG_DONE);
+        if (supported_mode(mode) && GetCyberIDAttr(CYBRIDATTR_WIDTH,mode) == w &&
+            GetCyberIDAttr(CYBRIDATTR_HEIGHT,mode) == h &&
+            (GetCyberIDAttr(CYBRIDATTR_DEPTH,mode) == depths[i] ||
+             (depths[i]==32 && GetCyberIDAttr(CYBRIDATTR_BPPIX,mode)==4)) &&
+            (request_depth!=32 || GetCyberIDAttr(CYBRIDATTR_BPPIX,mode)==4)) return mode;
+    }
+    return INVALID_ID;
+}
+static ULONG mode_filter(struct Hook *hook, APTR req, APTR mode)
+{
+    (void)hook; (void)req;
+    return supported_mode((ULONG)(uintptr_t)mode);
+}
+int amiga_select_mode(int *width, int *height)
+{
+    ULONG total=AvailMem(MEMF_FAST|MEMF_TOTAL),available=AvailMem(MEMF_FAST);
+    printf("[MEMORY] Fast RAM: %lu KiB installed, %lu KiB available; 40 MB used in performance tests\n",
+        (unsigned long)(total/1024),(unsigned long)(available/1024));
+    if(available<320u*200u*2u) {
+        amiga_report_fast_memory_failure("the smallest RTG framebuffer",320u*200u*2u);
+        return -1;
+    }
+    if (request_width > 0 && request_height > 0) {
+        screen_mode = find_mode(request_width, request_height);
+        if (screen_mode == INVALID_ID) return SDL_SetError("Requested RTG resolution is unavailable");
+    } else {
+        AslBase = OpenLibrary("asl.library", 38);
+        if (!AslBase) return SDL_SetError("Cannot open ASL screen mode requester");
+        ULONG initial = find_mode(640, 480);
+        if (initial == INVALID_ID) initial = find_mode(320, 240);
+        struct Hook filter = {.h_Entry=(HOOKFUNC)HookEntry,.h_SubEntry=(HOOKFUNC)mode_filter};
+        struct TagItem tags[] = {
+            {ASLSM_TitleText,(ULONG)"Alien Breed 3D - RTG mode"},{ASLSM_PositiveText,(ULONG)"Play"},
+            {ASLSM_FilterFunc,(ULONG)&filter},{ASLSM_PropertyMask,0},
+            {ASLSM_MinWidth,320},{ASLSM_MinHeight,200},{ASLSM_MaxWidth,1920},{ASLSM_MaxHeight,1200},
+            {ASLSM_MinDepth,15},{ASLSM_MaxDepth,32},
+            {initial == INVALID_ID ? TAG_IGNORE : ASLSM_InitialDisplayID,initial},
+            {ASLSM_InitialDisplayDepth,initial == INVALID_ID ? 16 : GetCyberIDAttr(CYBRIDATTR_DEPTH, initial)},
+            {ASLSM_InitialAutoScroll,FALSE},{TAG_DONE,0}
+        };
+        struct ScreenModeRequester *req = AllocAslRequest(ASL_ScreenModeRequest, tags);
+        int error = 0;
+        if (!req) error = SDL_SetError("Cannot allocate screen requester");
+        else {
+            if (AslRequest(req,NULL)) screen_mode = req->sm_DisplayID;
+            FreeAslRequest(req);
+        }
+        CloseLibrary(AslBase); AslBase = NULL;
+        if (error) return error;
+        if (screen_mode == INVALID_ID) return 0;
+        if (!supported_mode(screen_mode)) return SDL_SetError("Unsupported RTG mode");
+    }
+    *width = GetCyberIDAttr(CYBRIDATTR_WIDTH, screen_mode);
+    *height = GetCyberIDAttr(CYBRIDATTR_HEIGHT, screen_mode);
+    printf("[RTG] Selected %dx%d, depth %lu (%lu-bit storage)\n", *width,*height,
+           GetCyberIDAttr(CYBRIDATTR_DEPTH,screen_mode),8*GetCyberIDAttr(CYBRIDATTR_BPPIX,screen_mode));
+    return 1;
+}
+
+void amiga_apply_settings(GameState *state)
+{
+    if (screen_mode == INVALID_ID) return;
+    state->cfg_render_width = GetCyberIDAttr(CYBRIDATTR_WIDTH, screen_mode);
+    state->cfg_render_height = GetCyberIDAttr(CYBRIDATTR_HEIGHT, screen_mode);
+    state->cfg_supersampling = 1;
+    state->cfg_render_threads = false;
+    state->cfg_weapon_post_gl = false;
+    if (amiga_benchmark_level > 0 && amiga_benchmark_level <= MAX_LEVELS)
+        state->cfg_start_level = amiga_benchmark_level - 1;
+}
+
+enum { FLIP_SAFE=1, FLIP_DISPLAYED=2 };
+static void finish_flip(SDL_Window *w, unsigned required)
+{
+    while (w->pending & required) {
+        WaitPort(w->flip_port);
+        struct Message *msg;
+        while ((msg = GetMsg(w->flip_port))) {
+            struct DBufInfo *info = w->pages[w->front]->sb_DBufInfo;
+            if (msg == &info->dbi_SafeMessage) w->pending &= ~FLIP_SAFE;
+            if (msg == &info->dbi_DispMessage) w->pending &= ~FLIP_DISPLAYED;
+        }
+    }
+}
+static void release_pages(SDL_Window *w)
+{
+    if (w->pending) finish_flip(w, FLIP_SAFE | FLIP_DISPLAYED);
+    if (w->front == 1 && w->pages[0]) {
+        while (!ChangeScreenBuffer(w->screen,w->pages[0])) WaitTOF();
+        w->front = 0; w->pending = FLIP_SAFE | FLIP_DISPLAYED;
+        finish_flip(w,FLIP_SAFE | FLIP_DISPLAYED);
+    }
+    for (unsigned i=0;i<2;i++) if (w->pages[i]) {
+        struct DBufInfo *info=w->pages[i]->sb_DBufInfo;
+        info->dbi_SafeMessage.mn_ReplyPort=NULL;
+        info->dbi_DispMessage.mn_ReplyPort=NULL;
+        FreeScreenBuffer(w->screen,w->pages[i]); w->pages[i]=NULL;
+    }
+    if (w->flip_port) DeleteMsgPort(w->flip_port);
+    w->flip_port=NULL;
+}
+static void allocate_pages(SDL_Window *w)
+{
+    struct DisplayInfo info={0};
+    if (!GetDisplayInfoData(NULL,(UBYTE *)&info,sizeof info,DTAG_DISP,screen_mode) || !(info.PropertyFlags&DIPF_IS_DBUFFER)) return;
+    w->flip_port=CreateMsgPort();
+    if (!w->flip_port) return;
+    w->pages[0]=AllocScreenBuffer(w->screen,NULL,SB_SCREEN_BITMAP);
+    if (w->pages[0]) w->pages[1]=AllocScreenBuffer(w->screen,NULL,SB_COPY_BITMAP);
+    if (!w->pages[1]) { release_pages(w); return; }
+    for(unsigned i=0;i<2;i++) {
+        struct DBufInfo *b=w->pages[i]->sb_DBufInfo;
+        b->dbi_SafeMessage.mn_ReplyPort=w->flip_port;
+        b->dbi_DispMessage.mn_ReplyPort=w->flip_port;
+    }
+}
+SDL_Window *SDL_CreateWindow(const char *title,int x,int y,int width,int height,Uint32 flags)
+{
+    (void)x;(void)y;(void)flags;
+    SDL_Window *w=calloc(1,sizeof *w);
+    if (!w) return NULL;
+    w->width=width;w->height=height;
+    ULONG depth=GetCyberIDAttr(CYBRIDATTR_DEPTH, screen_mode);
+    w->screen=OpenScreenTags(NULL, SA_DisplayID,screen_mode,SA_Width,width,SA_Height,height,
+        SA_Depth,depth,SA_Type,CUSTOMSCREEN,SA_Quiet,TRUE,SA_ShowTitle,FALSE,SA_Title,(ULONG)title,TAG_DONE);
+    if (w->screen) w->window=OpenWindowTags(NULL,WA_CustomScreen,(ULONG)w->screen,
+        WA_Left,0,WA_Top,0,WA_Width,width,WA_Height,height,WA_Borderless,TRUE,WA_Activate,TRUE,
+        WA_RMBTrap,TRUE,WA_ReportMouse,TRUE,
+        WA_IDCMP,IDCMP_RAWKEY|IDCMP_MOUSEMOVE|IDCMP_DELTAMOVE|IDCMP_MOUSEBUTTONS|IDCMP_ACTIVEWINDOW|IDCMP_INACTIVEWINDOW,TAG_DONE);
+    if (!w->window) { SDL_DestroyWindow(w); SDL_SetError("Cannot open selected RTG screen/window");return NULL; }
+    w->pointer=AllocMem(6*sizeof(uint16_t),MEMF_CHIP|MEMF_CLEAR);
+    allocate_pages(w);
+    printf("[RTG] %s, depth %lu\n", w->flip_port?"double-buffered screen":"single-transfer screen",depth);
+    amiga_window=w;
+    if(!amiga_game_window)amiga_game_window=w;
+    return w;
+}
+void SDL_DestroyWindow(SDL_Window *w)
+{
+    if (!w) return;
+    if(w->render_lock)UnLockBitMap(w->render_lock);
+    if (w->window) { ClearPointer(w->window); CloseWindow(w->window); }
+    if (w->pointer) FreeMem(w->pointer,6*sizeof(uint16_t));
+    release_pages(w);
+    if (w->screen) CloseScreen(w->screen);
+    free(w->upload);
+    if (w==amiga_window) amiga_window=NULL;
+    if(w==amiga_game_window)amiga_game_window=NULL;
+    free(w);
+}
+/* AB3DI.s PlayTheGame selects TextCop for the 80-character briefing.
+ * Keep the selected RTG gameplay screen and its buffers allocated behind
+ * a temporary, sufficiently large screen, as the DOS text mode does. */
+SDL_Window *amiga_open_auxiliary_window(SDL_Window *game,int min_width,int min_height,const char *purpose)
+{
+    if(!game || (game->width>=min_width && game->height>=min_height))return NULL;
+    ULONG best=INVALID_ID;
+    unsigned best_area=UINT_MAX,best_depth=UINT_MAX;
+    for(ULONG id=NextDisplayInfo(INVALID_ID);id!=INVALID_ID;id=NextDisplayInfo(id)) {
+        if(!supported_mode(id))continue;
+        unsigned width=GetCyberIDAttr(CYBRIDATTR_WIDTH,id);
+        unsigned height=GetCyberIDAttr(CYBRIDATTR_HEIGHT,id);
+        unsigned depth=GetCyberIDAttr(CYBRIDATTR_DEPTH,id);
+        unsigned area=width*height;
+        if(width<(unsigned)min_width || height<(unsigned)min_height)continue;
+        if(area<best_area || (area==best_area && depth<best_depth)) {
+            best=id;best_area=area;best_depth=depth;
+        }
+    }
+    if(best==INVALID_ID) {
+        SDL_SetError("No RTG mode fits the requested menu or text screen");
+        return NULL;
+    }
+    ULONG game_mode=screen_mode;
+    screen_mode=best;
+    char title[80];
+    snprintf(title,sizeof title,"Alien Breed 3D - %s",purpose);
+    SDL_Window *text=SDL_CreateWindow(title,0,0,
+        GetCyberIDAttr(CYBRIDATTR_WIDTH,best),GetCyberIDAttr(CYBRIDATTR_HEIGHT,best),0);
+    screen_mode=game_mode;
+    if(text)printf("[RTG] %s %dx%d, gameplay %dx%d\n",purpose,
+                   text->width,text->height,game->width,game->height);
+    return text;
+}
+
+void amiga_close_auxiliary_window(SDL_Window *text,SDL_Window *game)
+{
+    if(!text)return;
+    SDL_DestroyWindow(text);
+    amiga_window=game;
+    if(game && game->window) {
+        ScreenToFront(game->screen);
+        ActivateWindow(game->window);
+    }
+}
+
+void SDL_GetWindowSize(SDL_Window *w,int *x,int *y) { if(x)*x=w->width;if(y)*y=w->height; }
+Uint32 SDL_GetWindowFlags(SDL_Window *w) { return w ? SDL_WINDOW_FULLSCREEN|SDL_WINDOW_SHOWN : 0; }
+int SDL_SetWindowFullscreen(SDL_Window *w,Uint32 flags) { (void)w;(void)flags; return SDL_SetError("RTG screen mode is selected at launch"); }
+void SDL_SetWindowTitle(SDL_Window *w,const char *title) { (void)w;(void)title; }
+void SDL_SetWindowPosition(SDL_Window *w,int x,int y) { (void)w;(void)x;(void)y; }
+void SDL_SetWindowSize(SDL_Window *w,int width,int height) { (void)w;(void)width;(void)height; }
+int SDL_GetCurrentDisplayMode(int display,SDL_DisplayMode *mode)
+{
+    if (display || screen_mode==INVALID_ID) return -1;
+    *mode=(SDL_DisplayMode){SDL_PIXELFORMAT_RGB565,GetCyberIDAttr(CYBRIDATTR_WIDTH,screen_mode),GetCyberIDAttr(CYBRIDATTR_HEIGHT,screen_mode),50,NULL};
+    return 0;
+}
+int SDL_GetDesktopDisplayMode(int display,SDL_DisplayMode *mode) { return SDL_GetCurrentDisplayMode(display,mode); }
+int SDL_GetDisplayBounds(int display,SDL_Rect *r)
+{
+    SDL_DisplayMode mode; if(SDL_GetCurrentDisplayMode(display,&mode))return -1;
+    *r=(SDL_Rect){0,0,mode.w,mode.h};return 0;
+}
+SDL_GLContext SDL_GL_GetCurrentContext(void) { return NULL; }
+void *SDL_GL_GetProcAddress(const char *name) { (void)name;return NULL; }
+int SDL_GL_SetAttribute(SDL_GLattr attr,int value) { (void)attr;(void)value;return -1; }
+int SDL_GL_BindTexture(SDL_Texture *texture,float *w,float *h) { (void)texture;(void)w;(void)h;return -1; }
+int SDL_GL_UnbindTexture(SDL_Texture *texture) { (void)texture;return -1; }
+void SDL_GL_GetDrawableSize(SDL_Window *w,int *width,int *height) { SDL_GetWindowSize(w,width,height); }
+SDL_bool SDL_SetHint(const char *name,const char *value) { (void)name;(void)value;return SDL_FALSE; }
+SDL_bool SDL_GetHintBoolean(const char *name,SDL_bool initial) { (void)name;return initial; }
+
+/* Complete a frame on the hidden screen bitmap, then flip it. */
+static uint32_t rgb888(uint16_t pixel)
+{
+    pixel=amiga_rgb565_order(pixel);
+    unsigned r=pixel>>11,g=(pixel>>5)&63,b=pixel&31;
+    return 0xff000000u | ((r<<3|r>>2)<<16) | ((g<<2|g>>4)<<8) | (b<<3|b>>2);
+}
+static void copy_rgb16_be(uint16_t *dst, const uint16_t *src, unsigned count)
+{
+    unsigned pairs=count/2;
+    if(pairs) {
+        uint32_t pixels;
+        --pairs;
+        /* Swap the bytes of both words, issuing a single 32-bit RTG write. */
+        __asm__ volatile(
+            "1: move.l (%[src])+,%[pixels]\n\t"
+            "ror.w #8,%[pixels]\n\t"
+            "swap %[pixels]\n\t"
+            "ror.w #8,%[pixels]\n\t"
+            "swap %[pixels]\n\t"
+            "move.l %[pixels],(%[dst])+\n\t"
+            "dbra %[pairs],1b"
+            : [src] "+&a"(src), [dst] "+&a"(dst), [pairs] "+&d"(pairs), [pixels] "=&d"(pixels)
+            : : "cc", "memory");
+    }
+    if(count&1) {
+        uint16_t p=*src;
+        __asm__("ror.w #8,%0":"+d"(p));
+        *dst=p;
+    }
+}
+static void copy_to_bitmap(uint8_t *dst,const uint16_t *src,unsigned width,unsigned height,unsigned pitch,ULONG format)
+{
+    for(unsigned y=0;y<height;y++,dst+=pitch,src+=width) {
+        if(format==PIXFMT_RGB16PC) { memcpy(dst,src,width*2); continue; }
+        if(format==PIXFMT_RGB16) {
+            copy_rgb16_be((uint16_t *)dst,src,width);
+            continue;
+        }
+        if(format<=PIXFMT_BGR16PC) {
+            uint16_t *out=(uint16_t *)dst;
+            bool bgr=format==PIXFMT_BGR15 || format==PIXFMT_BGR15PC || format==PIXFMT_BGR16 || format==PIXFMT_BGR16PC;
+            bool bits15=format<=PIXFMT_BGR15PC,swap=format==PIXFMT_RGB15PC||format==PIXFMT_BGR15PC||format==PIXFMT_BGR16PC;
+            for(unsigned x=0;x<width;x++) {
+                uint16_t p=amiga_rgb565_order(src[x]); unsigned r=p>>11,g=(p>>5)&63,b=p&31;
+                if(bgr){unsigned t=r;r=b;b=t;}
+                p=bits15?(r<<10)|(g>>1<<5)|b:(r<<11)|(g<<5)|b;
+                if(swap) p=(p>>8)|(p<<8);out[x]=p;
+            }
+            continue;
+        }
+        if(format==PIXFMT_RGB24 || format==PIXFMT_BGR24) {
+            uint8_t *out=dst;
+            for(unsigned x=0;x<width;x++) { uint32_t c=rgb888(src[x]);
+                out[0]=format==PIXFMT_RGB24?c>>16:c;out[1]=c>>8;out[2]=format==PIXFMT_RGB24?c:c>>16;out+=3; }
+            continue;
+        }
+        uint32_t *out=(uint32_t *)dst;
+        for(unsigned x=0;x<width;x++) { uint32_t c=rgb888(src[x]);
+            if(format==PIXFMT_BGRA32)c=(c<<24)|(c&0xff00)<<8|(c>>8&0xff00)|0xff;
+            else if(format==PIXFMT_RGBA32)c=(c<<8)|0xff;
+            out[x]=c;
+        }
+    }
+}
+bool amiga_render_history_valid(SDL_Window *w)
+{
+    return w && w->render_history;
+}
+
+void amiga_discard_render_history(void)
+{
+    if(amiga_game_window)amiga_game_window->render_history=false;
+}
+
+/* XTR uses LockBitMap on the hidden linear RTG page. AB3D retains its
+ * world pixels between draws, so initialize the hidden page from the
+ * previous display page using the RTG driver's bitmap blitter. */
+uint16_t *amiga_lock_render_page(SDL_Window *w,const uint16_t *history)
+{
+    if(!w || !w->flip_port || w->render_lock)return NULL;
+    finish_flip(w,FLIP_SAFE|FLIP_DISPLAYED);
+    struct BitMap *back=w->pages[w->front^1]->sb_BitMap;
+    if(!GetCyberMapAttr(back,CYBRMATTR_ISCYBERGFX) ||
+       !GetCyberMapAttr(back,CYBRMATTR_ISLINEARMEM) ||
+       GetCyberMapAttr(back,CYBRMATTR_PIXFMT)!=PIXFMT_RGB16PC)return NULL;
+    if(history && w->render_history) {
+        struct BitMap *front=w->pages[w->front]->sb_BitMap;
+        BltBitMap(front,0,0,back,0,0,w->width,w->height,0xc0,0xff,NULL);
+        WaitBlit();
+    }
+    ULONG address=0,pitch=0,format=0;
+    APTR lock=LockBitMapTags(back,LBMI_BASEADDRESS,(ULONG)&address,
+        LBMI_BYTESPERROW,(ULONG)&pitch,LBMI_PIXFMT,(ULONG)&format,TAG_DONE);
+    if(!lock || !address || pitch!=(ULONG)w->width*2 || format!=PIXFMT_RGB16PC) {
+        if(lock)UnLockBitMap(lock);
+        return NULL;
+    }
+    w->render_lock=lock;
+    w->render_pixels=(uint16_t *)(uintptr_t)address;
+    w->retain_render_history=history!=NULL;
+    if(history && !w->render_history)amiga_raster_copy_words(w->render_pixels,history,(unsigned)w->width*w->height);
+    return w->render_pixels;
+}
+
+bool amiga_read_render_history(SDL_Window *w,uint16_t *history)
+{
+    if(!w || !w->render_history || !history)return false;
+    finish_flip(w,FLIP_SAFE|FLIP_DISPLAYED);
+    struct BitMap *front=w->pages[w->front]->sb_BitMap;
+    ULONG address=0,pitch=0,format=0;
+    APTR lock=LockBitMapTags(front,LBMI_BASEADDRESS,(ULONG)&address,
+        LBMI_BYTESPERROW,(ULONG)&pitch,LBMI_PIXFMT,(ULONG)&format,TAG_DONE);
+    bool ok=lock && address && pitch>=(ULONG)w->width*2 && format==PIXFMT_RGB16PC;
+    if(ok)for(int y=0;y<w->height;y++)
+        amiga_raster_copy_words(history+(size_t)y*w->width,
+            (const uint16_t *)((const uint8_t *)(uintptr_t)address+(size_t)y*pitch),w->width);
+    if(lock)UnLockBitMap(lock);
+    w->render_history=false;
+    return ok;
+}
+
+void amiga_show_pixels(SDL_Window *w,const uint16_t *pixels)
+{
+    struct RastPort target; InitRastPort(&target);
+    bool measure=amiga_profile_active();
+    uint64_t start=measure?SDL_GetPerformanceCounter():0;
+    if(w->render_lock && pixels==w->render_pixels) {
+        UnLockBitMap(w->render_lock);
+        w->render_lock=NULL;
+        w->render_pixels=NULL;
+        unsigned back=w->front^1;
+        while(!ChangeScreenBuffer(w->screen,w->pages[back]))WaitTOF();
+        w->front=back;
+        w->pending=FLIP_SAFE|FLIP_DISPLAYED;
+        w->render_history=w->retain_render_history;
+        if(measure) {
+            upload_flip_ticks+=SDL_GetPerformanceCounter()-start;
+            ++direct_count;
+            ++upload_count;
+        }
+        return;
+    }
+    w->render_history=false;
+    if(w->flip_port) {
+        finish_flip(w,FLIP_SAFE|FLIP_DISPLAYED);
+        target.BitMap=w->pages[w->front^1]->sb_BitMap;
+    } else target.BitMap=w->screen->RastPort.BitMap;
+    uint64_t begin_copy=measure?SDL_GetPerformanceCounter():0;
+    if (P96Base && p96GetBitMapAttr(target.BitMap,P96BMA_ISP96)) {
+        struct RenderInfo source={ (APTR)pixels, (WORD)(w->width*2), 0, RGBFB_R5G6B5PC };
+        p96WritePixelArray(&source,0,0,&target,0,0,w->width,w->height);
+    } else {
+    ULONG address=0,pitch=0,format=0;
+    APTR lock=LockBitMapTags(target.BitMap,LBMI_BASEADDRESS,(ULONG)&address,LBMI_BYTESPERROW,(ULONG)&pitch,
+        LBMI_PIXFMT,(ULONG)&format,TAG_DONE);
+    if(lock && address && format>=PIXFMT_RGB15 && format<=PIXFMT_RGBA32) {
+        copy_to_bitmap((uint8_t *)(uintptr_t)address,pixels,w->width,w->height,pitch,format);
+        UnLockBitMap(lock);
+    } else {
+        if(lock)UnLockBitMap(lock);
+        if(!w->upload)w->upload=malloc((size_t)w->width*w->height*4);
+        if(!w->upload){amiga_report_fast_memory_failure("RTG upload buffer",(size_t)w->width*w->height*4);exit(1);}
+        for(unsigned i=0;i<(unsigned)w->width*w->height;i++)w->upload[i]=rgb888(pixels[i]);
+        ULONG written=WritePixelArray(w->upload,0,0,w->width*4,&target,0,0,w->width,w->height,RECTFMT_ARGB);
+        if(written!=(ULONG)w->width*w->height){fprintf(stderr,"RTG frame upload failed\n");exit(1);}
+    }
+    }
+    uint64_t end_copy=measure?SDL_GetPerformanceCounter():0;
+    if(w->flip_port) {
+        unsigned back=w->front^1;
+        while(!ChangeScreenBuffer(w->screen,w->pages[back])) WaitTOF();
+        w->front=back;w->pending=FLIP_SAFE|FLIP_DISPLAYED;
+    }
+    if(measure) {
+        upload_wait_ticks += begin_copy-start;
+        upload_copy_ticks += end_copy-begin_copy;
+        upload_flip_ticks += SDL_GetPerformanceCounter()-end_copy;
+        ++upload_count;
+    }
+}
+
+/* Intuition RAWKEY uses the Amiga key positions consumed by input.c's
+ * original-key mapping. Convert to the same SDL scancodes as the other ports. */
+static const SDL_Scancode raw_scancode[128] = {
+    [0x01]=SDL_SCANCODE_1,[0x02]=SDL_SCANCODE_2,[0x03]=SDL_SCANCODE_3,[0x04]=SDL_SCANCODE_4,
+    [0x05]=SDL_SCANCODE_5,[0x06]=SDL_SCANCODE_6,[0x07]=SDL_SCANCODE_7,[0x08]=SDL_SCANCODE_8,
+    [0x11]=SDL_SCANCODE_W,[0x19]=SDL_SCANCODE_P,[0x20]=SDL_SCANCODE_A,[0x21]=SDL_SCANCODE_S,
+    [0x22]=SDL_SCANCODE_D,[0x28]=SDL_SCANCODE_L,[0x33]=SDL_SCANCODE_C,[0x39]=SDL_SCANCODE_PERIOD,
+    [0x3a]=SDL_SCANCODE_SLASH,[0x40]=SDL_SCANCODE_SPACE,[0x42]=SDL_SCANCODE_TAB,
+    [0x43]=SDL_SCANCODE_KP_ENTER,[0x44]=SDL_SCANCODE_RETURN,[0x45]=SDL_SCANCODE_ESCAPE,
+    [0x4c]=SDL_SCANCODE_UP,[0x4d]=SDL_SCANCODE_DOWN,[0x4e]=SDL_SCANCODE_RIGHT,[0x4f]=SDL_SCANCODE_LEFT,
+    [0x50]=SDL_SCANCODE_F1,[0x51]=SDL_SCANCODE_F2,[0x52]=SDL_SCANCODE_F3,[0x53]=SDL_SCANCODE_F4,
+    [0x54]=SDL_SCANCODE_F5,[0x55]=SDL_SCANCODE_F6,[0x56]=SDL_SCANCODE_F7,[0x57]=SDL_SCANCODE_F8,
+    [0x58]=SDL_SCANCODE_F9,[0x59]=SDL_SCANCODE_F10,[0x5f]=SDL_SCANCODE_F11,
+    [0x60]=SDL_SCANCODE_LSHIFT,[0x61]=SDL_SCANCODE_RSHIFT,[0x63]=SDL_SCANCODE_LCTRL,
+    [0x64]=SDL_SCANCODE_LALT,[0x65]=SDL_SCANCODE_RALT,
+    [0x1d]=SDL_SCANCODE_KP_1,[0x1e]=SDL_SCANCODE_KP_2,[0x1f]=SDL_SCANCODE_KP_3,
+    [0x2d]=SDL_SCANCODE_KP_4,[0x2e]=SDL_SCANCODE_KP_5,[0x2f]=SDL_SCANCODE_KP_6,
+    [0x3d]=SDL_SCANCODE_KP_7,[0x3e]=SDL_SCANCODE_KP_8,[0x48]=SDL_SCANCODE_PAGEUP,[0x49]=SDL_SCANCODE_PAGEDOWN
+};
+enum { EVENT_COUNT=128 };
+static SDL_Event events[EVENT_COUNT];
+static unsigned event_head,event_count;
+static Uint32 mouse_buttons;
+static int mouse_x,mouse_y;
+static SDL_bool relative_mouse=SDL_FALSE;
+static int cursor_visible=1;
+static bool active=true;
+static ULONG pad_bits;
+static bool pad_connected;
+static int pad_events=SDL_ENABLE;
+
+static void queue_event(const SDL_Event *event)
+{
+    if (event_count==EVENT_COUNT) return;
+    events[(event_head+event_count)%EVENT_COUNT]=*event;++event_count;
+}
+void amiga_push_key(SDL_Scancode code, bool down)
+{
+    SDL_Event event={0};
+    event.type=down ? SDL_KEYDOWN : SDL_KEYUP;
+    event.key.state=down ? SDL_PRESSED : SDL_RELEASED;
+    event.key.keysym.scancode=code;
+    queue_event(&event);
+}
+static uint8_t pad_button(ULONG bits,SDL_GameControllerButton b)
+{
+    switch(b) {
+    case SDL_CONTROLLER_BUTTON_A:return (bits&JPF_BUTTON_RED)!=0;
+    case SDL_CONTROLLER_BUTTON_B:return (bits&JPF_BUTTON_BLUE)!=0;
+    case SDL_CONTROLLER_BUTTON_Y:return (bits&JPF_BUTTON_YELLOW)!=0;
+    case SDL_CONTROLLER_BUTTON_X:return (bits&JPF_BUTTON_GREEN)!=0;
+    case SDL_CONTROLLER_BUTTON_START:return (bits&JPF_BUTTON_PLAY)!=0;
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:return (bits&JPF_BUTTON_REVERSE)!=0;
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:return (bits&JPF_BUTTON_FORWARD)!=0;
+    case SDL_CONTROLLER_BUTTON_DPAD_UP:return (bits&JPF_JOY_UP)!=0;
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:return (bits&JPF_JOY_DOWN)!=0;
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:return (bits&JPF_JOY_LEFT)!=0;
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:return (bits&JPF_JOY_RIGHT)!=0;
+    default:return 0;
+    }
+}
+static void update_pad(void)
+{
+    if(!LowLevelBase)return;
+    ULONG bits=ReadJoyPort(1);
+    bool present=(bits&JP_TYPE_MASK)==JP_TYPE_GAMECTLR || (bits&JP_TYPE_MASK)==JP_TYPE_JOYSTK;
+    if(present!=pad_connected) {
+        SDL_Event e={0};e.type=present?SDL_CONTROLLERDEVICEADDED:SDL_CONTROLLERDEVICEREMOVED;e.cdevice.which=0;
+        if(pad_events)queue_event(&e);
+    }
+    if(!present||!active)bits=0;
+    if(pad_events) for(unsigned i=0;i<SDL_CONTROLLER_BUTTON_MAX;i++) {
+        uint8_t old=pad_button(pad_bits,i),now=pad_button(bits,i);
+        if(old!=now) {
+            SDL_Event e={0};e.type=now?SDL_CONTROLLERBUTTONDOWN:SDL_CONTROLLERBUTTONUP;e.cbutton.which=0;e.cbutton.button=i;e.cbutton.state=now;queue_event(&e);
+        }
+    }
+    pad_connected=present;pad_bits=bits;
+}
+void SDL_PumpEvents(void)
+{
+    if(amiga_window && amiga_window->window) {
+        struct Window *win=amiga_window->window;
+        struct IntuiMessage *msg;
+        while((msg=(struct IntuiMessage *)GetMsg(win->UserPort))) {
+            ULONG cls=msg->Class; UWORD code=msg->Code,qual=msg->Qualifier;
+            WORD dx=msg->MouseX,dy=msg->MouseY;
+            ReplyMsg(&msg->ExecMessage);
+            SDL_Event e={0};
+            if(cls==IDCMP_RAWKEY && active) {
+                if((code&0x7f)==0x10 && (qual&IEQUALIFIER_CONTROL) && !(code&0x80)) e.type=SDL_QUIT;
+                else {
+                    e.type=(code&0x80)?SDL_KEYUP:SDL_KEYDOWN;
+                    e.key.keysym.scancode=raw_scancode[code&0x7f];e.key.repeat=(qual&IEQUALIFIER_REPEAT)!=0;
+                }
+            } else if(cls==IDCMP_MOUSEMOVE && active) {
+                mouse_x=win->MouseX;mouse_y=win->MouseY;
+                e.type=SDL_MOUSEMOTION;e.motion.x=mouse_x;e.motion.y=mouse_y;e.motion.xrel=dx;e.motion.yrel=dy;
+            } else if(cls==IDCMP_MOUSEBUTTONS && active) {
+                unsigned button=code==SELECTDOWN||code==SELECTUP?SDL_BUTTON_LEFT:
+                    code==MENUDOWN||code==MENUUP?SDL_BUTTON_RIGHT:SDL_BUTTON_MIDDLE;
+                bool down=(code&IECODE_UP_PREFIX)==0;
+                if(down)mouse_buttons|=SDL_BUTTON(button);else mouse_buttons&=~SDL_BUTTON(button);
+                mouse_x=win->MouseX;mouse_y=win->MouseY;
+                e.type=down?SDL_MOUSEBUTTONDOWN:SDL_MOUSEBUTTONUP;e.button.button=button;e.button.x=mouse_x;e.button.y=mouse_y;
+            } else if(cls==IDCMP_INACTIVEWINDOW || cls==IDCMP_ACTIVEWINDOW) {
+                active=cls==IDCMP_ACTIVEWINDOW; if(!active)mouse_buttons=0;
+                e.type=SDL_WINDOWEVENT;e.window.event=active?SDL_WINDOWEVENT_FOCUS_GAINED:SDL_WINDOWEVENT_FOCUS_LOST;
+            }
+            if(e.type)queue_event(&e);
+        }
+    }
+    if(SetSignal(0,SIGBREAKF_CTRL_C)&SIGBREAKF_CTRL_C) { SDL_Event e={0};e.type=SDL_QUIT;queue_event(&e); }
+    update_pad();
+}
+int SDL_PollEvent(SDL_Event *event)
+{
+    if(!event_count)SDL_PumpEvents();
+    if(!event_count)return 0;
+    if(event){*event=events[event_head];event_head=(event_head+1)%EVENT_COUNT;--event_count;}
+    return 1;
+}
+Uint32 SDL_GetMouseState(int *x,int *y) { if(x)*x=mouse_x;if(y)*y=mouse_y;return mouse_buttons; }
+int SDL_ShowCursor(int toggle)
+{
+    if(toggle==SDL_QUERY)return cursor_visible;
+    cursor_visible=toggle!=SDL_DISABLE;
+    if(amiga_window && amiga_window->window) {
+        if(!cursor_visible && amiga_window->pointer)SetPointer(amiga_window->window,amiga_window->pointer,1,16,0,0);
+        else ClearPointer(amiga_window->window);
+    }
+    return cursor_visible;
+}
+int SDL_SetRelativeMouseMode(SDL_bool enabled) { relative_mouse=enabled;return 0; }
+SDL_bool SDL_GetRelativeMouseMode(void) { return relative_mouse; }
+int SDL_CaptureMouse(SDL_bool enabled) { (void)enabled;return 0; }
+int SDL_NumJoysticks(void) { update_pad();return pad_connected?1:0; }
+SDL_bool SDL_IsGameController(int index) { return index==0&&pad_connected?SDL_TRUE:SDL_FALSE; }
+static unsigned controller_handle;
+SDL_GameController *SDL_GameControllerOpen(int index) { return SDL_IsGameController(index)?(SDL_GameController *)(void *)&controller_handle:NULL; }
+void SDL_GameControllerClose(SDL_GameController *pad) { (void)pad; }
+const char *SDL_GameControllerName(SDL_GameController *pad) { return pad?"Amiga joystick/CD32":""; }
+SDL_Joystick *SDL_GameControllerGetJoystick(SDL_GameController *pad) { return (SDL_Joystick *)pad; }
+SDL_JoystickID SDL_JoystickInstanceID(SDL_Joystick *joy) { return joy?0:-1; }
+int SDL_GameControllerEventState(int state) { if(state!=SDL_QUERY)pad_events=state;return pad_events; }
+Uint8 SDL_GameControllerGetButton(SDL_GameController *pad,SDL_GameControllerButton b) { return pad?pad_button(pad_bits,b):0; }
+Sint16 SDL_GameControllerGetAxis(SDL_GameController *pad,SDL_GameControllerAxis axis)
+{
+    if(!pad)return 0;
+    if(axis==SDL_CONTROLLER_AXIS_LEFTX)return (pad_bits&JPF_JOY_RIGHT?32767:0)-(pad_bits&JPF_JOY_LEFT?32767:0);
+    if(axis==SDL_CONTROLLER_AXIS_LEFTY)return (pad_bits&JPF_JOY_DOWN?32767:0)-(pad_bits&JPF_JOY_UP?32767:0);
+    return 0;
+}
+/* Single-threaded renderer means one TLS owner. */
+static void *tls_slot[8];
+static unsigned tls_count;
+SDL_TLSID SDL_TLSCreate(void) { return tls_count<8?++tls_count:0; }
+void *SDL_TLSGet(SDL_TLSID id) { return id&&id<=tls_count?tls_slot[id-1]:NULL; }
+int SDL_TLSSet(SDL_TLSID id,const void *value,void (SDLCALL *destructor)(void *))
+{
+    (void)destructor;if(!id||id>tls_count)return -1;tls_slot[id-1]=(void *)value;return 0;
+}
+void SDL_AtomicLock(SDL_SpinLock *lock) { *lock=1; }
+void SDL_AtomicUnlock(SDL_SpinLock *lock) { *lock=0; }
+
+/* A few shared renderer/automap ownership paths use recursive SDL mutexes
+ * even in the single-threaded build. Back them with Exec signal semaphores. */
+struct SDL_mutex { struct SignalSemaphore semaphore; };
+SDL_mutex *SDL_CreateMutex(void)
+{
+    SDL_mutex *mutex=malloc(sizeof *mutex);
+    if(mutex)InitSemaphore(&mutex->semaphore);
+    return mutex;
+}
+int SDL_LockMutex(SDL_mutex *mutex) { if(!mutex)return -1;ObtainSemaphore(&mutex->semaphore);return 0; }
+int SDL_TryLockMutex(SDL_mutex *mutex) { if(!mutex)return -1;return AttemptSemaphore(&mutex->semaphore)?0:SDL_MUTEX_TIMEDOUT; }
+int SDL_UnlockMutex(SDL_mutex *mutex) { if(!mutex)return -1;ReleaseSemaphore(&mutex->semaphore);return 0; }
+void SDL_DestroyMutex(SDL_mutex *mutex) { free(mutex); }

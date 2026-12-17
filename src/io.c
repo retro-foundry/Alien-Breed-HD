@@ -7,6 +7,9 @@
 
 #include "io.h"
 #include "level.h"
+#ifdef AB3D_AMIGA
+#include "amiga_platform.h"
+#endif
 #ifdef AB3D_DOS
 #include "platform_dos.h"
 #define shared_texture_alloc dos_shared_asset_alloc
@@ -29,6 +32,9 @@
 #include <string.h>
 #include <errno.h>
 #include "logging.h"
+#ifdef AB3D_AMIGA
+#include "amiga_raster.h"
+#endif
 #if defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED))
 #include "raster_dos.h"
 #endif
@@ -710,11 +716,16 @@ void io_shutdown(void)
 {
 #ifdef AB3D_DOS
     for(unsigned i=0;i<3;i++)dos_raster_prepare_floor(i,NULL,NULL);
+#elif defined(AB3D_AMIGA)
+    for(unsigned i=0;i<3;i++)amiga_prepare_floor_texture(i,NULL,NULL,0);
 #endif
     /* Free wall texture data */
     for (int i = 0; i < MAX_WALL_TILES; i++) {
 #ifdef AB3D_DOS_INDEXED
         g_renderer.wall_palettes[i]=NULL;
+#endif
+#ifdef AB3D_AMIGA
+        amiga_prepare_wall_texture(i,NULL,0);
 #endif
         free(g_wall_data[i]);
         g_wall_data[i] = NULL;
@@ -1007,6 +1018,9 @@ void io_load_walls(void)
 #ifdef AB3D_DOS_INDEXED
         g_renderer.wall_palettes[i]=NULL;
 #endif
+#ifdef AB3D_AMIGA
+        amiga_prepare_wall_texture(i,NULL,0);
+#endif
         free(g_wall_data[i]);
         g_wall_data[i] = NULL;
         g_wall_loaded_size[i] = 0;
@@ -1030,6 +1044,8 @@ void io_load_walls(void)
             uint8_t *palette=data;
 #if defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED))
             palette = dos_load_wall(data, size, &size);
+#elif defined(AB3D_AMIGA)
+            renderer_pixel_prepare_palette(data, size < 2048 ? size : 2048);
 #endif
             g_wall_data[i] = data;
             g_wall_loaded_size[i] = size;
@@ -1044,6 +1060,9 @@ void io_load_walls(void)
             g_renderer.walltiles[i] = (size > 2048) ? data + 2048 : data;
 #endif
             if (size > 2048) {
+#ifdef AB3D_AMIGA
+                amiga_prepare_wall_texture(i,g_renderer.walltiles[i],size-2048);
+#endif
                 int pixel_size = (int)(size - 2048);
                 int rows, valshift;
                 wall_texture_dims_from_size(i, pixel_size, &rows, &valshift);
@@ -1065,6 +1084,8 @@ void io_load_floor(void)
 {
 #ifdef AB3D_DOS
     for(unsigned i=0;i<3;i++)dos_raster_prepare_floor(i,NULL,NULL);
+#elif defined(AB3D_AMIGA)
+    for(unsigned i=0;i<3;i++)amiga_prepare_floor_texture(i,NULL,NULL,0);
 #endif
     printf("[IO] Loading floor texture...\n");
 
@@ -1073,6 +1094,10 @@ void io_load_floor(void)
     char path[512];
     FILE *f = NULL;
 
+#ifdef AB3D_AMIGA
+    size_t floor_bytes=0,bump_bytes=0,smooth_bytes=0;
+    size_t floor_pal_bytes=0,bump_pal_bytes=0,smooth_pal_bytes=0;
+#endif
     /* Reload-safe: free prior allocations and clear renderer pointers. */
     shared_texture_free(g_floor_tile_data);       g_floor_tile_data = NULL;
     free(g_floor_pal_data);        g_floor_pal_data = NULL;
@@ -1098,8 +1123,15 @@ void io_load_floor(void)
         fseek(f, 0, SEEK_SET);
 
         g_floor_tile_data = (uint8_t *)shared_texture_alloc((size_t)len);
+#ifdef AB3D_AMIGA
+                if(!g_floor_tile_data)amiga_report_fast_memory_failure("floor texture",(size_t)len);
+#endif
         if (g_floor_tile_data) {
+#ifdef AB3D_AMIGA
+            floor_bytes=fread(g_floor_tile_data, 1, (size_t)len, f);
+#else
             fread(g_floor_tile_data, 1, (size_t)len, f);
+#endif
             printf("[IO] Floor tile: %ld bytes from %s\n", len, path);
             g_renderer.floor_tile = g_floor_tile_data;
         }
@@ -1134,6 +1166,9 @@ void io_load_floor(void)
                 /* Parse assembly: each line is " dc.b $XX,$YY" = 2 bytes */
                 int capacity = 8192;
                 g_floor_pal_data = (uint8_t *)malloc((size_t)capacity);
+#ifdef AB3D_AMIGA
+                if(!g_floor_pal_data)amiga_report_fast_memory_failure("floor palette",(size_t)capacity);
+#endif
                 if (g_floor_pal_data) {
                     int idx = 0;
                     char *p = src;
@@ -1150,15 +1185,24 @@ void io_load_floor(void)
                     printf("[IO] FloorPalScaled: parsed %d bytes from %s\n", idx, path);
                     renderer_pixel_prepare_palette(g_floor_pal_data, idx);
                     g_renderer.floor_pal = g_floor_pal_data;
+#ifdef AB3D_AMIGA
+                    floor_pal_bytes=idx;
+#endif
                 }
             } else {
                 /* Binary file - use directly */
                 g_floor_pal_data = (uint8_t *)malloc((size_t)len);
+#ifdef AB3D_AMIGA
+                if(!g_floor_pal_data)amiga_report_fast_memory_failure("floor palette",(size_t)len);
+#endif
                 if (g_floor_pal_data) {
                     memcpy(g_floor_pal_data, src, (size_t)len);
                     renderer_pixel_prepare_palette(g_floor_pal_data, (size_t)len);
                     printf("[IO] FloorPalScaled: %ld bytes from %s\n", len, path);
                     g_renderer.floor_pal = g_floor_pal_data;
+#ifdef AB3D_AMIGA
+                    floor_pal_bytes=len;
+#endif
                 }
             }
             free(src);
@@ -1178,8 +1222,14 @@ void io_load_floor(void)
             fseek(f, 0, SEEK_SET);
             if (len > 0) {
                 g_bump_tile_data = (uint8_t *)shared_texture_alloc((size_t)len);
+#ifdef AB3D_AMIGA
+                if(!g_bump_tile_data)amiga_report_fast_memory_failure("bump texture",(size_t)len);
+#endif
                 if (g_bump_tile_data && fread(g_bump_tile_data, 1, (size_t)len, f) == (size_t)len) {
                     g_renderer.bump_tile = g_bump_tile_data;
+#ifdef AB3D_AMIGA
+                    bump_bytes=len;
+#endif
                     printf("[IO] BumpTile: %ld bytes from %s\n", len, path);
                 } else {
                     shared_texture_free(g_bump_tile_data);
@@ -1202,9 +1252,15 @@ void io_load_floor(void)
             fseek(f, 0, SEEK_SET);
             if (len > 0) {
                 g_smooth_bump_tile_data = (uint8_t *)shared_texture_alloc((size_t)len);
+#ifdef AB3D_AMIGA
+                if(!g_smooth_bump_tile_data)amiga_report_fast_memory_failure("smooth bump texture",(size_t)len);
+#endif
                 if (g_smooth_bump_tile_data &&
                     fread(g_smooth_bump_tile_data, 1, (size_t)len, f) == (size_t)len) {
                     g_renderer.smooth_bump_tile = g_smooth_bump_tile_data;
+#ifdef AB3D_AMIGA
+                    smooth_bytes=len;
+#endif
                     printf("[IO] SmoothBumpTile: %ld bytes from %s\n", len, path);
                 } else {
                     shared_texture_free(g_smooth_bump_tile_data);
@@ -1227,8 +1283,14 @@ void io_load_floor(void)
             fseek(f, 0, SEEK_SET);
             if (len > 0) {
                 g_bump_pal_data = (uint8_t *)malloc((size_t)len);
+#ifdef AB3D_AMIGA
+                if(!g_bump_pal_data)amiga_report_fast_memory_failure("bump palette",(size_t)len);
+#endif
                 if (g_bump_pal_data && fread(g_bump_pal_data, 1, (size_t)len, f) == (size_t)len) {
                     g_renderer.bump_pal = g_bump_pal_data;
+#ifdef AB3D_AMIGA
+                    bump_pal_bytes=len;
+#endif
                     renderer_pixel_prepare_palette(g_bump_pal_data, (size_t)len);
                     printf("[IO] BumpPalScaled: %ld bytes from %s\n", len, path);
                 } else {
@@ -1252,9 +1314,15 @@ void io_load_floor(void)
             fseek(f, 0, SEEK_SET);
             if (len > 0) {
                 g_smooth_bump_pal_data = (uint8_t *)malloc((size_t)len);
+#ifdef AB3D_AMIGA
+                if(!g_smooth_bump_pal_data)amiga_report_fast_memory_failure("smooth bump palette",(size_t)len);
+#endif
                 if (g_smooth_bump_pal_data &&
                     fread(g_smooth_bump_pal_data, 1, (size_t)len, f) == (size_t)len) {
                     g_renderer.smooth_bump_pal = g_smooth_bump_pal_data;
+#ifdef AB3D_AMIGA
+                    smooth_pal_bytes=len;
+#endif
                     renderer_pixel_prepare_palette(g_smooth_bump_pal_data, (size_t)len);
                     printf("[IO] SmoothBumpPalScaled: %ld bytes from %s\n", len, path);
                 } else {
@@ -1275,6 +1343,18 @@ void io_load_floor(void)
     dos_raster_prepare_floor(2,g_renderer.smooth_bump_tile?g_renderer.smooth_bump_tile:g_renderer.bump_tile,
         g_renderer.smooth_bump_pal?g_renderer.smooth_bump_pal:
         (g_renderer.bump_pal?g_renderer.bump_pal:g_renderer.floor_pal));
+#elif defined(AB3D_AMIGA)
+    if(floor_bytes>=65536 && floor_pal_bytes>=7680)
+        amiga_prepare_floor_texture(0,g_renderer.floor_tile,g_renderer.floor_pal,16);
+    const uint8_t *bump_pal=g_renderer.bump_pal?g_renderer.bump_pal:g_renderer.floor_pal;
+    size_t bump_palette_bytes=g_renderer.bump_pal?bump_pal_bytes:floor_pal_bytes;
+    if(bump_bytes>=65536 && bump_palette_bytes>=7680)
+        amiga_prepare_floor_texture(1,g_renderer.bump_tile,bump_pal,16);
+    const uint8_t *smooth_tile=g_renderer.smooth_bump_tile?g_renderer.smooth_bump_tile:g_renderer.bump_tile;
+    const uint8_t *smooth_pal=g_renderer.smooth_bump_pal?g_renderer.smooth_bump_pal:bump_pal;
+    if((g_renderer.smooth_bump_tile?smooth_bytes:bump_bytes)>=65536 &&
+       (g_renderer.smooth_bump_pal?smooth_pal_bytes:bump_palette_bytes)>=7680)
+        amiga_prepare_floor_texture(2,smooth_tile,smooth_pal,1);
 #endif
 
     /* Optional Amiga water assets (used for textured water + underwater tint parity). */
@@ -1310,6 +1390,9 @@ void io_load_floor(void)
 #endif
             if (len > 0) {
                 g_water_file_data = (uint8_t *)shared_texture_alloc((size_t)len);
+#ifdef AB3D_AMIGA
+                if(!g_water_file_data)amiga_report_fast_memory_failure("water texture",(size_t)len);
+#endif
                 if (g_water_file_data && fread(g_water_file_data, 1, (size_t)len, f) == (size_t)len) {
                     g_water_file_size = (size_t)len;
                     printf("[IO] WaterFile: %ld bytes from %s\n", len, path);
@@ -1341,6 +1424,9 @@ void io_load_floor(void)
             fseek(f, 0, SEEK_SET);
             if (len > 0) {
                 g_water_brighten_data = (uint8_t *)malloc((size_t)len);
+#ifdef AB3D_AMIGA
+                if(!g_water_brighten_data)amiga_report_fast_memory_failure("water palette",(size_t)len);
+#endif
                 if (g_water_brighten_data &&
                     fread(g_water_brighten_data, 1, (size_t)len, f) == (size_t)len) {
                     g_water_brighten_size = (size_t)len;
@@ -1459,6 +1545,9 @@ void io_load_sky(void)
     }
 
     g_sky_file_data = (uint8_t *)io_scene_alloc(SCENE_SKY,(size_t)len);
+#ifdef AB3D_AMIGA
+    if(!g_sky_file_data)amiga_report_fast_memory_failure("sky texture",(size_t)len);
+#endif
     if (!g_sky_file_data || fread(g_sky_file_data, 1, (size_t)len, f) != (size_t)len) {
         io_scene_free(g_sky_file_data);
         g_sky_file_data = NULL;
@@ -2331,6 +2420,9 @@ void io_load_vec_objects(void)
 
         g_vec_data[i] = (uint8_t *)malloc((size_t)sz);
         if (!g_vec_data[i]) {
+#ifdef AB3D_AMIGA
+            amiga_report_fast_memory_failure("3D object data",(size_t)sz);
+#endif
             fclose(f);
             io_fatal_missing("vector object (out of memory)", path);
         }

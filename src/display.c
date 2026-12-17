@@ -16,6 +16,9 @@
  */
 
 #include "display.h"
+#ifdef AB3D_AMIGA
+#include "amiga_platform.h"
+#endif
 #include "dos_screen_size.h"
 #ifdef AB3D_DOS
 #include "platform_dos.h"
@@ -195,6 +198,14 @@ typedef void (APIENTRY *DisplayGlTexParameteriFn)(GLenum target, GLenum pname, G
  * ----------------------------------------------------------------------- */
 static SDL_Window   *g_window   = NULL;
 static SDL_Renderer *g_sdl_ren  = NULL;
+#ifdef AB3D_AMIGA
+static SDL_Window *g_amiga_menu_game_window;
+static SDL_Renderer *g_amiga_menu_game_renderer;
+static SDL_Window *g_amiga_text_window;
+static SDL_Renderer *g_amiga_text_renderer;
+static bool g_amiga_level_text_active;
+static int g_amiga_text_alpha=-1;
+#endif
 static SDL_Texture  *g_texture  = NULL;
 /* True when g_texture accepts native packed 0x0RGB words directly (XRGB4444/ARGB4444). */
 static int g_texture_is_4444_direct = 0;
@@ -338,7 +349,11 @@ static void         display_hud_digit_upload_array_texture(int kind);
 static int          hud_digit_tex_scale_k(int tex_w, int tex_h);
 
 /* Printable ASCII bitmap font from fonts/ascii_font/ascii_font_green_black_metadata_v2.json. */
+#ifdef AB3D_AMIGA
+#define DISPLAY_ASCII_FONT_PATH       "fonts/ascii_font.png"
+#else
 #define DISPLAY_ASCII_FONT_PATH       "fonts/ascii_font/ascii_font_green_black_atlas_v2.png"
+#endif
 #define DISPLAY_ASCII_FIRST           32
 #define DISPLAY_ASCII_LAST            126
 #define DISPLAY_ASCII_COUNT           (DISPLAY_ASCII_LAST - DISPLAY_ASCII_FIRST + 1)
@@ -2002,7 +2017,7 @@ static void display_title_screen_free(void)
 #endif
 }
 
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
 static uint8_t display_title_palette_component_to_rgb(int component)
 {
     if (component < 0) component = 0;
@@ -2096,6 +2111,43 @@ static void display_title_screen_ensure_loaded(void)
     }
     if(fgetc(file)!=EOF || ferror(file)){fprintf(stderr,"DOS title raw size/read mismatch\n");exit(1);}
     fclose(file);free(plane);free(pal);g_title_screen_tex=title;
+}
+#elif defined(AB3D_AMIGA)
+static void display_title_screen_ensure_loaded(void)
+{
+    if (g_title_screen_load_attempted || !g_sdl_ren) return;
+    g_title_screen_load_attempted = 1;
+    uint8_t *raw = display_load_asset_exact(DISPLAY_TITLE_RAW_PATH, DISPLAY_TITLE_RAW_BYTES, "title raw");
+    uint8_t *pal = display_load_asset_exact(DISPLAY_TITLE_PAL_PATH, DISPLAY_TITLE_PAL_BYTES, "title palette");
+    uint32_t *pixels = malloc(DISPLAY_TITLE_W * DISPLAY_TITLE_H * sizeof *pixels);
+    if (!raw || !pal || !pixels) {
+        fprintf(stderr, "Cannot load native title assets\n");
+        exit(1);
+    }
+    uint32_t colors[DISPLAY_TITLE_PAL_COLORS];
+    for (unsigned index = 0; index < DISPLAY_TITLE_PAL_COLORS; index++) {
+        const uint8_t *c = pal + index * DISPLAY_TITLE_PAL_ENTRY_BYTES;
+        unsigned r = display_title_palette_component_to_rgb((c[0] << 8) | c[1]);
+        unsigned g = display_title_palette_component_to_rgb(c[2]);
+        unsigned b = display_title_palette_component_to_rgb(c[3]);
+        colors[index] = 0xff000000u | (r << 16) | (g << 8) | b;
+    }
+    for (unsigned i = 0; i < DISPLAY_TITLE_W * DISPLAY_TITLE_H; i++) {
+        unsigned index = 0;
+        for (unsigned bit = 0; bit < DISPLAY_TITLE_PLANES; bit++)
+            index |= ((raw[bit * DISPLAY_TITLE_PLANE_BYTES + (i >> 3)] >> (7 - (i & 7))) & 1u) << bit;
+        pixels[i] = colors[index];
+    }
+    g_title_screen_tex = SDL_CreateTexture(g_sdl_ren, SDL_PIXELFORMAT_ARGB8888,
+                                            SDL_TEXTUREACCESS_STATIC, DISPLAY_TITLE_W, DISPLAY_TITLE_H);
+    if (!g_title_screen_tex || SDL_UpdateTexture(g_title_screen_tex, NULL, pixels, DISPLAY_TITLE_W * 4) != 0) {
+        fprintf(stderr, "Cannot create native title texture\n");
+        exit(1);
+    }
+    SDL_SetTextureBlendMode(g_title_screen_tex, SDL_BLENDMODE_NONE);
+    free(pixels);
+    free(pal);
+    free(raw);
 }
 #else
 static void display_title_screen_ensure_loaded(void)
@@ -2698,7 +2750,7 @@ static void display_gl_shutdown_unpack(void)
 
 static int display_gl_try_init_unpack(void)
 {
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     return 0;
 #else
     if (!g_sdl_ren || !g_window) return 0;
@@ -3191,8 +3243,8 @@ static void display_set_renderer_target_size(int w, int h)
     if (g_gl_unpack_ok) {
         display_gl_resize_cw_texture(w, h);
     } else {
-#ifdef AB3D_DOS
-        /* The DOS renderer owns native RGB565 framebuffers; no SDL texture. */
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        /* The native display backend consumes the completed colour words directly. */
 #else
 #if defined(__amigaos4__) || defined(__BIG_ENDIAN__)
         g_texture = NULL; /* Force ARGB8888 on big-endian */
@@ -3326,7 +3378,7 @@ void display_init(GameState *state)
         }
     }
     fullscreen_desktop = display_use_fullscreen_desktop(state);
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     fullscreen_desktop = 0;
 #endif
     if (base_rw < 96) base_rw = 96;
@@ -3433,6 +3485,10 @@ void display_init(GameState *state)
     /* Set AB3D_DISABLE_GL_UNPACK=1 to force D3D + SDL texture (CPU blit path). Otherwise prefer GL_R16UI. */
     const char *disable_gl_unpack = SDL_getenv("AB3D_DISABLE_GL_UNPACK");
     int prefer_gpu_unpack = 1;
+#ifdef AB3D_AMIGA
+    prefer_gpu_unpack = 0;
+    SDL_strlcpy(driver_override, "software", sizeof driver_override);
+#endif
     if (disable_gl_unpack && disable_gl_unpack[0] != '\0') {
         if (disable_gl_unpack[0] == '1' || disable_gl_unpack[0] == 'y' || disable_gl_unpack[0] == 'Y')
             prefer_gpu_unpack = 0;
@@ -3506,6 +3562,9 @@ void display_init(GameState *state)
         int status=ab3d_dos_video_status;
         SDL_Quit();
         exit(status);
+#elif defined(AB3D_AMIGA)
+        SDL_Quit();
+        exit(1);
 #endif
         return;
     }
@@ -3564,7 +3623,8 @@ void display_init(GameState *state)
     }
     if (!g_sdl_ren) {
         printf("[DISPLAY] SDL_CreateRenderer failed: %s\n", SDL_GetError());
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        SDL_Quit();
         exit(1);
 #endif
         return;
@@ -3628,7 +3688,9 @@ void display_init(GameState *state)
     /* Keep the small, always-needed HUD atlases ahead of level heap growth. */
     display_hud_digits_ensure_loaded();
 #else
+#ifndef AB3D_AMIGA
     (void)display_gl_lines_ensure_scratch(DISPLAY_AUTOMAP_MAX_SEGS * 14);
+#endif
 #endif
 #if defined(__EMSCRIPTEN__)
     /* Canvas backing store may settle after layout; refresh letterbox once. */
@@ -3770,6 +3832,10 @@ void display_toggle_fullscreen(void)
 
 void display_shutdown(void)
 {
+#ifdef AB3D_AMIGA
+    display_amiga_end_level_text();
+    display_amiga_end_menu();
+#endif
 #ifdef AB3D_DOS
     display_dos_end_level_text();
     free(g_dos_map_scratch);g_dos_map_scratch=NULL;g_dos_map_capacity=0;
@@ -4359,15 +4425,12 @@ static int hud_digit_gl_blit(int kind, int digit, const SDL_Rect *dst)
 
 static int hud_max_digit_scaled_width(int tex_w, int tex_h, int digit_h)
 {
-    int mw = 0;
-    for (int d = 0; d < DISPLAY_HUD_DIGIT_COUNT; d++) {
-        SDL_Rect src;
-        hud_digit_src_rect(tex_w, tex_h, d, &src);
-        int dw = (src.w * digit_h + src.h / 2) / src.h;
-        if (dw < 1) dw = 1;
-        if (dw > mw) mw = dw;
-    }
-    return mw;
+    SDL_Rect first,last;
+    hud_digit_src_rect(tex_w,tex_h,0,&first);
+    hud_digit_src_rect(tex_w,tex_h,DISPLAY_HUD_DIGIT_COUNT-1,&last);
+    int width=first.w>last.w?first.w:last.w;
+    int scaled=(width*digit_h+first.h/2)/first.h;
+    return scaled<1?1:scaled;
 }
 
 static int hud_three_slot_width(int tex_w, int tex_h, int digit_h, int gap)
@@ -4459,9 +4522,12 @@ static void display_fps_overlay(const GameState *state)
     int value = (int)state->fps_display;
     if (value < 0) value = 0;
     if (value > 9999) value = 9999;
-    char buf[8];
-    snprintf(buf, sizeof(buf), "%d", value);
-    size_t len = strlen(buf);
+    unsigned digits[4];
+    unsigned len=0;
+    do {
+        digits[len++]=(unsigned)value%10;
+        value/=10;
+    } while(value);
 
     int slot_w = hud_max_digit_scaled_width(tex_w, tex_h, digit_h);
     int bx = g_present_dst_rect.x;
@@ -4474,8 +4540,7 @@ static void display_fps_overlay(const GameState *state)
     if (sh < 1) sh = 1;
 
     for (size_t i = 0; i < len; i++) {
-        int d = buf[i] - '0';
-        if (d < 0 || d > 9) continue;
+        int d=(int)digits[len-1-i];
         SDL_Rect src;
         hud_digit_src_rect(tex_w, tex_h, d, &src);
         int dw = (src.w * digit_h + src.h / 2) / src.h;
@@ -4843,7 +4908,7 @@ static void display_key_hud_sdl_overlay(const GameState *state)
         { 64, 220, 96 },
         { 64, 140, 255 },
     };
-#if defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED))
+#if defined(AB3D_AMIGA) || (defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED)))
     int frames[4];renderer_key_sprite_condition_frames(state,frames);
 #endif
 
@@ -4856,7 +4921,7 @@ static void display_key_hud_sdl_overlay(const GameState *state)
         alpha = collected ? 255 : 128;
 #endif
 
-#if defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED))
+#if defined(AB3D_AMIGA) || (defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED)))
         int frame=frames[i];
 #else
         int frame = renderer_key_sprite_frame_for_condition_bit(state, i);
@@ -5254,6 +5319,49 @@ void display_dos_prepare_gameplay_ui(GameState *state)
 }
 #endif
 
+#ifdef AB3D_AMIGA
+/* Materialize the level's HUD textures and their first scaled blits before
+ * the gameplay clock starts. This uses the owned staging canvas and does
+ * not present a frame or modify retained world pixels. */
+void display_amiga_prepare_gameplay_ui(GameState *state)
+{
+    if(!state || !g_sdl_ren)return;
+    display_hud_digits_ensure_loaded();
+    if(state->cfg_hud_bars) {
+        display_bar_hud_texture(0);
+        display_bar_hud_texture(1);
+    }
+    uintptr_t tag=renderer_key_sprite_hud_cache_tag(state);
+    if(tag!=g_key_hud_tex_tag) {
+        display_key_hud_free_textures();
+        g_key_hud_tex_tag=tag;
+    }
+    for(int i=0;i<4;++i)display_key_hud_texture_for_frame(i);
+    display_hud_stats_sdl_overlay(state);
+    display_key_hud_sdl_overlay(state);
+    display_fps_overlay(state);
+}
+
+static bool display_amiga_canvas_eligible(const GameState *state,int w,int h)
+{
+    int hit=state?(state->mode==MODE_SLAVE?state->hitcol2:state->hitcol):0;
+    return state && state->cfg_hud_bars &&
+           !state->automap_visible && !g_screen_tint_enabled && !display_text_has_lines() &&
+           (state->infinite_health || hit<=0) && !g_suppress_next_present_count &&
+           w>=320 && h>=200 && !g_present_dst_rect.x && !g_present_dst_rect.y &&
+           g_present_dst_rect.w==w && g_present_dst_rect.h==h &&
+           amiga_can_borrow_world_canvas(g_sdl_ren);
+}
+
+static void display_amiga_sync_world(void)
+{
+    if(!amiga_render_history_valid(g_window))return;
+    if(amiga_read_render_history(g_window,g_renderer.cw_buffer))
+        amiga_restore_world_canvas(g_sdl_ren,g_renderer.cw_buffer);
+    else renderer_clear_frame_history();
+}
+#endif
+
 static void display_present_cw_frame(GameState *state)
 {
     if (!g_sdl_ren) return;
@@ -5266,6 +5374,9 @@ static void display_present_cw_frame(GameState *state)
     int w = renderer_get_width(), h = renderer_get_height();
 #ifdef AB3D_NATIVE_RGB565
     int direct_canvas=0;
+#endif
+#ifdef AB3D_AMIGA
+    bool hit_flash_drawn=false;
 #endif
 
     int use_gl_weapon = state && state->cfg_weapon_post_gl && g_gl_unpack_ok && g_gl_hud_ok;
@@ -5321,6 +5432,45 @@ static void display_present_cw_frame(GameState *state)
         if(!direct_canvas)
 #endif
             display_dos_copy_cw(src,w,h,&g_present_dst_rect);
+#elif defined(AB3D_AMIGA)
+        if(display_amiga_canvas_eligible(state,w,h)) {
+            int m,kh,gap,gw,kx,ky;
+            hud_key_row_layout(w,h,&m,&kh,&gap,&gw,&kx,&ky);
+            SDL_Rect tracks[2],areas[5];
+            display_hud_bar_tracks(w,h,tracks);
+            for(int n=0;n<2;n++)areas[n]=(SDL_Rect){tracks[n].x-1,tracks[n].y-1,
+                                                   tracks[n].w+2,tracks[n].h+2};
+            areas[2]=(SDL_Rect){kx-4,ky,gw+8,kh+1+hud_key_mark_height(kh)};
+            int unit=display_clamp_int(display_round_div_i64(h,RENDER_DEFAULT_HEIGHT),1,4);
+            int radius=5*unit;
+            areas[3]=(state->cfg_crosshair_colour&7)?
+                (SDL_Rect){w/2-radius,h/2-radius,radius*2+1,radius*2+1}:(SDL_Rect){0,0,0,0};
+            unsigned area_count=4;
+            if(state->cfg_show_fps) {
+                display_hud_digits_ensure_loaded();
+                if(g_hud_digit_tex[1]) {
+                    int margin=h/64;
+                    if(margin<2)margin=2;
+                    int digit_h=h/32;
+                    if(digit_h<11)digit_h=11;
+                    digit_h=hud_digit_crisp_height(g_hud_digit_tex_h[1],digit_h);
+                    int gap=digit_h/16;
+                    if(gap<1)gap=1;
+                    int slot=hud_max_digit_scaled_width(g_hud_digit_tex_w[1],g_hud_digit_tex_h[1],digit_h);
+                    areas[area_count++]=(SDL_Rect){margin,margin,4*slot+3*gap,digit_h};
+                }
+            }
+            direct_canvas=amiga_begin_world_canvas(g_sdl_ren,src,areas,area_count);
+        }
+        if(!direct_canvas) {
+            int hit=state && !state->infinite_health?(state->mode==MODE_SLAVE?state->hitcol2:state->hitcol):0;
+            if(hit>0) {
+                if(hit>0xf00)hit=0xf00;
+                hit_flash_drawn=amiga_copy_hit_world(g_sdl_ren,src,w,h,&g_present_dst_rect,
+                    (unsigned)(hit*88/0xf00),amiga_direct_rtg && !g_suppress_next_present_count,&direct_canvas);
+            }
+            if(!hit_flash_drawn)amiga_copy_world(g_sdl_ren,src,w,h,&g_present_dst_rect);
+        }
 #else
         if (!g_texture) return;
         display_cpu_unpack_cw_to_texture(src, w, h);
@@ -5338,7 +5488,10 @@ static void display_present_cw_frame(GameState *state)
     g_present_dst_rect=(SDL_Rect){0,0,g_present_width,g_present_height};
 #endif
     if (state) {
-        display_hit_flash_overlay(state);
+#ifdef AB3D_AMIGA
+        if(!hit_flash_drawn)
+#endif
+            display_hit_flash_overlay(state);
         display_hud_stats_sdl_overlay(state);
         display_key_hud_sdl_overlay(state);
 #ifdef AB3D_DOS
@@ -5393,8 +5546,10 @@ static void display_present_cw_frame(GameState *state)
     }
 #endif
     SDL_RenderPresent(g_sdl_ren);
-#ifdef AB3D_NATIVE_RGB565
+#if defined(AB3D_DOS) && defined(AB3D_NATIVE_RGB565)
     if(direct_canvas)dos_ui_restore_canvas(g_sdl_ren);
+#elif defined(AB3D_AMIGA)
+    if(direct_canvas)amiga_end_world_canvas(g_sdl_ren);
 #endif
 
     /* Debug: show player position in window title (throttled) */
@@ -5418,15 +5573,43 @@ static void display_draw_display_impl(GameState *state)
     int use_gl_water_tint = state && state->cfg_post_tint && g_gl_unpack_ok && g_gl_hud_ok;
     renderer_set_weapon_post_gl_active(use_gl_weapon);
     renderer_set_gl_water_tint_post_active(use_gl_water_tint);
+#ifdef AB3D_AMIGA
+    bool measure=amiga_profile_active();
+    uint64_t start=measure?SDL_GetPerformanceCounter():0;
+    RendererPixel *fast_world=g_renderer.cw_buffer;
+    bool direct=false;
+    if(amiga_direct_rtg && display_amiga_canvas_eligible(state,g_renderer.width,g_renderer.height)) {
+        bool previous=amiga_render_history_valid(g_window);
+        uint16_t *page=amiga_lock_render_page(g_window,fast_world);
+        if(page) {
+            if(previous)amiga_restore_world_canvas(g_sdl_ren,page);
+            g_renderer.cw_buffer=g_renderer.cw_back_buffer=page;
+            direct=true;
+        } else display_amiga_sync_world();
+    } else display_amiga_sync_world();
+#endif
     renderer_draw_display(state);
+#ifdef AB3D_AMIGA
+    if(measure)amiga_record_render(SDL_GetPerformanceCounter()-start);
+#endif
 #ifdef AB3D_DOS
     audio_dos_pump();
 #endif
+#ifdef AB3D_AMIGA
+    uint64_t hud_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
     display_present_cw_frame(state);
+#ifdef AB3D_AMIGA
+    if(hud_start)amiga_profile_stage(AMIGA_STAGE_HUD,hud_start);
+    if(direct)g_renderer.cw_buffer=g_renderer.cw_back_buffer=fast_world;
+#endif
 }
 
 void display_present_last_frame(GameState *state)
 {
+#ifdef AB3D_AMIGA
+    display_amiga_sync_world();
+#endif
     display_present_cw_frame(state);
 }
 
@@ -5469,6 +5652,98 @@ static void display_dos_present_level_text(int alpha)
 }
 #endif
 
+#ifdef AB3D_AMIGA
+/* Menus use a separate minimum-size screen, keeping the native gameplay
+ * render target and its retained world image intact. The active display
+ * pointers also keep the shared text layout and mouse hit testing in sync. */
+void display_amiga_begin_menu(void)
+{
+    if(g_amiga_menu_game_window || !g_window || !g_sdl_ren)return;
+    display_amiga_sync_world();
+    SDL_Window *menu=amiga_open_auxiliary_window(g_window,640,480,"Menu");
+    if(!menu)return;
+    SDL_Renderer *renderer=SDL_CreateRenderer(menu,-1,0);
+    if(!renderer) {
+        amiga_close_auxiliary_window(menu,g_window);
+        return;
+    }
+    g_amiga_menu_game_window=g_window;
+    g_amiga_menu_game_renderer=g_sdl_ren;
+    g_window=menu;
+    g_sdl_ren=renderer;
+    display_sync_present_output_size(NULL,NULL);
+}
+
+void display_amiga_end_menu(void)
+{
+    if(!g_amiga_menu_game_window)return;
+    SDL_Window *menu=g_window;
+    SDL_Renderer *renderer=g_sdl_ren;
+    g_window=g_amiga_menu_game_window;
+    g_sdl_ren=g_amiga_menu_game_renderer;
+    g_amiga_menu_game_window=NULL;
+    g_amiga_menu_game_renderer=NULL;
+    SDL_DestroyRenderer(renderer);
+    amiga_close_auxiliary_window(menu,g_window);
+    SDL_ShowCursor(SDL_DISABLE);
+    display_sync_present_output_size(NULL,NULL);
+}
+
+void display_amiga_begin_level_text(void)
+{
+    display_amiga_end_menu();
+    if(g_amiga_level_text_active || !g_window || !g_sdl_ren)return;
+    display_amiga_sync_world();
+    DisplayTextRun runs[DISPLAY_TEXT_LAYOUT_MAX_RUNS];
+    int longest=1;
+    int rows=display_text_build_line_layout(runs,DISPLAY_TEXT_LAYOUT_MAX_RUNS,&longest,0);
+    if(!rows)return;
+    /* Account for display_text_margin_for_extent on both sides so the
+     * original 8x13 font fits at a minimum of one source pixel per pixel. */
+    int text_width=longest*DISPLAY_ASCII_XADVANCE;
+    int text_height=rows*DISPLAY_ASCII_LINE_ADVANCE;
+    int min_width=(text_width*12+10)/11+16;
+    int min_height=(text_height*12+10)/11+16;
+    g_amiga_text_window=amiga_open_auxiliary_window(g_window,min_width,min_height,"Briefing");
+    if(g_amiga_text_window) {
+        g_amiga_text_renderer=SDL_CreateRenderer(g_amiga_text_window,-1,0);
+        if(!g_amiga_text_renderer) {
+            amiga_close_auxiliary_window(g_amiga_text_window,g_window);
+            g_amiga_text_window=NULL;
+        }
+    }
+    g_amiga_level_text_active=true;
+    g_amiga_text_alpha=-1;
+}
+
+void display_amiga_end_level_text(void)
+{
+    if(!g_amiga_level_text_active)return;
+    if(g_amiga_text_renderer)SDL_DestroyRenderer(g_amiga_text_renderer);
+    if(g_amiga_text_window)amiga_close_auxiliary_window(g_amiga_text_window,g_window);
+    g_amiga_text_renderer=NULL;
+    g_amiga_text_window=NULL;
+    g_amiga_text_alpha=-1;
+    g_amiga_level_text_active=false;
+}
+
+static void display_amiga_present_level_text(int alpha)
+{
+    if(g_amiga_text_alpha==alpha)return;
+    SDL_Renderer *game_renderer=g_sdl_ren;
+    if(g_amiga_text_renderer)g_sdl_ren=g_amiga_text_renderer;
+    int width=0,height=0;
+    SDL_GetRendererOutputSize(g_sdl_ren,&width,&height);
+    SDL_SetRenderDrawBlendMode(g_sdl_ren,SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(g_sdl_ren,0,0,0,255);
+    SDL_RenderClear(g_sdl_ren);
+    display_text_screen_draw_in_rect((Uint8)alpha,(SDL_Rect){0,0,width,height});
+    SDL_RenderPresent(g_sdl_ren);
+    g_sdl_ren=game_renderer;
+    g_amiga_text_alpha=alpha;
+}
+#endif
+
 void display_present_text_screen_alpha(int alpha)
 {
     if (!g_sdl_ren) return;
@@ -5477,6 +5752,12 @@ void display_present_text_screen_alpha(int alpha)
 #ifdef AB3D_DOS
     if(dos_text_active()) {
         display_dos_present_level_text(alpha);
+        return;
+    }
+#endif
+#ifdef AB3D_AMIGA
+    if(g_amiga_level_text_active) {
+        display_amiga_present_level_text(alpha);
         return;
     }
 #endif
@@ -5520,6 +5801,9 @@ void display_present_text_screen_alpha(int alpha)
 void display_present_title_screen_alpha(int text_alpha, int dim_alpha)
 {
     if (!g_sdl_ren) return;
+#ifdef AB3D_AMIGA
+    display_amiga_sync_world();
+#endif
     if (text_alpha < 0) text_alpha = 0;
     if (text_alpha > 255) text_alpha = 255;
     if (dim_alpha < 0) dim_alpha = 0;

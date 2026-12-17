@@ -2,7 +2,7 @@
 #define AB3D_AUDIO_PROGRESS_H
 #include <stdint.h>
 
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
 /* Unsigned 0.32, retaining the original binary32 music-position phases. */
 typedef uint32_t AudioProgress;
 #define AUDIO_PROGRESS_START UINT32_C(0)

@@ -703,11 +703,11 @@ static void input_update_impl(uint8_t *key_map, uint8_t *last_pressed)
             } else if (ev.key.keysym.scancode == SDL_SCANCODE_PAGEDOWN) {
                 g_automap_pgdn_requested = true;
             }
-            uint8_t amiga = sdl_to_amiga(ev.key.keysym.scancode);
-            if (amiga != 0xFF) {
-                input_set_key_state(g_keyboard_keys, amiga, true);
-                g_keyboard_pressed[amiga] = 1;
-                if (last_pressed) *last_pressed = amiga;
+            uint8_t raw_key = sdl_to_amiga(ev.key.keysym.scancode);
+            if (raw_key != 0xFF) {
+                input_set_key_state(g_keyboard_keys, raw_key, true);
+                g_keyboard_pressed[raw_key] = 1;
+                if (last_pressed) *last_pressed = raw_key;
             }
             break;
         }
@@ -720,9 +720,9 @@ static void input_update_impl(uint8_t *key_map, uint8_t *last_pressed)
             if (ev.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
                 break;
             }
-            uint8_t amiga = sdl_to_amiga(ev.key.keysym.scancode);
-            if (amiga != 0xFF) {
-                input_set_key_state(g_keyboard_keys, amiga, false);
+            uint8_t raw_key = sdl_to_amiga(ev.key.keysym.scancode);
+            if (raw_key != 0xFF) {
+                input_set_key_state(g_keyboard_keys, raw_key, false);
             }
             break;
         }

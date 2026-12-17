@@ -554,7 +554,7 @@ static inline int32_t floorline_touch_denominator(const MoveContext *ctx,const u
  * if (d > 0 && d < 32) or.w wallflags,14(a2)
  *
  * Our coordinates may be shifted by pos_shift, so scale the 32 threshold too. */
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
 /* Signed-word relative coordinates bound this exact cross to int32_t.
  * Preserve the touch write before rejecting ObjectMove.s checkwalls. */
 __attribute__((always_inline)) static inline
@@ -579,7 +579,7 @@ static int mark_floorline_touch_if_near(const MoveContext *ctx, const uint8_t *f
 
     {
         int32_t rx = ctx->newx - lx, rz = ctx->newz - lz;
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
         /* Integer movers with signed-word relative coordinates need only
          * 32-bit arithmetic: their exact cross is bounded by 2147450880,
          * and the largest positive denominator times 32 is 2097120.
@@ -600,7 +600,7 @@ static int mark_floorline_touch_if_near(const MoveContext *ctx, const uint8_t *f
          * in int64_t and avoids a software wide division on the 486. */
         if (side < (int64_t)denom * near_thresh)
             mark_floorline_touch_flag(ctx, fline);
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
         return (((uint32_t)rx + 32768u) | ((uint32_t)rz + 32768u)) <= 65535u;
 #else
         return 0;
@@ -608,7 +608,7 @@ static int mark_floorline_touch_if_near(const MoveContext *ctx, const uint8_t *f
     }
 }
 
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
 /* Reject ordinary integer primary-pass lines before entering the larger
  * check_wall_line worker. Negative clearance makes both wall offsets zero.
  * Unsigned subtraction keeps rejected wide coordinates free of overflow. */
@@ -828,7 +828,7 @@ static int check_wall_line(MoveContext* ctx, LevelState* level,
 
     /* Amiga tags touch flags before deciding whether an exit is passable. */
     int positive_word_side = mark_floorline_touch_if_near(ctx, fline, lx, lz, lxlen, lzlen, ps);
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     /* ObjectMove.s checkwalls immediately rejects this positive cross.
      * With zero offsets and word-sized relative coordinates, reuse the
      * touch test's result after preserving its floorline flag writes. */
@@ -1110,7 +1110,7 @@ static void move_object_substep_loop(MoveContext* ctx, LevelState* level)
     ctx->wall_length = hit_wlen;
 }
 
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
 /* ObjectMove.s checkwalls rejects a positive word cross; FindRoom rejects
  * nonnegative crosses. Prove those rejections for every interpolated step,
  * including enough clearance that near-wall flags cannot change. Already
@@ -1151,7 +1151,7 @@ static bool movement_clear_room_path(const MoveContext *ctx,const LevelState *le
 
 void move_object_substepped(MoveContext* ctx, LevelState* level)
 {
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     if(movement_clear_room_path(ctx,level)) {
         ctx->hitwall=0;ctx->wall_hit_y=ctx->newy;
         ctx->wall_xsize=0;ctx->wall_zsize=0;ctx->wall_length=0;
@@ -1188,7 +1188,7 @@ void move_object(MoveContext* ctx, LevelState* level)
         int total_iterations = 0;
         const int max_total = 200;
 
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
         int primary_clear=0;
 #endif
         if (zone_data) {
@@ -1196,7 +1196,7 @@ void move_object(MoveContext* ctx, LevelState* level)
             if (total_iterations >= max_total) return;
 
             if (total_iterations >= max_total) goto phase3;
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
             primary_clear=ctx->extlen==0;
 #endif
 
@@ -1213,7 +1213,7 @@ void move_object(MoveContext* ctx, LevelState* level)
 
                     {
                         const uint8_t* fline = level->floor_lines + entry * FLINE_SIZE;
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
                         if(movement_integer_wall_clear(ctx,fline))continue;
                         primary_clear=0;
 #endif
@@ -1228,7 +1228,7 @@ void move_object(MoveContext* ctx, LevelState* level)
                 }
             }
 
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
             /* Every valid primary line was rejected at the unchanged new
              * position. FindRoom would reject the same positive crosses.
              * Legacy calls, secondary passes and incomplete scans keep it. */
@@ -1284,7 +1284,7 @@ void move_object(MoveContext* ctx, LevelState* level)
 
                 {
                     const uint8_t* fline = level->floor_lines + i * FLINE_SIZE;
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
                     if(movement_integer_wall_clear(ctx,fline))continue;
 #endif
                     int result = check_wall_line(ctx, level, fline, zone_data, &xdiff, &zdiff, MOVE_PASS_BRUTE);

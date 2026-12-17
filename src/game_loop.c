@@ -35,6 +35,9 @@
 #ifdef AB3D_DOS
 #include "platform_dos.h"
 #endif
+#ifdef AB3D_AMIGA
+#include "amiga_platform.h"
+#endif
 #include <SDL.h>
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
@@ -260,7 +263,7 @@ EM_JS(int, game_loop_web_front_menu_audio_ready, (void), {
 });
 #endif
 
-static void game_loop_prepare_zone_order(GameState *state)
+static void game_loop_prepare_zone_order(GameState *state,GameLoopCtx *ctx)
 {
     static uint8_t view_graph_rooms[MAX_ORDER_ENTRIES * 8 + 2];
     if (!state) return;
@@ -295,6 +298,20 @@ static void game_loop_prepare_zone_order(GameState *state)
                           (int32_t)state->xdiff2 : (int32_t)state->xdiff1;
         int32_t move_dz = (state->mode == MODE_SLAVE) ?
                           (int32_t)state->zdiff2 : (int32_t)state->zdiff1;
+#ifdef AB3D_AMIGA
+        /* order_zones uses the authored graph, integer position and portal
+         * sides. The viewing angle and motion arguments are unused. */
+        if(ctx->order_valid && ctx->ordered_graph==lgr_ptr &&
+           ctx->ordered_x==view_x && ctx->ordered_z==view_z && ctx->ordered_zone==view_plr->zone)
+            return;
+        ctx->ordered_graph=lgr_ptr;
+        ctx->ordered_x=(int16_t)view_x;
+        ctx->ordered_z=(int16_t)view_z;
+        ctx->ordered_zone=view_plr->zone;
+        ctx->order_valid=true;
+#else
+        (void)ctx;
+#endif
         ZoneOrder zo;
         order_zones(&zo, &state->level,
                     view_x, view_z, move_dx, move_dz,
@@ -313,6 +330,10 @@ void game_loop_ctx_init(GameLoopCtx *ctx, GameState *state)
     memset(ctx, 0, sizeof(*ctx));
     ctx->last_ticks = SDL_GetTicks();
     ctx->fps_sample_start_counter = SDL_GetPerformanceCounter();
+#ifdef AB3D_AMIGA
+    ctx->fps_last_frame_counter=ctx->fps_sample_start_counter;
+    ctx->fps_slowest_frame=0;
+#endif
     g_zone_log_initialized = 0;
     g_zone_log_last_level = -1;
     g_zone_log_last_zone[0] = (int16_t)-32768;
@@ -340,6 +361,10 @@ static void game_loop_pause_timing(GameState *state, GameLoopCtx *ctx)
     ctx->pending_vblanks = 0;
     ctx->vblank_remainder_ms = 0;
     ctx->fps_sample_start_counter = SDL_GetPerformanceCounter();
+#ifdef AB3D_AMIGA
+    ctx->fps_last_frame_counter=ctx->fps_sample_start_counter;
+    ctx->fps_slowest_frame=0;
+#endif
     ctx->fps_frames_in_sample = 0;
     state->obj_interp_alpha = 0;
 }
@@ -625,6 +650,9 @@ static void game_loop_start_front_menu_music(GameState *state, GameLoopCtx *ctx)
     (void)state;
     if (!ctx || ctx->front_menu_music_started)
         return;
+#ifdef AB3D_AMIGA
+    renderer_amiga_release_gameplay();
+#endif
     audio_load_module(FRONT_MENU_TITLE_MODULE);
     audio_init_module();
     audio_play_module();
@@ -995,6 +1023,9 @@ static void game_loop_return_to_autosaves_menu(GameState *state, GameLoopCtx *ct
 
 static void game_loop_close_ingame_menu(GameState *state, GameLoopCtx *ctx)
 {
+#ifdef AB3D_AMIGA
+    display_amiga_end_menu();
+#endif
     ctx->ingame_menu_open = 0;
     ctx->ingame_menu_frontend = 0;
     ctx->ingame_menu_screen = INGAME_MENU_SCREEN_MAIN;
@@ -1006,6 +1037,9 @@ static void game_loop_close_ingame_menu(GameState *state, GameLoopCtx *ctx)
 
 static void game_loop_open_ingame_menu(GameState *state, GameLoopCtx *ctx)
 {
+#ifdef AB3D_AMIGA
+    display_amiga_begin_menu();
+#endif
     ctx->ingame_menu_open = 1;
     ctx->ingame_menu_frontend = 0;
     ctx->ingame_menu_result = GAME_LOOP_FRONT_MENU_NONE;
@@ -1030,6 +1064,10 @@ static void game_loop_load_autosave(GameState *state, GameLoopCtx *ctx)
 
     switch (player_load_autosave_from_file(state, slot)) {
     case PLAYER_SAVE_LOAD_APPLIED:
+#ifdef AB3D_AMIGA
+        renderer_amiga_invalidate_scene_cache();
+        ctx->order_valid=false;
+#endif
         if (ctx->ingame_menu_frontend) {
             input_set_menu_mouse_active(false, state->key_map);
             display_clear_text_screen();
@@ -1316,6 +1354,9 @@ static int game_loop_update_ingame_menu_mouse(GameState *state, GameLoopCtx *ctx
 
 static int game_loop_update_ingame_menu(GameState *state, GameLoopCtx *ctx)
 {
+#ifdef AB3D_AMIGA
+    int initial_selection=ctx->ingame_menu_selected;
+#endif
     if (input_consume_key_press(KEY_ESC)) {
         int play_back_sound = 1;
         game_loop_clear_queued_actions();
@@ -1450,7 +1491,10 @@ static int game_loop_update_ingame_menu(GameState *state, GameLoopCtx *ctx)
 
     game_loop_clear_queued_actions();
     game_loop_pause_timing(state, ctx);
-    game_loop_draw_ingame_menu(state, ctx);
+#ifdef AB3D_AMIGA
+    if(initial_selection!=ctx->ingame_menu_selected)
+#endif
+        game_loop_draw_ingame_menu(state, ctx);
     return 1;
 }
 
@@ -1461,12 +1505,19 @@ void game_loop_front_menu_init(GameLoopCtx *ctx, GameState *state)
     memset(ctx, 0, sizeof(*ctx));
     ctx->last_ticks = SDL_GetTicks();
     ctx->fps_sample_start_counter = SDL_GetPerformanceCounter();
+#ifdef AB3D_AMIGA
+    ctx->fps_last_frame_counter=ctx->fps_sample_start_counter;
+    ctx->fps_slowest_frame=0;
+#endif
     ctx->ingame_menu_open = 1;
     ctx->ingame_menu_frontend = 1;
     ctx->ingame_menu_result = GAME_LOOP_FRONT_MENU_NONE;
     ctx->ingame_menu_screen = INGAME_MENU_SCREEN_MAIN;
     ctx->ingame_menu_autosave_selected_slot = 0;
 
+#ifdef AB3D_AMIGA
+    display_amiga_begin_menu();
+#endif
     display_setup_title_screen();
     game_loop_refresh_autosave_info(ctx);
     game_loop_set_main_menu_selection(
@@ -1519,6 +1570,9 @@ int game_loop_front_menu_tick(GameState *state, GameLoopCtx *ctx)
 void game_loop_tick(GameState *state, GameLoopCtx *ctx)
 {
     if (!state->running) return;
+#ifdef AB3D_AMIGA
+    uint64_t logic_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
 
     game_log_zone_changes(state);
 
@@ -1549,6 +1603,10 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
         if (state->cfg_quicksave_load && f9_load_requested) {
             switch (player_load_save_from_file(state)) {
             case PLAYER_SAVE_LOAD_APPLIED:
+#ifdef AB3D_AMIGA
+                renderer_amiga_invalidate_scene_cache();
+                ctx->order_valid=false;
+#endif
                 break;
             case PLAYER_SAVE_LOAD_NEED_LEVEL_RELOAD:
                 state->debug_f9_need_level_reload = true;
@@ -1598,7 +1656,7 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
 
         /* Track how far we are into the current 50Hz tick (0=just ticked, 1=about to tick).
          * Used by the renderer to interpolate enemy positions between logic ticks. */
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
         state->obj_interp_alpha = interpolation_phase[ctx->vblank_remainder_ms];
 #else
         state->obj_interp_alpha = (float)ctx->vblank_remainder_ms / 20.0f;
@@ -1745,7 +1803,13 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
             }
 
             /* Zone ordering for rendering */
-            game_loop_prepare_zone_order(state);
+#ifdef AB3D_AMIGA
+            uint64_t order_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
+            game_loop_prepare_zone_order(state,ctx);
+#ifdef AB3D_AMIGA
+            if(order_start)amiga_profile_stage(AMIGA_STAGE_ORDER,order_start);
+#endif
 
             game_log_zone_changes(state);
 
@@ -1759,8 +1823,14 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
                        (size_t)state->level.num_object_points * 8u);
             }
 
+#ifdef AB3D_AMIGA
+            uint64_t ai_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
             objects_update(state);
             explosion_advance(state);
+#ifdef AB3D_AMIGA
+            if(ai_start)amiga_profile_stage(AMIGA_STAGE_AI,ai_start);
+#endif
 
             /* ---- Phase 15: Object worry flags ---- */
             if (state->level.object_data) {
@@ -1817,6 +1887,9 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
          * sprites animate (face the camera) even when the player hasn't moved.
          * ================================================================ */
         objects_update_sprite_frames(state);
+#ifdef AB3D_AMIGA
+        if(logic_start)amiga_profile_stage(AMIGA_STAGE_LOGIC,logic_start);
+#endif
 
         /* ================================================================
          * Always: Render every display frame (60Hz VSync) for smooth output
@@ -1847,12 +1920,19 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
         ctx->fps_frames_in_sample++;
         {
             Uint64 fps_now = SDL_GetPerformanceCounter();
+#ifdef AB3D_AMIGA
+            if(amiga_fps_log) {
+                Uint64 frame_ticks=fps_now-ctx->fps_last_frame_counter;
+                if(frame_ticks>ctx->fps_slowest_frame)ctx->fps_slowest_frame=frame_ticks;
+                ctx->fps_last_frame_counter=fps_now;
+            }
+#endif
             Uint64 fps_freq = SDL_GetPerformanceFrequency();
             Uint64 fps_dt = fps_now - ctx->fps_sample_start_counter;
             Uint64 fps_update_dt = fps_freq / 4u; /* 250ms updates with high-res timing. */
             if (fps_update_dt == 0) fps_update_dt = 1;
             if (fps_freq > 0 && fps_dt >= fps_update_dt) {
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
                 Uint64 numerator=(Uint64)ctx->fps_frames_in_sample*fps_freq;
                 int rounded=(int)((numerator+fps_dt/2)/fps_dt);
 #else
@@ -1863,6 +1943,12 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
                 if (rounded < 0) rounded = 0;
                 if (rounded > 9999) rounded = 9999;
                 state->fps_display = (uint16_t)rounded;
+#ifdef AB3D_AMIGA
+                if(amiga_fps_log) {
+                    amiga_report_fps_sample(state,ctx->fps_frames_in_sample,fps_dt,ctx->fps_slowest_frame);
+                    ctx->fps_slowest_frame=0;
+                }
+#endif
                 ctx->fps_sample_start_counter = fps_now;
                 ctx->fps_frames_in_sample = 0;
             }
@@ -1933,9 +2019,37 @@ void game_loop_with_hidden_start_frames(GameState *state, int hidden_frames)
     game_loop_ctx_init(&ctx, state);
     if (hidden_frames > 0)
         ctx.hidden_present_frames = hidden_frames;
-    while (state->running) {
-        game_loop_tick(state, &ctx);
+#ifdef AB3D_AMIGA
+    uint64_t live_start = 0;
+    if (amiga_profile_active()) {
+        amiga_reset_profile();
+        live_start = amiga_clock_us();
     }
+#endif
+    while (state->running) {
+#ifdef AB3D_AMIGA
+        int before_frame = ctx.frame_count;
+#endif
+        game_loop_tick(state, &ctx);
+#ifdef AB3D_AMIGA
+        if (ctx.frame_count == before_frame) SDL_Delay(1);
+        else {
+            amiga_yield_game_task();
+            if (amiga_profile_active() && ctx.frame_count % 120 == 0) {
+                uint64_t now = amiga_clock_us();
+                printf("[RTG LIVE] %d frames, last 120 in %lu ms, HUD FPS %u, position (%ld,%ld), angle %d\n",
+                    ctx.frame_count, (unsigned long)((now - live_start) / 1000), state->fps_display,
+                    (long)state->plr1.xoff, (long)state->plr1.zoff, state->plr1.angpos);
+                amiga_report_profile();
+                amiga_reset_profile();
+                live_start = amiga_clock_us();
+            }
+        }
+#endif
+    }
+#ifdef AB3D_AMIGA
+    display_amiga_end_menu();
+#endif
 
     printf("[LOOP] Exited: %d display frames, %d logic ticks (avg temp_frames=%d)\n",
            ctx.frame_count, ctx.logic_count,

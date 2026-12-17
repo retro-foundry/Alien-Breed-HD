@@ -19,6 +19,19 @@ static unsigned first_set_bit(uint32_t bits)
 enum { ROOM_COUNT = 256, OBJECT_COUNT = 256, MASK_WORDS = OBJECT_COUNT / 32,
        ROOM_WORDS = (RENDERER_OBJECT_SLOTS + 31) / 32 };
 static uint32_t room_objects[ROOM_COUNT][ROOM_WORDS];
+#ifdef AB3D_AMIGA
+/* Only a few rooms contain visible objects or spill footprints. Clear the
+ * rows that were actually written instead of touching the whole table. */
+static uint8_t dirty_room[ROOM_COUNT],dirty_rooms[ROOM_COUNT];
+static unsigned dirty_room_count;
+static inline void mark_room_dirty(unsigned group)
+{
+    if(!dirty_room[group]) {
+        dirty_room[group]=1;
+        dirty_rooms[dirty_room_count++]=(uint8_t)group;
+    }
+}
+#endif
 static int16_t billboard_heads[ROOM_COUNT], billboard_next[OBJECT_COUNT];
 static uint8_t all_objects[OBJECT_COUNT];
 static unsigned all_count;
@@ -38,8 +51,12 @@ static int draw_group(const LevelState *level, int zone)
 void renderer_objects_add_room(const LevelState *level, int zone, unsigned slot)
 {
     int group = draw_group(level, zone);
-    if ((unsigned)group < ROOM_COUNT && slot < RENDERER_OBJECT_SLOTS)
+    if ((unsigned)group < ROOM_COUNT && slot < RENDERER_OBJECT_SLOTS) {
+#ifdef AB3D_AMIGA
+        mark_room_dirty((unsigned)group);
+#endif
         room_objects[group][slot / 32] |= 1u << (slot % 32);
+    }
 }
 
 int renderer_objects_in_room(const LevelState *level, int zone, unsigned slot)
@@ -56,7 +73,16 @@ int renderer_objects_room_is_exact(const LevelState *level, int zone)
 
 void renderer_objects_prepare(const LevelState *level, const ObjRotatedPoint *points, int32_t near_z)
 {
+#ifdef AB3D_AMIGA
+    for(unsigned i=0;i<dirty_room_count;++i) {
+        unsigned group=dirty_rooms[i];
+        memset(room_objects[group],0,sizeof room_objects[group]);
+        dirty_room[group]=0;
+    }
+    dirty_room_count=0;
+#else
     memset(room_objects, 0, sizeof(room_objects));
+#endif
     memset(billboard_heads, 0xff, sizeof(billboard_heads));
     all_count = 0;
     indexed_rooms = 1;
@@ -77,6 +103,9 @@ void renderer_objects_prepare(const LevelState *level, const ObjRotatedPoint *po
             indexed_rooms = 0;
             continue;
         }
+#ifdef AB3D_AMIGA
+        mark_room_dirty((unsigned)group);
+#endif
         room_objects[group][i / 32] |= 1u << (i % 32);
         if (!polygon) {
             billboard_next[i] = billboard_heads[zone];

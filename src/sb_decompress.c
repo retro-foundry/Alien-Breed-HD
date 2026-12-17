@@ -18,6 +18,8 @@
 #include <string.h>
 #ifdef AB3D_DOS
 #include "platform_dos.h"
+#elif defined(AB3D_AMIGA)
+#include "amiga_platform.h"
 #endif
 #ifndef AB3D_STANDALONE_TOOL
 #include "logging.h"
@@ -476,6 +478,8 @@ int sb_load_file(const char *path, uint8_t **out_data, size_t *out_size)
 #ifdef AB3D_DOS
         fprintf(stderr,"[SB] Out of memory loading %s (%ld bytes)\n",path,file_len);
         dos_memory_report("asset allocation failed");
+#elif defined(AB3D_AMIGA)
+        amiga_report_fast_memory_failure(path,(size_t)file_len);
 #endif
         fclose(f);
         return -1;
@@ -501,6 +505,9 @@ int sb_load_file(const char *path, uint8_t **out_data, size_t *out_size)
     uint32_t unpacked = sb_unpacked_size(file_buf, (size_t)file_len);
     uint8_t *dst = (uint8_t *)calloc(1, unpacked);
     if (!dst) {
+#ifdef AB3D_AMIGA
+        amiga_report_fast_memory_failure(path,unpacked);
+#endif
         free(file_buf);
         return -1;
     }

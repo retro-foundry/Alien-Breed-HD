@@ -6,6 +6,9 @@
 #include "renderer.h"
 #include "game_types.h"
 #include "dos_screen_size.h"
+#ifdef AB3D_AMIGA
+#include "amiga_platform.h"
+#endif
 #include <SDL.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -516,6 +519,9 @@ static void settings_finalize_load(GameState *state, const char *source_label)
 {
     apply_runtime_constraints(state);
     settings_apply_persistent_menu_options(state);
+#ifdef AB3D_AMIGA
+    amiga_apply_settings(state);
+#endif
     log_effective_settings(state, source_label);
 }
 

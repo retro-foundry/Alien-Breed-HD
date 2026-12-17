@@ -277,9 +277,23 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  build-amiga:
+    name: Build Amiga RTG package
+    needs: validate-release
+    if: github.repository == 'retro-foundry/Alien-Breed-HD'
+    uses: ./.github/workflows/amiga-rtg.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      source_ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.source_ref || inputs.tag) || github.ref }}
+      artifact_name: release-amiga
+      attest: true
+
   publish:
     name: Publish GitHub release
-    needs: [build-windows, build-linux, build-dos]
+    needs: [build-windows, build-linux, build-dos, build-amiga]
     if: github.repository == 'retro-foundry/Alien-Breed-HD'
     runs-on: ubuntu-latest
     permissions:

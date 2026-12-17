@@ -1,0 +1,59 @@
+name: Amiga RTG package
+
+on:
+  workflow_call:
+    inputs:
+      source_ref:
+        type: string
+        required: false
+        default: ""
+      artifact_name:
+        type: string
+        required: true
+      attest:
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  build:
+    name: Amiga RTG / 68060
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build ffmpeg
+      - name: Install pinned Amiga compiler
+        run: |
+          version=16.2-rc28
+          archive="m68k-amigaos-gcc-${version}-x86_64-linux.tar.xz"
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 \
+            "https://github.com/AmigaPorts/m68k-amigaos-gcc/releases/download/v${version}/${archive}" -o "$archive"
+          echo "2aebb27d4f31ce25b6cbbc2dd82a1184b69898cfa18ea1bce807bd7e352003ea  $archive" | sha256sum -c -
+          tar xf "$archive"
+          echo "$RUNNER_TEMP/m68k-amigaos-gcc-16.2/bin" >> "$GITHUB_PATH"
+      - name: Build and package
+        run: |
+          cmake -S . -B build/amiga-rtg -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/amiga-m68k.cmake \
+            -DAB3D_AMIGA_FFMPEG=/usr/bin/ffmpeg
+          cmake --build build/amiga-rtg --target ab3d_amiga_package
+          test "$(od -An -tx1 -N4 build/amiga-rtg/AB3D-RTG | tr -d '[:space:]')" = 000003f3
+          python3 -m zipfile -t build/amiga-rtg/package/AB3D-RTG-68060.zip
+      - name: Attest package provenance
+        if: inputs.attest
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: build/amiga-rtg/package/AB3D-RTG-68060.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: build/amiga-rtg/package/AB3D-RTG-68060.zip
+          if-no-files-found: error

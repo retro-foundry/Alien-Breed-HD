@@ -34,7 +34,7 @@
 #define ANGLE_FULL            ANGLE_FINE_TABLE_SIZE
 
 /* Original and expanded sine tables. */
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
 extern const int16_t sine_table[ANGLE_TABLE_SIZE];
 extern const uint32_t interpolation_phase[20];
 #else

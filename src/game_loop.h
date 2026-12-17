@@ -48,6 +48,10 @@ typedef struct GameLoopCtx {
     Uint32 vblank_remainder_ms;
     Uint64 fps_sample_start_counter;
     int fps_frames_in_sample;
+#ifdef AB3D_AMIGA
+    Uint64 fps_last_frame_counter;
+    Uint64 fps_slowest_frame;
+#endif
     int ingame_menu_open;
     int ingame_menu_frontend;
     int ingame_menu_result;
@@ -60,6 +64,11 @@ typedef struct GameLoopCtx {
     int16_t ingame_menu_autosave_level[PLAYER_AUTOSAVE_SLOT_COUNT];
     char ingame_menu_autosave_timestamp[PLAYER_AUTOSAVE_SLOT_COUNT][32];
     int hidden_present_frames;
+#ifdef AB3D_AMIGA
+    const uint8_t *ordered_graph;
+    int16_t ordered_x, ordered_z, ordered_zone;
+    bool order_valid;
+#endif
 } GameLoopCtx;
 
 void game_loop_ctx_init(GameLoopCtx *ctx, GameState *state);

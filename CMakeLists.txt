@@ -5,6 +5,12 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+option(AB3D_WITH_AMIGA_RTG "Build the native Amiga RTG port" OFF)
+if(AB3D_WITH_AMIGA_RTG)
+  include(cmake/amiga.cmake)
+  return()
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "DOS")
   include(cmake/dos.cmake)
   return()

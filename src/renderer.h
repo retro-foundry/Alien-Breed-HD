@@ -226,7 +226,7 @@ typedef struct {
 
     /* Rotated geometry */
     RotatedPoint  rotated[MAX_POINTS];
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     int32_t point_screen_x[MAX_POINTS]; /* Exact pixel X, or INT32_MIN when uncached. */
 #else
     OnScreenPoint on_screen[MAX_POINTS];
@@ -344,6 +344,12 @@ void renderer_dos_set_view_size(int w, int h);
 void renderer_clear(uint8_t color);
 /* Clear both render buffers so a newly loaded level cannot sample/present stale history. */
 void renderer_clear_frame_history(void);
+#ifdef AB3D_AMIGA
+void renderer_amiga_invalidate_scene_cache(void);
+void renderer_amiga_prepare_gameplay(void);
+void renderer_amiga_prepare_scene_cache(void);
+void renderer_amiga_release_gameplay(void);
+#endif
 
 /* Sky backdrop (Amiga data/gfx/backfile). Drawn first each frame after clear.
  * Standard backfile: 32832 bytes = 432 x 38 x 2 (big-endian 12-bit words), interpreted in
@@ -425,6 +431,9 @@ int renderer_automap_collect_line_segments(GameState *state,
 uint16_t renderer_key_condition_bit_color_c12(const GameState *state, int bit_index);
 /* HUD: key sprite frame index 0..3 for condition bit (from level key objects / fallback). */
 int renderer_key_sprite_frame_for_condition_bit(const GameState *state, int bit_index);
+#ifdef AB3D_AMIGA
+void renderer_key_sprite_condition_frames(const GameState *state,int frames[4]);
+#endif
 uintptr_t renderer_key_sprite_hud_cache_tag(const GameState *state);
 /* Rasterize key sprite frame to 32 rows; stride_pixels >= 32; ARGB with alpha 0 = transparent. */
 int renderer_key_sprite_rasterize_frame_argb(int frame_index, uint32_t *out, int stride_pixels);

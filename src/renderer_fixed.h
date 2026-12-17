@@ -88,6 +88,36 @@ static inline int64_t renderer_divide_i64_i32(int64_t numerator, int32_t divisor
             : "a"(low), "d"(high), "rm"(denominator) : "cc");
     uint64_t result = ((uint64_t)quotient_high << 32) | quotient;
     return (int64_t)(negative ? UINT64_C(0) - result : result);
+#elif defined(AB3D_AMIGA)
+    if (numerator >= INT32_MIN && numerator <= INT32_MAX &&
+        !(numerator == INT32_MIN && divisor == -1))
+        return (int32_t)numerator / divisor;
+    int negative = (numerator < 0) != (divisor < 0);
+    uint64_t magnitude = numerator < 0 ? -(uint64_t)numerator : (uint64_t)numerator;
+    uint32_t denominator = divisor < 0 ? -(uint32_t)divisor : (uint32_t)divisor;
+    /* Projection denominators often include a fixed binary scale. Cancel
+     * it exactly before division: floor(n/(d*2^k)) = floor((n>>k)/d). */
+    if (!(denominator & 65535)) {
+        magnitude >>= 16;
+        denominator >>= 16;
+    } else if (!(denominator & 255)) {
+        magnitude >>= 8;
+        denominator >>= 8;
+    }
+    uint32_t high = magnitude >> 32, low = magnitude;
+    uint64_t result;
+    if (!high) {
+        result = low / denominator;
+    } else if (denominator <= 65535) {
+        uint32_t quotient_high = high / denominator;
+        uint32_t upper = ((high % denominator) << 16) | (low >> 16);
+        uint32_t quotient_upper = upper / denominator;
+        uint32_t lower = ((upper % denominator) << 16) | (low & 65535);
+        result = ((uint64_t)quotient_high << 32) | (quotient_upper << 16) | (lower / denominator);
+    } else {
+        result = magnitude / denominator;
+    }
+    return (int64_t)(negative ? -result : result);
 #else
     return numerator / divisor;
 #endif
@@ -119,7 +149,7 @@ static inline int32_t renderer_sky_step_cached(RendererSkyStepCache *cache,int32
  * scales retain the original wide numerator and denominator. */
 static inline int64_t renderer_project_size_fp16(int32_t size,int64_t scale,int32_t depth)
 {
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     if(!(scale&65535))
         return renderer_divide_i64_i32((int64_t)size*(scale>>16),depth);
 #endif
@@ -130,7 +160,7 @@ static inline int64_t renderer_project_size_fp16(int32_t size,int64_t scale,int3
  * attributes already have their exact result, including signed deltas. */
 static inline int64_t renderer_wall_interpolate_delta(int64_t delta, int32_t position, int32_t span)
 {
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     if (!position) return 0;
     if (position == span) return delta;
     if (!delta) return 0;
@@ -188,6 +218,13 @@ static inline int32_t renderer_wall_tex_column(int64_t tex_z, int32_t inv_z)
             : "a"((uint32_t)tex_z), "d"((int32_t)(tex_z >> 32)), "rm"(inv_z)
             : "cc");
     return quotient - (remainder < 0);
+#elif defined(AB3D_AMIGA)
+    if (tex_z >= INT32_MIN && tex_z <= INT32_MAX) {
+        int32_t n=(int32_t)tex_z;
+        return n<0?(n+1)/inv_z-1:n/inv_z;
+    }
+    return tex_z<0?(int32_t)renderer_divide_i64_i32(tex_z+1,inv_z)-1:
+                   (int32_t)renderer_divide_i64_i32(tex_z,inv_z);
 #else
     return (int32_t)(((tex_z * INT64_C(16777216)) / inv_z) >> 24);
 #endif

@@ -14,6 +14,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  amiga-rtg:
+    uses: ./.github/workflows/amiga-rtg.yml
+    with:
+      artifact_name: amiga-rtg-68060
+
   dos:
     name: DOS / 486 build
     runs-on: windows-latest

@@ -23,7 +23,7 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
 #include "math_tables_dos.h"
 const int16_t sine_table[ANGLE_TABLE_SIZE] = AB3D_DOS_SINE_VALUES;
 const uint32_t interpolation_phase[20] = AB3D_DOS_INTERPOLATION_VALUES;
@@ -32,7 +32,7 @@ int16_t sine_table[ANGLE_TABLE_SIZE];
 #endif
 int16_t sine_table_fine[ANGLE_FINE_TABLE_SIZE];
 
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
 static int64_t dos_atan_positive(int64_t x,int64_t y,const int64_t steps[60])
 {
     if(!x && !y)return 0;
@@ -52,7 +52,7 @@ static int64_t dos_atan_positive(int64_t x,int64_t y,const int64_t steps[60])
 
 int16_t math_angle_to_target(int32_t dx, int32_t dz)
 {
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     /* Preserve the existing atan2(-dx,-dz) * (4096/(2*3.14159265))
      * truncation, including its slightly short PI constant. Replacing it
      * with the rounded sine table moves exact direction boundaries. */
@@ -73,7 +73,7 @@ int16_t math_angle_to_target(int32_t dx, int32_t dz)
 
 int math_sky_view_columns(int left,int right,int focal,int pan_width)
 {
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     /* FOV uses true PI, unlike the historical enemy angle expression. */
     static const int64_t steps[60]=AB3D_DOS_TURN_ATAN_VALUES;
     int64_t phase=dos_atan_positive(focal,left,steps)+dos_atan_positive(focal,right,steps);
@@ -89,7 +89,7 @@ int math_sky_view_columns(int left,int right,int focal,int pan_width)
 
 int32_t math_distance_floor(int32_t dx,int32_t dz)
 {
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     uint64_t value=(uint64_t)((int64_t)dx*dx)+(uint64_t)((int64_t)dz*dz);
     uint64_t root=0,bit=UINT64_C(1)<<62;
     while(bit>value)bit>>=2;
@@ -106,7 +106,7 @@ int32_t math_distance_floor(int32_t dx,int32_t dz)
 
 void math_tables_init(void)
 {
-#ifndef AB3D_DOS
+#if !defined(AB3D_DOS) && !defined(AB3D_AMIGA)
     /* Build the PC port's 4096-entry table. DOS prepares these same values
      * offline, keeping startup and the lookup path integer-only. */
     for (int i = 0; i < ANGLE_TABLE_SIZE; i++) {
