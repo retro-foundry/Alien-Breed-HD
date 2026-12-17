@@ -2,6 +2,14 @@
   "version": 3,
   "configurePresets": [
     {
+      "name": "windows-vs2022",
+      "displayName": "Visual Studio 2022 (x64)",
+      "description": "Native Windows desktop solution with Debug and Release configurations.",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/windows-vs2022"
+    },
+    {
       "name": "linux-release",
       "displayName": "Linux Release (x64)",
       "generator": "Ninja",
@@ -32,6 +40,16 @@
     }
   ],
   "buildPresets": [
+    {
+      "name": "windows-vs2022-debug",
+      "configurePreset": "windows-vs2022",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-vs2022-release",
+      "configurePreset": "windows-vs2022",
+      "configuration": "Release"
+    },
     {
       "name": "linux-release",
       "configurePreset": "linux-release"
