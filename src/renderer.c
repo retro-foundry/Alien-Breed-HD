@@ -272,10 +272,16 @@ static int s_weapon_post_gl_active = 0;
 #ifdef AB3D_AMIGA
 static uint16_t *amiga_gun_pixels;
 typedef struct { uint16_t x, y, count; } AmigaGunRun;
+typedef struct {
+    AmigaGunRun *runs;
+    unsigned count;
+} AmigaGunFrame;
+static AmigaGunFrame amiga_gun_frames[32];
 static AmigaGunRun *amiga_gun_runs;
 static unsigned amiga_gun_run_count;
 static int amiga_gun_width, amiga_gun_height, amiga_gun_slot = -1;
 static const uint8_t *amiga_gun_wad;
+static void renderer_amiga_release_gun_frames(void);
 #endif
 #if defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED))
 static SDL_Surface *g_dos_gun_frames[32],*g_dos_gun_targets[2];
@@ -4424,6 +4430,7 @@ typedef struct {
     uint64_t distance;
     int16_t scale;
     uint32_t generation;
+    uint32_t math_stamp,last_used;
     int32_t near_dist,max_dist;
     uint32_t valid[AMIGA_FLOOR_CACHE_ROWS];
     uint8_t dist_valid[AMIGA_FLOOR_CACHE_ROWS];
@@ -4432,7 +4439,9 @@ typedef struct {
 } AmigaFloorRows;
 static AmigaFloorRows amiga_floor_rows[AMIGA_FLOOR_CACHE_SLOTS];
 static unsigned amiga_floor_row_slots,amiga_floor_row_generation=1;
+static unsigned amiga_floor_use_frame=1;
 static bool amiga_floor_cache_active;
+static unsigned amiga_floor_math_verified;
 #endif
 
 static void renderer_floor_prepare_row_recip_table(int height)
@@ -4539,7 +4548,7 @@ static inline void renderer_floor_prepare_common(FloorDrawCommon *common,
         }
         if(i==AMIGA_FLOOR_CACHE_SLOTS) {
             for(i=0;i<AMIGA_FLOOR_CACHE_SLOTS;i++)
-                if(amiga_floor_rows[i].generation!=amiga_floor_row_generation)break;
+                if(amiga_floor_rows[i].last_used!=amiga_floor_use_frame)break;
         }
         if(i<AMIGA_FLOOR_CACHE_SLOTS) {
             AmigaFloorRows *rows=&amiga_floor_rows[i];
@@ -4553,7 +4562,12 @@ static inline void renderer_floor_prepare_common(FloorDrawCommon *common,
             }
             if(rows->generation!=amiga_floor_row_generation) {
                 rows->generation=amiga_floor_row_generation;
+                if(++rows->math_stamp==0) {
+                    memset(rows->valid,0,sizeof rows->valid);
+                    rows->math_stamp=1;
+                }
             }
+            rows->last_used=amiga_floor_use_frame;
             common->cache_slot=(int)i;
         }
     }
@@ -4572,6 +4586,23 @@ static inline int32_t renderer_floor_compute_dist(const RendererState *rs,
     }
 
     if (abs_row_dist <= g_floor_row_abs_recip_limit && g_floor_row_abs_recip_fp[abs_row_dist] != 0u) {
+#ifdef AB3D_AMIGA
+        /* The reciprocal is at most 2^22 (the near-plane rows have
+         * already returned). For the ordinary height range, split the
+         * 24-bit-rounded product into 16-bit partial products so a
+         * software 64-bit multiply and shift are unnecessary on the 060. */
+        if(common->dist_num_abs<=0x00ffffffu) {
+            uint32_t a=(uint32_t)common->dist_num_abs;
+            uint32_t b=g_floor_row_abs_recip_fp[abs_row_dist];
+            uint32_t ah=a>>16,bh=b>>16,al=a&65535,bl=b&65535;
+            uint32_t low=al*bl,cross=ah*bl+al*bh;
+            uint32_t fraction=(low&0xffffff)+((cross&255)<<16)+(1u<<23);
+            uint32_t distance=(ah*bh<<8)+(cross>>8)+(low>>24)+(fraction>>24);
+            if(distance<16)distance=16;
+            if(distance>(uint32_t)rs->floor_uv_dist_max)distance=rs->floor_uv_dist_max;
+            return (int32_t)distance;
+        }
+#endif
         uint64_t scaled = common->dist_num_abs * (uint64_t)g_floor_row_abs_recip_fp[abs_row_dist];
         dist_u64 = (scaled + ((uint64_t)1u << (FLOOR_ROW_RECIP_SHIFT - 1))) >> FLOOR_ROW_RECIP_SHIFT;
     } else {
@@ -4594,6 +4625,53 @@ static inline int32_t renderer_amiga_floor_step_320(int32_t value)
     int32_t result=(int32_t)(scaled/5);
     return value<0?-result:result;
 }
+
+/* The equivalent base at 320x256 is 800. Cancel 800/(320*512)
+ * to 5/1024 and split the product so even extreme signed steps stay exact. */
+static inline int32_t renderer_amiga_floor_step_256(int32_t value)
+{
+    uint32_t magnitude=value<0?0u-(uint32_t)value:(uint32_t)value;
+    int32_t result=(int32_t)((magnitude>>10)*5u+(((magnitude&1023)*5u+512u)>>10));
+    return value<0?-result:result;
+}
+
+/* The diagnostic retains the original wide arithmetic, with no row
+ * cache, so camera motion and the native-size shortcuts can be checked
+ * against it on the actual m68k build. */
+static void renderer_amiga_check_floor_math(const FloorRowMath *actual,const RendererState *rs,
+                                           const FloorDrawCommon *common,int row)
+{
+    unsigned abs_row=row<0?-row:row;
+    uint64_t distance;
+    if(abs_row<=3)distance=rs->floor_uv_dist_near;
+    else {
+        if(abs_row<=(unsigned)g_floor_row_abs_recip_limit && g_floor_row_abs_recip_fp[abs_row])
+            distance=(common->dist_num_abs*g_floor_row_abs_recip_fp[abs_row]+(1u<<23))>>24;
+        else distance=(common->dist_num_abs+abs_row/2)/abs_row;
+        if(distance<16)distance=16;
+        if(distance>(uint32_t)rs->floor_uv_dist_max)distance=rs->floor_uv_dist_max;
+    }
+    int32_t d1=(int32_t)((int64_t)distance*common->cos_v);
+    int32_t d2=(int32_t)(-((int64_t)distance*common->sin_v));
+    renderer_floor_apply_scale_pair(&d1,&d2,common->scaleval);
+    int32_t du,dv;
+    if(common->width==common->base_w) {
+        du=d1>>FLOOR_STEP_SHIFT;dv=d2>>FLOOR_STEP_SHIFT;
+    } else {
+        int32_t den=common->width<<FLOOR_STEP_SHIFT;
+        int64_t u=(int64_t)d1*common->base_w,v=(int64_t)d2*common->base_w;
+        du=(int32_t)renderer_divide_i64_i32(u+(u>=0?den/2:-den/2),den);
+        dv=(int32_t)renderer_divide_i64_i32(v+(v>=0?den/2:-den/2),den);
+    }
+    uint32_t u=0u-(uint32_t)d2-(uint32_t)common->center_x*(uint32_t)du+common->cam_u;
+    uint32_t v=(uint32_t)d1-(uint32_t)common->center_x*(uint32_t)dv+common->cam_v;
+    if(actual->dist!=(int32_t)distance || actual->u_step!=du || actual->v_step!=dv ||
+       actual->u_base!=u || actual->v_base!=v || actual->bright_term!=(int16_t)(5+(distance>>8))) {
+        fprintf(stderr,"Native floor row math mismatch at row %d\n",row);
+        exit(1);
+    }
+    ++amiga_floor_math_verified;
+}
 #endif
 
 static inline void renderer_floor_prepare_row_math(FloorRowMath *row_math,
@@ -4605,10 +4683,11 @@ static inline void renderer_floor_prepare_row_math(FloorRowMath *row_math,
     int cache_row=row_dist<0?-row_dist:row_dist;
     AmigaFloorRows *cache=common->cache_slot>=0 && cache_row<=rs->height
         ? &amiga_floor_rows[common->cache_slot] : NULL;
-    if(cache && cache->valid[cache_row]==amiga_floor_row_generation) {
+    if(cache && cache->valid[cache_row]==cache->math_stamp) {
         *row_math=cache->math[cache_row];
         row_math->u_base+=common->cam_u;
         row_math->v_base+=common->cam_v;
+        if(amiga_verify_floor_math)renderer_amiga_check_floor_math(row_math,rs,common,row_dist);
         return;
     }
 #endif
@@ -4643,6 +4722,9 @@ static inline void renderer_floor_prepare_row_math(FloorRowMath *row_math,
     } else if(common->width==320 && common->base_w==853) {
         u_step=renderer_amiga_floor_step_320(d1);
         v_step=renderer_amiga_floor_step_320(d2);
+    } else if(common->width==320 && common->base_w==800) {
+        u_step=renderer_amiga_floor_step_256(d1);
+        v_step=renderer_amiga_floor_step_256(d2);
 #endif
     } else {
         int64_t den = ((int64_t)common->width << FLOOR_STEP_SHIFT);
@@ -4674,10 +4756,11 @@ static inline void renderer_floor_prepare_row_math(FloorRowMath *row_math,
 #ifdef AB3D_AMIGA
     if(cache) {
         cache->math[cache_row]=*row_math;
-        cache->valid[cache_row]=amiga_floor_row_generation;
+        cache->valid[cache_row]=cache->math_stamp;
     }
     row_math->u_base+=common->cam_u;
     row_math->v_base+=common->cam_v;
+    if(amiga_verify_floor_math)renderer_amiga_check_floor_math(row_math,rs,common,row_dist);
 #endif
 }
 
@@ -5433,21 +5516,44 @@ static void allocate_buffers(int w, int h)
 }
 
 #ifdef AB3D_AMIGA
-/* Rounded distance for the usual inverse-Z range. Prepare it with the level
- * renderer, in Fast RAM. Each range has one exact integer quotient. */
-enum { AMIGA_WALL_DEPTH_LIMIT=1<<20 };
+/* Exact rounded inverse depth. Distant walls use a direct word table;
+ * closer walls use one byte per 256 inverse-depth values. From 2^17
+ * onward the rounded quotient can decrease by at most one in a bucket.
+ * An integer product identifies the exact boundary within the bucket. */
+enum { AMIGA_WALL_DEPTH_DIRECT=1<<17, AMIGA_WALL_DEPTH_MAX=1<<24,
+       AMIGA_WALL_DEPTH_SHIFT=8,
+       AMIGA_WALL_DEPTH_BUCKETS=(AMIGA_WALL_DEPTH_MAX-AMIGA_WALL_DEPTH_DIRECT)/256+1 };
 static uint16_t *amiga_wall_depth;
 static void renderer_amiga_prepare_wall_depth(void)
 {
     if(amiga_wall_depth)return;
-    amiga_wall_depth=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,AMIGA_WALL_DEPTH_LIMIT*sizeof *amiga_wall_depth);
+    amiga_wall_depth=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,
+        AMIGA_WALL_DEPTH_DIRECT*sizeof *amiga_wall_depth+AMIGA_WALL_DEPTH_BUCKETS);
     if(!amiga_wall_depth)return;
-    for(unsigned inv=257;inv<AMIGA_WALL_DEPTH_LIMIT;) {
+    for(unsigned inv=257;inv<AMIGA_WALL_DEPTH_DIRECT;) {
         unsigned z=(16777216u+inv/2)/inv;
         unsigned end=33554432u/(2*z-1);
-        if(end>=AMIGA_WALL_DEPTH_LIMIT)end=AMIGA_WALL_DEPTH_LIMIT-1;
+        if(end>=AMIGA_WALL_DEPTH_DIRECT)end=AMIGA_WALL_DEPTH_DIRECT-1;
         do { amiga_wall_depth[inv++]=(uint16_t)z; } while(inv<=end);
     }
+    uint8_t *buckets=(uint8_t *)(amiga_wall_depth+AMIGA_WALL_DEPTH_DIRECT);
+    for(unsigned i=0;i<AMIGA_WALL_DEPTH_BUCKETS;++i) {
+        unsigned inv=AMIGA_WALL_DEPTH_DIRECT+(i<<AMIGA_WALL_DEPTH_SHIFT);
+        buckets[i]=(uint8_t)((16777216u+inv/2)/inv);
+    }
+}
+
+static inline uint32_t renderer_amiga_wall_z(uint32_t inv)
+{
+    if(amiga_wall_depth) {
+        if(inv>=257 && inv<AMIGA_WALL_DEPTH_DIRECT)return amiga_wall_depth[inv];
+        if(inv>=AMIGA_WALL_DEPTH_DIRECT && inv<=AMIGA_WALL_DEPTH_MAX) {
+            const uint8_t *buckets=(const uint8_t *)(amiga_wall_depth+AMIGA_WALL_DEPTH_DIRECT);
+            unsigned z=buckets[(inv-AMIGA_WALL_DEPTH_DIRECT)>>AMIGA_WALL_DEPTH_SHIFT];
+            return z-(z*inv>16777216u+inv/2);
+        }
+    }
+    return (16777216u+inv/2)/inv;
 }
 #endif
 
@@ -5463,6 +5569,7 @@ void renderer_amiga_release_gameplay(void)
     renderer_amiga_scene_reset();
     amiga_raster_release_gameplay_caches();
     amiga_release_flash_luts();
+    renderer_amiga_release_gun_frames();
     ab3d_aligned_free(amiga_wall_depth);amiga_wall_depth=NULL;
 }
 #endif
@@ -5548,12 +5655,7 @@ void renderer_shutdown(void)
 #if defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED))
     renderer_dos_release_gun_frames();
 #elif defined(AB3D_AMIGA)
-    ab3d_aligned_free(amiga_gun_pixels);
-    ab3d_aligned_free(amiga_gun_runs);
-    amiga_gun_pixels = NULL;
-    amiga_gun_runs = NULL;
-    amiga_gun_slot = -1;
-    amiga_gun_wad = NULL;
+    renderer_amiga_release_gun_frames();
 #endif
     renderer_threads_shutdown();
     renderer_reset_level_sky_cache_internal();
@@ -7698,7 +7800,7 @@ static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext
     const uint8_t *texture,const uint8_t *pal,int rows,unsigned mask,int horand,int fromtile,
     uint32_t yoff,int d6_max)
 {
-    if(g_renderer.width!=320 || amiga_rotation_reused ||
+    if(g_renderer.width!=320 ||
        ctx->profile_collect_stats || fromtile<0 ||
        horand<0 || fromtile+horand>=1024 || rows<16 || rows>256)return false;
     const AmigaWallTexture *decoded=amiga_wall_texture_lookup(texture);
@@ -7744,8 +7846,7 @@ static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext
             floor_occluded=true;
         }
         if(ct>cb)continue;
-        int32_t z=amiga_wall_depth && (unsigned)inv>=257 && (unsigned)inv<AMIGA_WALL_DEPTH_LIMIT?
-            amiga_wall_depth[inv]:(int32_t)((16777216u+(uint32_t)inv/2)/(uint32_t)inv);
+        int32_t z=(int32_t)renderer_amiga_wall_z((uint32_t)inv);
         if(!z)z=1;
         int32_t column=previous_column;
         /* The previous quotient's product is bounded when inverse depth
@@ -7774,12 +7875,18 @@ static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext
         unsigned count=cb-ct+1;
         int left=x==first && x>ctx->slice_left,right=x==last && x+1<ctx->slice_right;
         bool cap_top=ct>ctx->top_clip,cap_bottom=!floor_occluded && cb<ctx->bot_clip;
-        amiga_raster_wall_mapped(out,count,320,strip,palette,y,dy,mask);
-        if(left)amiga_raster_wall_decoded(out-1,count,320,strip,palette,y,dy,mask);
-        if(right)amiga_raster_wall_decoded(out+1,count,320,strip,palette,y,dy,mask);
+        if(amiga_rotation_reused) {
+            amiga_raster_wall_cached(out,count,320,strip,palette,y,dy,mask);
+            if(left)amiga_raster_wall_cached(out-1,count,320,strip,palette,y,dy,mask);
+            if(right)amiga_raster_wall_cached(out+1,count,320,strip,palette,y,dy,mask);
+        } else {
+            amiga_raster_wall_mapped(out,count,320,strip,palette,y,dy,mask);
+            if(left)amiga_raster_wall_decoded(out-1,count,320,strip,palette,y,dy,mask);
+            if(right)amiga_raster_wall_decoded(out+1,count,320,strip,palette,y,dy,mask);
+        }
         if(cap_top)out[-320]=out[0];
         if(cap_bottom)out[count*320]=out[(count-1)*320];
-        if(clip && !left && !right)
+        if(clip && !amiga_scene_record_clip && !left && !right)
             renderer_column_clip_add_span_prechecked(clip,x,ct>ctx->top_clip?ct-1:ct,cb<ctx->bot_clip?cb+1:cb,z);
         else if(ctx->update_column_clip)renderer_wall_register_column(ctx,x,ct,cb,z,left,right,clip);
     }
@@ -7853,7 +7960,7 @@ static void renderer_wall_native_columns_reference(RenderSliceContext *ctx, int 
         top_delta=(int64_t)top_factor*inverse_step;
         bot_delta=(int64_t)bot_factor*inverse_step;
     }
-    uint32_t previous_inverse=0,previous_z=0;
+    uint32_t previous_inverse=0;
     int32_t previous_texture_column=0;
     int64_t tex_first=walk->texture>>16;
     int64_t tex_last=(walk->texture+walk->texture_step*(last-first))>>16;
@@ -7905,24 +8012,10 @@ static void renderer_wall_native_columns_reference(RenderSliceContext *ctx, int 
         }
         if (ct > cb) continue;
 #ifdef AB3D_AMIGA
-        uint32_t numerator=16777216u+(uint32_t)inv_z/2;
-        uint32_t depth=previous_z;
-        if(!depth || (uint32_t)inv_z>previous_inverse*2)depth=numerator/(uint32_t)inv_z;
-        else {
-            /* While inverse depth changes gradually, the previous rounded
-             * depth is often still exact. Confirm with the integer product
-             * and divide when more than one quotient step is needed. */
-            uint32_t product=depth*(uint32_t)inv_z;
-            if(product>numerator) {
-                if(product-numerator<=(uint32_t)inv_z)--depth;
-                else depth=numerator/(uint32_t)inv_z;
-            } else if(numerator-product>=(uint32_t)inv_z) {
-                if(numerator-product<(uint32_t)inv_z*2)++depth;
-                else depth=numerator/(uint32_t)inv_z;
-            }
-        }
+        uint32_t depth=amiga_verify_native_walls?
+            (16777216u+(uint32_t)inv_z/2)/(uint32_t)inv_z:
+            renderer_amiga_wall_z((uint32_t)inv_z);
         if(!depth)depth=1;
-        previous_z=depth;
         int32_t z=(int32_t)depth;
 #else
         int32_t z = (16777216u + (uint32_t)inv_z / 2) / (uint32_t)inv_z;
@@ -8038,7 +8131,7 @@ static __attribute__((noinline)) void renderer_amiga_wall_verify_dispatch(Render
     const uint8_t *pal,int rows,unsigned mask,int horand,int fromtile,uint32_t yoff,int d6_max)
 {
     bool verify=amiga_verify_native_walls && g_renderer.width==320 && g_renderer.height==240 &&
-        !amiga_rotation_reused && g_renderer.clip.top && g_renderer.clip.bot && g_renderer.clip.top2 &&
+        !amiga_scene_record_clip && g_renderer.clip.top && g_renderer.clip.bot && g_renderer.clip.top2 &&
         g_renderer.clip.bot2 && g_renderer.clip.z && g_renderer.clip.z2;
     RendererPixel *target=g_renderer.cw_buffer;
     int verify_left=first>0?first-1:0,verify_right=last<319?last+2:320;
@@ -12634,14 +12727,29 @@ static void renderer_dos_draw_gun_cached(GameState *state)
 #endif
 
 #ifdef AB3D_AMIGA
-static void renderer_amiga_draw_gun(GameState *state)
+static void renderer_amiga_release_gun_frames(void)
 {
-    int slot, x, y, w, h;
-    if (!state || !state->cfg_weapon_draw ||
-        !renderer_get_gun_draw_info(state, &slot, &x, &y, &w, &h)) return;
-    if (amiga_gun_width != w || amiga_gun_height != h || !amiga_gun_pixels) {
-        ab3d_aligned_free(amiga_gun_pixels);
-        ab3d_aligned_free(amiga_gun_runs);
+    for(unsigned i=0;i<32;++i)ab3d_aligned_free(amiga_gun_frames[i].runs);
+    memset(amiga_gun_frames,0,sizeof amiga_gun_frames);
+    ab3d_aligned_free(amiga_gun_pixels);
+    ab3d_aligned_free(amiga_gun_runs);
+    amiga_gun_pixels=NULL;
+    amiga_gun_runs=NULL;
+    amiga_gun_slot=-1;
+    amiga_gun_wad=NULL;
+}
+
+static bool renderer_amiga_prepare_gun_slot(int slot,int w,int h)
+{
+    if (amiga_gun_width != w || amiga_gun_height != h ||
+        amiga_gun_wad != g_renderer.gun_wad) {
+        renderer_amiga_release_gun_frames();
+        amiga_gun_width=w;
+        amiga_gun_height=h;
+        amiga_gun_wad=g_renderer.gun_wad;
+    }
+    if(amiga_gun_frames[slot].runs)return true;
+    if(!amiga_gun_pixels) {
         amiga_gun_pixels = ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE, (size_t)w * h * 2);
         amiga_gun_runs = ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,
                                             (size_t)h * ((GUN_COLS + 1) / 2) * sizeof *amiga_gun_runs);
@@ -12650,13 +12758,10 @@ static void renderer_amiga_draw_gun(GameState *state)
                 (size_t)h*((GUN_COLS+1)/2)*sizeof *amiga_gun_runs);
             exit(1);
         }
-        amiga_gun_width = w;
-        amiga_gun_height = h;
-        amiga_gun_slot = -1;
     }
-    if (slot != amiga_gun_slot || amiga_gun_wad != g_renderer.gun_wad) {
+    if (slot != amiga_gun_slot) {
         uint32_t source[GUN_COLS * GUN_LINES];
-        if (!renderer_decode_gun_frame_rgba(slot, source)) return;
+        if (!renderer_decode_gun_frame_rgba(slot, source)) return false;
         uint16_t colors[GUN_COLS * GUN_LINES];
         /* Word 1 in component order cannot be an expanded 4-bit color. */
         const uint16_t transparent=amiga_rgb565_order(1);
@@ -12680,14 +12785,128 @@ static void renderer_amiga_draw_gun(GameState *state)
             }
         }
         amiga_gun_slot = slot;
-        amiga_gun_wad = g_renderer.gun_wad;
     }
+    return true;
+}
+
+/* Prepare the actual animation slots before gameplay. Only the opaque
+ * pixels and their exact scaled runs are retained in Fast RAM. Larger
+ * modes and smaller memory configurations keep the existing one-frame
+ * scratch path. */
+void renderer_amiga_prepare_gun_frames(void)
+{
+    int w,h;
+    if(amiga_verify_gun_cache)printf("[RTG] Weapon cache setup: %dx%d, assets=%d, Fast RAM=%lu KiB free/%lu KiB total\n",
+        g_renderer.width,g_renderer.height,g_renderer.gun_wad!=NULL,
+        (unsigned long)(AvailMem(MEMF_FAST)/1024),(unsigned long)(AvailMem(MEMF_FAST|MEMF_TOTAL)/1024));
+    if(amiga_disable_gun_cache || g_renderer.width!=320 || g_renderer.height>256 ||
+       !g_renderer.gun_wad || !renderer_gun_scaled_size(&w,&h) ||
+       AvailMem(MEMF_FAST|MEMF_TOTAL)<32u*1024*1024 ||
+       AvailMem(MEMF_FAST)<512u*1024)return;
+    if(amiga_gun_width!=w || amiga_gun_height!=h || amiga_gun_wad!=g_renderer.gun_wad)
+        renderer_amiga_release_gun_frames();
+    unsigned prepared=0;
+    size_t retained=0;
+    bool complete=true;
+    uint8_t seen[32]={0};
+    for(int gun=0;gun<8;++gun) {
+        for(int f=0;f<=gun_anims[gun].num_frames;++f) {
+            int graphic=gun_anims[gun].frames[f];
+            if(graphic>3)graphic=0;
+            int slot=gun*4+graphic;
+            if(seen[slot] || ((gun==5 || gun==6) && !gun_ptr_frame_offsets[slot]))continue;
+            seen[slot]=1;
+            if(amiga_gun_frames[slot].runs)continue;
+            if(!renderer_amiga_prepare_gun_slot(slot,w,h)){complete=false;continue;}
+            size_t words=0;
+            for(unsigned i=0;i<amiga_gun_run_count;++i)words+=amiga_gun_runs[i].count;
+            size_t bytes=amiga_gun_run_count*sizeof(AmigaGunRun)+words*sizeof(uint16_t);
+            if(!bytes || AvailMem(MEMF_FAST)<bytes+512u*1024){complete=false;continue;}
+            AmigaGunRun *runs=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,bytes);
+            if(!runs){complete=false;continue;}
+            memcpy(runs,amiga_gun_runs,amiga_gun_run_count*sizeof *runs);
+            uint16_t *pixels=(uint16_t *)(runs+amiga_gun_run_count);
+            for(unsigned i=0;i<amiga_gun_run_count;++i) {
+                const AmigaGunRun *run=&runs[i];
+                memcpy(pixels,amiga_gun_pixels+(size_t)run->y*w+run->x,
+                       run->count*sizeof *pixels);
+                pixels+=run->count;
+            }
+            amiga_gun_frames[slot]=(AmigaGunFrame){runs,amiga_gun_run_count};
+            ++prepared;
+            retained+=bytes;
+        }
+    }
+    if(complete && prepared) {
+        ab3d_aligned_free(amiga_gun_pixels);amiga_gun_pixels=NULL;
+        ab3d_aligned_free(amiga_gun_runs);amiga_gun_runs=NULL;
+        amiga_gun_slot=-1;
+    }
+    if(prepared)printf("[RTG] Prepared %u weapon frames, %lu bytes Fast RAM\n",prepared,(unsigned long)retained);
+}
+
+static void renderer_amiga_draw_gun(GameState *state)
+{
+    int slot,x,y,w,h;
+    if(!state || !state->cfg_weapon_draw ||
+       !renderer_get_gun_draw_info(state,&slot,&x,&y,&w,&h) ||
+       !renderer_amiga_prepare_gun_slot(slot,w,h))return;
     uint16_t *dst = g_renderer.cw_buffer + (size_t)y * g_renderer.width + x;
+    const AmigaGunFrame *frame=&amiga_gun_frames[slot];
+    if(frame->runs) {
+        const uint16_t *pixels=(const uint16_t *)(frame->runs+frame->count);
+        for(unsigned i=0;i<frame->count;++i) {
+            const AmigaGunRun *run=&frame->runs[i];
+            amiga_raster_copy_words(dst+(size_t)run->y*g_renderer.width+run->x,pixels,run->count);
+            pixels+=run->count;
+        }
+        return;
+    }
     for (unsigned i = 0; i < amiga_gun_run_count; i++) {
         const AmigaGunRun *run = &amiga_gun_runs[i];
         memcpy(dst + (size_t)run->y * g_renderer.width + run->x,
                amiga_gun_pixels + (size_t)run->y * w + run->x, run->count * sizeof(uint16_t));
     }
+}
+
+bool renderer_amiga_verify_gun_frames(GameState *state)
+{
+    size_t count=(size_t)g_renderer.width*g_renderer.height;
+    uint16_t *cw=g_renderer.cw_buffer;
+    uint16_t *expected=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,count*sizeof *expected);
+    if(!expected)return false;
+    GameMode mode=state->mode;
+    int gun=state->plr1.gun_selected,animation=state->plr1.gun_frame;
+    bool draw=state->cfg_weapon_draw,pass=true;
+    unsigned checked=0;
+    uint8_t seen[32]={0};
+    state->mode=MODE_SINGLE;
+    state->cfg_weapon_draw=true;
+    for(int g=0;g<8 && pass;++g)for(int f=0;f<=gun_anims[g].num_frames && pass;++f) {
+        int slot,x,y,w,h;
+        state->plr1.gun_selected=g;
+        state->plr1.gun_frame=f;
+        if(!renderer_get_gun_draw_info(state,&slot,&x,&y,&w,&h) || seen[slot])continue;
+        seen[slot]=1;
+        AmigaGunFrame frame=amiga_gun_frames[slot];
+        if(!frame.runs){pass=false;break;}
+        for(size_t i=0;i<count;++i)cw[i]=(uint16_t)(i*37u);
+        renderer_amiga_draw_gun(state);
+        memcpy(expected,cw,count*sizeof *cw);
+        amiga_gun_frames[slot]=(AmigaGunFrame){0};
+        for(size_t i=0;i<count;++i)cw[i]=(uint16_t)(i*37u);
+        renderer_amiga_draw_gun(state);
+        amiga_gun_frames[slot]=frame;
+        pass=memcmp(expected,cw,count*sizeof *cw)==0;
+        ++checked;
+    }
+    state->mode=mode;
+    state->cfg_weapon_draw=draw;
+    state->plr1.gun_selected=gun;
+    state->plr1.gun_frame=animation;
+    ab3d_aligned_free(expected);
+    printf("[RTG] Weapon frame comparison: %u frames %s\n",checked,pass && checked?"PASS":"FAIL");
+    return pass && checked;
 }
 #endif
 
@@ -18967,7 +19186,7 @@ static void renderer_draw_display_impl(GameState *state)
 #elif defined(AB3D_AMIGA)
     g_dos_draw_objects_active = 1;
     g_dos_level_projection_active = 1;
-    static int32_t floor_cache_y,floor_cache_height,floor_cache_width,floor_cache_scale,floor_cache_center;
+    static int32_t floor_cache_height,floor_cache_width,floor_cache_scale;
     static int32_t floor_cache_near,floor_cache_max,floor_cache_cos,floor_cache_sin,
         floor_cache_center_x,floor_cache_base_width;
     if(!amiga_rotation_reused && ++amiga_portal_generation==0) {
@@ -18975,24 +19194,29 @@ static void renderer_draw_display_impl(GameState *state)
     }
     if(floor_cache_cos!=r->cosval || floor_cache_sin!=r->sinval ||
        floor_cache_center_x!=r->view_center_x || floor_cache_base_width!=g_proj_base_width ||
-       floor_cache_y!=r->yoff ||
        floor_cache_height!=r->height || floor_cache_width!=r->width ||
-       floor_cache_scale!=r->proj_y_scale || floor_cache_center!=r->view_center_y ||
+       floor_cache_scale!=r->proj_y_scale ||
        floor_cache_near!=r->floor_uv_dist_near || floor_cache_max!=r->floor_uv_dist_max) {
         if(++amiga_floor_row_generation==0) {
             amiga_floor_row_generation=1;
             amiga_floor_row_slots=0;
             memset(amiga_floor_rows,0,sizeof amiga_floor_rows);
         }
-        floor_cache_y=r->yoff;
         floor_cache_height=r->height;
         floor_cache_width=r->width;
         floor_cache_scale=r->proj_y_scale;
-        floor_cache_center=r->view_center_y;
         floor_cache_near=r->floor_uv_dist_near;
         floor_cache_max=r->floor_uv_dist_max;
         floor_cache_cos=r->cosval;floor_cache_sin=r->sinval;
         floor_cache_center_x=r->view_center_x;floor_cache_base_width=g_proj_base_width;
+    }
+    /* The per-plane key already includes the relative quantized Y
+     * distance, and each scanline is indexed relative to the horizon.
+     * Only rotation/projection changes invalidate its cached UV math.
+     * Track usage separately so changed planes can still replace slots. */
+    if(++amiga_floor_use_frame==0) {
+        amiga_floor_use_frame=1;
+        for(unsigned i=0;i<amiga_floor_row_slots;++i)amiga_floor_rows[i].last_used=0;
     }
     amiga_floor_cache_active=true;
 #endif

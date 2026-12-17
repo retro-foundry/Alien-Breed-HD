@@ -18,6 +18,9 @@ extern bool amiga_benchmark_turn;
 extern bool amiga_benchmark_walk;
 extern bool amiga_benchmark_route;
 extern bool amiga_benchmark_hit_flash;
+extern bool amiga_benchmark_fire;
+extern bool amiga_disable_gun_cache;
+extern bool amiga_verify_gun_cache;
 extern bool amiga_verify_water_filter;
 extern bool amiga_fps_log;
 extern bool amiga_no_audio;
@@ -26,6 +29,7 @@ extern bool amiga_coarse_profile;
 extern bool amiga_static_scene_cache;
 extern bool amiga_verify_scene_cache;
 extern bool amiga_verify_native_walls;
+extern bool amiga_verify_floor_math;
 enum {
     AMIGA_STAGE_SETUP, AMIGA_STAGE_WORLD, AMIGA_STAGE_BACKDROP,
     AMIGA_STAGE_WALL, AMIGA_STAGE_FLOOR, AMIGA_STAGE_OBJECT, AMIGA_STAGE_HUD,

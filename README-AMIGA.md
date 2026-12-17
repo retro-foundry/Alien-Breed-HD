@@ -51,6 +51,16 @@ rendering, presentation, and actual FPS samples during normal gameplay.
 Both profiling options add timing overhead. Omit them when measuring FPS. `--fast-ram-raster` forces drawing in Fast RAM
 when using an RTG board whose video memory is slower for CPU rendering.
 
+`--benchmark 720 --level 1 --route --hit-flash --fire --width 320 --height 240 --depth 16`
+exercises walking, turning, damage flashes and sustained firing. Omit
+`--fire` for the movement route. The benchmark accumulates frame latency
+in memory and reports the 95th and 99th percentile frame times, slowest
+frame, and number of frames over the 33.3 ms target at the end.
+`--no-gun-cache` permits a same-build comparison of weapon animation costs.
+`--verify-gun-cache` compares all retained weapon frames to the original
+scaled draws. `--verify-floor-math` and `--verify-native-walls` compare the
+native calculations and wall pixels with their reference paths.
+
 Use `--benchmark 1 --level 1 --verify-water-filter --width 320 --height 240 --depth 16`
 to exercise the original Level A water surface, with Paula playback in each
 filter state. The log reports the CIA-A filter state and its restoration on
@@ -73,6 +83,39 @@ view is substantially faster than more complex rooms. A normal title-menu and br
 reported HUD samples as low as 21 FPS while walking and turning. Wall and
 floor rasterization account for most of the additional CPU work in complex
 views.
+
+The original weapon animation frames are now prepared in Fast RAM before
+gameplay at 320x240 and 320x256 when memory permits. All 24 frames at
+320x240 match the previous renderer pixel for pixel and occupy about
+235 KiB of retained storage. The exact wall-depth lookup occupies about
+320 KiB, down from 2 MiB. Floor UV calculations retain the original
+integer rounding and reuse the scanline math when its inputs are valid.
+
+On the same 50 MHz 68060, 40 MB, 320x240 RGB565 setup, the 720-frame
+combat route produced the following frame-latency measurements, with
+Paula running and the emulator's host audio muted. Percentiles are
+rounded up to whole milliseconds.
+
+| Combat route | 95th percentile | 99th percentile | Frames over 33.3 ms |
+| --- | ---: | ---: | ---: |
+| Weapon cache disabled | 52 ms | 56 ms | 257 |
+| Weapon cache enabled (same build) | 39 ms | 41 ms | 237 |
+| Updated floor math and weapon cache | 38 ms | 40 ms | 222 |
+
+The updated movement route (including damage flashes) averaged 37.8 FPS
+at 320x240 and 37.4 FPS at 320x256, with 99th-percentile frame times of
+40 ms and 42 ms respectively. At 320x256 the previous build took up to
+43 ms at the 99th percentile and had 265 frames over 33.3 ms, compared
+with 245 in the updated build.
+The 300-frame stationary benchmark at 320x240 had a 30 ms
+99th-percentile frame time, with only the initial cold frame exceeding
+33.3 ms.
+The updated build also completed a Level 1 walking benchmark with
+24 MB Fast RAM and the optional wall and weapon caches disabled.
+
+The combat hitches are shorter. The 30 FPS minimum remains unmet in
+complex scenes, and the benchmark includes the first cold rendering
+frame before the level's normal hidden startup frames.
 
 The renderer retains native-resolution geometry, texture sampling, sprite
 clipping and 50 Hz gameplay simulation. It reuses exact opaque terrain groups

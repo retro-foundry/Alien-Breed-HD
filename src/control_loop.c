@@ -656,6 +656,7 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
 #ifdef AB3D_AMIGA
     display_amiga_prepare_gameplay_ui(state);
     renderer_amiga_prepare_scene_cache();
+    renderer_amiga_prepare_gun_frames();
 #endif
 
     printf("[GAME] Entering main loop...\n");

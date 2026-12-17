@@ -98,6 +98,7 @@ void renderer_amiga_scene_report(void)
     printf("[RTG] Static terrain groups: hits=%u captured=%u verified=%u pixels=%u bytes=%u\n",
         amiga_scene_hits,amiga_scene_captures,amiga_scene_verified,amiga_scene_pixels,amiga_scene_bytes);
     if(amiga_verify_native_walls)printf("[RTG] Native wall strips verified=%u\n",amiga_wall_verified);
+    if(amiga_verify_floor_math)printf("[RTG] Native floor rows verified=%u\n",amiga_floor_math_verified);
     printf("[RTG] Static group key misses=%u clip replays=%u collisions=%u\n",
         amiga_scene_key_misses,amiga_scene_clip_replays,amiga_scene_collisions);
 }

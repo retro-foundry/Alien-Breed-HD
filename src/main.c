@@ -318,12 +318,18 @@ int main(int argc, char *argv[])
             tear_down_game(&g_state);
             return pass?0:1;
         }
+        if(amiga_verify_gun_cache) {
+            bool pass=renderer_amiga_verify_gun_frames(&g_state);
+            tear_down_game(&g_state);
+            return pass?0:1;
+        }
         srand(1);
         int initial_angle=g_state.plr1.angpos;
         bool turn_observed=false;
         bool walking = amiga_benchmark_walk || amiga_benchmark_route;
         if(walking)amiga_push_key(SDL_SCANCODE_UP,true);
         else if(amiga_benchmark_turn)amiga_push_key(SDL_SCANCODE_RIGHT,true);
+        if(amiga_benchmark_fire)amiga_push_key(SDL_SCANCODE_LCTRL,true);
         uint64_t start = amiga_clock_us();
         amiga_reset_profile();
         int initial_x = g_state.plr1.xoff, initial_z = g_state.plr1.zoff;
@@ -362,6 +368,7 @@ int main(int argc, char *argv[])
         printf("[RTG BENCH] %d rendered frames in %lu ms, menu=%d\n", ctx.frame_count,
                (unsigned long)((amiga_clock_us() - start) / 1000), ctx.ingame_menu_open);
         amiga_report_profile();
+        if(amiga_benchmark_fire)amiga_push_key(SDL_SCANCODE_LCTRL,false);
         if(amiga_benchmark_route)amiga_push_key(route_keys[route_phase],false);
         if(amiga_benchmark_walk || amiga_benchmark_route) {
             amiga_push_key(SDL_SCANCODE_UP,false);
