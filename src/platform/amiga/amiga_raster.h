@@ -25,6 +25,14 @@ void amiga_prepare_floor_texture(unsigned slot,const uint8_t *texture,const uint
 const AmigaWallTexture *amiga_wall_texture_lookup(const uint8_t *source);
 const AmigaFloorShade *amiga_floor_texture_lookup(const uint8_t *texture,const uint8_t *palette);
 
+typedef struct {
+    const uint8_t *column;
+    const uint16_t *palette;
+    uint32_t y,dy;
+} AmigaWallRectColumn;
+
+void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
+    const AmigaWallRectColumn *columns,unsigned mask,bool cap_top,bool cap_bottom);
 void amiga_raster_wall_magnified_320(uint16_t *dst,unsigned count,const uint8_t *column,
     const uint16_t *palette,uint32_t y,uint32_t dy,unsigned mask);
 void amiga_raster_wall_cached(uint16_t *dst,unsigned count,unsigned stride,
@@ -34,6 +42,16 @@ void amiga_raster_wall_mapped(uint16_t *dst,unsigned count,unsigned stride,
 bool amiga_raster_wall_mapped_pair(uint16_t *dst,unsigned count,unsigned stride,
     const uint8_t *a,const uint16_t *pal_a,uint32_t ya,uint32_t dya,unsigned mask_a,
     const uint8_t *b,const uint16_t *pal_b,uint32_t yb,uint32_t dyb,unsigned mask_b);
+typedef struct {
+    const uint8_t *wad,*ptr;
+    size_t wad_bytes,ptr_bytes;
+    const uint16_t *palette;
+    uint32_t ptr_offset,u,du,v,dv;
+    unsigned columns,rows,down_strip;
+} AmigaSpriteRows;
+typedef struct { unsigned visible,drawn; } AmigaSpriteCoverage;
+AmigaSpriteCoverage amiga_raster_sprite_rows_320(uint16_t *dst,unsigned width,unsigned height,
+    const AmigaSpriteRows *sprite);
 void amiga_raster_floor_span_cached(uint16_t *dst,unsigned count,const AmigaFloorShade *shade,
     uint32_t u,uint32_t v,int32_t du,int32_t dv,int32_t level,int32_t step);
 void amiga_raster_report_cache(void);

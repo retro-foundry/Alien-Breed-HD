@@ -29,6 +29,8 @@ extern bool amiga_coarse_profile;
 extern bool amiga_static_scene_cache;
 extern bool amiga_verify_scene_cache;
 extern bool amiga_verify_native_walls;
+extern bool amiga_verify_native_sprites;
+extern unsigned amiga_native_sprites_verified;
 extern bool amiga_verify_floor_math;
 extern bool amiga_verify_zone_order;
 extern unsigned amiga_order_side_reuses,amiga_order_reuses_verified;

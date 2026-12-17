@@ -2,6 +2,7 @@
 #include "amiga_platform.h"
 #include "renderer.h"
 #include "renderer_alloc.h"
+#include "sprite_format.h"
 #include <stdio.h>
 #include <exec/execbase.h>
 #include <proto/exec.h>
@@ -55,6 +56,7 @@ static uint8_t row_victim[MAP_SLOTS/2],shade_victim[SHADE_SLOTS/2];
 static uint8_t *row_offsets;
 static uint16_t *shade_colors;
 static unsigned mapped_pixels,mapped_pair_pixels,compiled_pixels,compiled_maps,magnified_pixels;
+static unsigned rect_pixels,rect_batches,rect_changes;
 static uint16_t *wall_code;
 static WallRowMap *last_compiled_map;
 static const uint16_t *last_compiled_code;
@@ -237,6 +239,84 @@ bool amiga_raster_wall_mapped_pair(uint16_t *dst,unsigned count,unsigned stride,
     return true;
 }
 
+/* Both pointers have the same alignment within a 16-byte cache line.
+ * Advance to the aligned body, then transfer complete native pixel blocks. */
+static inline void wall_rect_copy_row(uint16_t *dst,const uint16_t *src,unsigned width)
+{
+    unsigned head=((16u-(uintptr_t)dst)&15u)/2u;
+    if(head>width)head=width;
+    if(head) {
+        amiga_raster_copy_words(dst,src,head);
+        dst+=head;src+=head;width-=head;
+    }
+    unsigned blocks=width/8;
+    if(blocks) {
+        --blocks;
+        __asm__ volatile("1: move16 (%[src])+,(%[dst])+\n\tdbra %[blocks],1b"
+            : [src] "+&a"(src),[dst] "+&a"(dst),[blocks] "+&d"(blocks) : : "cc","memory");
+    }
+    amiga_raster_copy_words(dst,src,width&7);
+}
+
+/* A highly magnified rectangular wall has at most 32 changes of source
+ * row in a 256-pixel column. Schedule those changes by screen row and copy
+ * the live colors from Fast RAM in display order. This replaces strided
+ * word writes with contiguous longword writes even at varying depth. */
+void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
+    const AmigaWallRectColumn *columns,unsigned mask,bool cap_top,bool cap_bottom)
+{
+    typedef struct {
+        uint16_t next,x,color;
+    } RowEvent;
+    enum { MAX_EVENTS=320*32+1 };
+    static RowEvent events[MAX_EVENTS];
+    uint16_t heads[256],color_storage[320+8] __attribute__((aligned(16)));
+    uint16_t *colors=color_storage+((uintptr_t)dst&15u)/2u;
+    unsigned event_count=1;
+    memset(heads,0,height*sizeof *heads);
+    rect_pixels+=width*height;
+    ++rect_batches;
+    uint32_t prior_dy=UINT32_MAX;
+    unsigned base=0,remainder=0;
+    for(unsigned x=0;x<width;++x) {
+        const AmigaWallRectColumn *c=&columns[x];
+        unsigned row=(c->y>>16)&mask;
+        uint16_t previous=c->palette[c->column[row]];
+        colors[x]=previous;
+        if(!c->dy)continue;
+        if(c->dy!=prior_dy) {
+            prior_dy=c->dy;
+            base=65536u/c->dy;
+            remainder=65536u-base*c->dy;
+        }
+        unsigned fraction=c->y&65535;
+        unsigned next=(65536u-fraction+c->dy-1)/c->dy;
+        unsigned phase=fraction+next*c->dy-65536u;
+        while(next<height) {
+            row=(row+1)&mask;
+            uint16_t color=c->palette[c->column[row]];
+            if(color!=previous) {
+                events[event_count]=(RowEvent){heads[next],x,color};
+                heads[next]=event_count++;
+                previous=color;
+            }
+            unsigned run=base;
+            if(phase<remainder){++run;phase+=c->dy;}
+            phase-=remainder;
+            next+=run;
+        }
+    }
+    rect_changes+=event_count-1;
+    if(cap_top)wall_rect_copy_row(dst-320,colors,width);
+    for(unsigned row=0;row<height;++row) {
+        for(unsigned event=heads[row];event;event=events[event].next)
+            colors[events[event].x]=events[event].color;
+        wall_rect_copy_row(dst,colors,width);
+        dst+=320;
+    }
+    if(cap_bottom)wall_rect_copy_row(dst,colors,width);
+}
+
 /* Close walls can repeat a single source texel over many screen rows.
  * Advance by exact carry boundaries and write eight repeated words at a
  * time, avoiding the per-pixel fractional addition in the general loop. */
@@ -329,6 +409,92 @@ void amiga_raster_wall_mapped(uint16_t *dst,unsigned count,unsigned stride,
     amiga_raster_wall_decoded(dst,count,stride,column,palette,y,dy,mask);
 }
 
+/* Decode each distinct horizontal source column once. A magnified
+ * sprite reuses an opaque screen-row span for every repeated source row;
+ * index-zero holes keep their existing destination pixels. */
+typedef struct {
+    const uint8_t *source;
+    unsigned limit,shift;
+    uint16_t x,width;
+} AmigaSpriteGroup;
+typedef struct {
+    uint16_t x,count;
+} AmigaSpriteSpan;
+static unsigned sprite_row_calls,sprite_row_pixels;
+
+AmigaSpriteCoverage amiga_raster_sprite_rows_320(uint16_t *dst,unsigned width,unsigned height,
+    const AmigaSpriteRows *sprite)
+{
+    AmigaSpriteCoverage result={0,0};
+    if(!width || width>320 || !height || !sprite->columns || !sprite->rows ||
+       sprite->ptr_bytes<=sprite->ptr_offset)return result;
+    unsigned available=(sprite->ptr_bytes-sprite->ptr_offset)/4u;
+    if(!available)return result;
+    AmigaSpriteGroup groups[320];
+    AmigaSpriteSpan spans[160];
+    uint16_t colors[320] __attribute__((aligned(16)));
+    unsigned group_count=0,previous=UINT32_MAX;
+    uint32_t u=sprite->u;
+    for(unsigned x=0;x<width;++x,u+=sprite->du) {
+        unsigned column=u>>16;
+        if(column>=sprite->columns)column=sprite->columns-1;
+        if(column>=available)column=available-1;
+        if(column==previous){++groups[group_count-1].width;continue;}
+        previous=column;
+        AmigaSpriteGroup *group=&groups[group_count++];
+        *group=(AmigaSpriteGroup){.x=x,.width=1};
+        const uint8_t *entry=sprite->ptr+sprite->ptr_offset+column*4;
+        uint32_t descriptor;
+        memcpy(&descriptor,entry,sizeof descriptor);
+        unsigned mode=descriptor>>24,offset=descriptor&0xffffffu;
+        if((!mode && !offset) || offset>=sprite->wad_bytes)continue;
+        unsigned words=(sprite->wad_bytes-offset)/2;
+        if(words<=sprite->down_strip)continue;
+        group->source=sprite->wad+offset+sprite->down_strip*2u;
+        group->limit=words-1-sprite->down_strip;
+        group->shift=!mode?0:mode==1?5:10;
+    }
+    for(unsigned i=0;i<group_count;++i)
+        if(groups[i].source)result.visible+=groups[i].width*height;
+    uint32_t v=sprite->v;
+    for(unsigned y=0;y<height;) {
+        unsigned row=v>>16,run=1;
+        if(row>=sprite->rows-1 || !sprite->dv) {
+            if(row>=sprite->rows)row=sprite->rows-1;
+            run=height-y;
+        } else if(sprite->dv<65536) {
+            run=(65535u-(v&65535u))/sprite->dv+1u;
+            if(run>height-y)run=height-y;
+        }
+        unsigned span_count=0,opaque=0;
+        for(unsigned i=0;i<group_count;++i) {
+            const AmigaSpriteGroup *g=&groups[i];
+            if(!g->source || row>g->limit)continue;
+            unsigned texel=(sprite_word_read(g->source+row*2u)>>g->shift)&31;
+            if(!texel)continue;
+            uint16_t color=sprite->palette[texel];
+            for(unsigned x=g->x;x<g->x+g->width;++x)colors[x]=color;
+            if(span_count && spans[span_count-1].x+spans[span_count-1].count==g->x)
+                spans[span_count-1].count+=g->width;
+            else spans[span_count++]=(AmigaSpriteSpan){g->x,g->width};
+            opaque+=g->width;
+        }
+        uint16_t *target=dst+y*320;
+        for(unsigned i=0;i<span_count;++i) {
+            const AmigaSpriteSpan *span=&spans[i];
+            uint16_t *out=target+span->x;
+            const uint16_t *source=colors+span->x;
+            for(unsigned r=0;r<run;++r,out+=320)
+                amiga_raster_copy_words(out,source,span->count);
+        }
+        result.drawn+=opaque*run;
+        y+=run;v+=run*sprite->dv;
+    }
+    ++sprite_row_calls;
+    sprite_row_pixels+=result.drawn;
+    return result;
+}
+
 static void amiga_wall_cache_reset(void)
 {
     memset(wall_span_keys,0,sizeof wall_span_keys);
@@ -340,6 +506,8 @@ static void amiga_wall_cache_reset(void)
     memset(row_pending,0,sizeof row_pending);
     memset(shade_victim,0,sizeof shade_victim);
     mapped_pixels=mapped_pair_pixels=compiled_pixels=compiled_maps=magnified_pixels=0;
+    rect_pixels=rect_batches=rect_changes=0;
+    sprite_row_calls=sprite_row_pixels=0;
 }
 
 /* Read four consecutive cached samples and scatter them down one column.
@@ -440,6 +608,10 @@ void amiga_raster_report_cache(void)
     printf("[RTG] Mapped wall pixels=%u paired=%u\n",mapped_pixels,mapped_pair_pixels);
     printf("[RTG] Compiled wall maps=%u pixels=%u\n",compiled_maps,compiled_pixels);
     printf("[RTG] Magnified grouped wall pixels=%u\n",magnified_pixels);
+    printf("[RTG] Magnified wall rectangles=%u pixels=%u color changes=%u\n",
+        rect_batches,rect_pixels,rect_changes);
+    printf("[RTG] Sprite row draws=%u pixels=%u verified=%u\n",
+        sprite_row_calls,sprite_row_pixels,amiga_native_sprites_verified);
     report_floor_cache();
 }
 

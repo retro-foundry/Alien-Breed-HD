@@ -7700,7 +7700,12 @@ static void renderer_wall_flat_rows(RenderSliceContext *ctx, int first, int last
      * pattern. Reuse that code across the whole wall; short strips retain
      * the contiguous row gather. */
     if(decoded && width==320 && count>=16 && cb-ct+1>=48) {
-        for(int i=0;i<count;++i) {
+        if((uint32_t)dy<=8192 && cb-ct+1>=64 && cb-ct+1<=256) {
+            AmigaWallRectColumn rect[count];
+            for(int i=0;i<count;++i)
+                rect[i]=(AmigaWallRectColumn){columns[i].strip,shared_palette?shared_palette:columns[i].palette,y,dy};
+            amiga_raster_wall_rect_320(pixels+ct*width+first,count,cb-ct+1,rect,mask,false,false);
+        } else for(int i=0;i<count;++i) {
             const uint16_t *palette=shared_palette?shared_palette:columns[i].palette;
             RendererPixel *out=pixels+ct*width+first+i;
             amiga_raster_wall_mapped(out,cb-ct+1,width,columns[i].strip,palette,y,dy,mask);
@@ -7843,6 +7848,28 @@ static inline int32_t renderer_amiga_project_split(int32_t factor,int32_t upper,
     return (int32_t)((uint32_t)factor*(uint32_t)upper+(uint32_t)(low>>8))>>shift;
 }
 
+typedef struct {
+    uint16_t *out;
+    unsigned width,height;
+    bool cap_top,cap_bottom;
+    AmigaWallRectColumn columns[320];
+} AmigaWallRectBatch;
+
+static void renderer_amiga_flush_wall_rect(AmigaWallRectBatch *batch,unsigned mask)
+{
+    if(batch->width>=16)
+        amiga_raster_wall_rect_320(batch->out,batch->width,batch->height,batch->columns,
+                                    mask,batch->cap_top,batch->cap_bottom);
+    else for(unsigned i=0;i<batch->width;++i) {
+        const AmigaWallRectColumn *c=&batch->columns[i];
+        uint16_t *out=batch->out+i;
+        amiga_raster_wall_mapped(out,batch->height,320,c->column,c->palette,c->y,c->dy,mask);
+        if(batch->cap_top)out[-320]=out[0];
+        if(batch->cap_bottom)out[batch->height*320]=out[(batch->height-1)*320];
+    }
+    batch->width=0;
+}
+
 /* Normal 320-pixel opaque wall strips have bounded texture numerators.
  * Wider projection products use two 32-bit multiplies when both parts fit. */
 static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext *ctx,int first,int last,
@@ -7902,6 +7929,9 @@ static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext
     uint32_t prior_height=0,dy=0,previous_inverse=0;
     int32_t previous_column=0;
     RendererPixel *pixels=renderer_active_cw();
+    AmigaWallRectBatch rect;
+    rect.width=0;
+    bool rect_enabled=!amiga_rotation_reused && last-first+1>=16;
     for(int x=first;x<=last;++x,bright+=walk->brightness_step,
         renderer_amiga_walk_16(&inv_frac,&inv,inv_frac_step,inv_step),
         renderer_amiga_walk_16(&tex_frac,&tex,tex_frac_step,tex_step)) {
@@ -7951,21 +7981,33 @@ static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext
         unsigned count=cb-ct+1;
         int left=x==first && x>ctx->slice_left,right=x==last && x+1<ctx->slice_right;
         bool cap_top=ct>ctx->top_clip,cap_bottom=!floor_occluded && cb<ctx->bot_clip;
-        if(amiga_rotation_reused) {
-            amiga_raster_wall_cached(out,count,320,strip,palette,y,dy,mask);
-            if(left)amiga_raster_wall_cached(out-1,count,320,strip,palette,y,dy,mask);
-            if(right)amiga_raster_wall_cached(out+1,count,320,strip,palette,y,dy,mask);
+        if(rect_enabled && !left && !right && dy<=8192 && count>=64 && count<=256) {
+            if(rect.width && (rect.out+rect.width!=out || rect.height!=count ||
+               rect.cap_top!=cap_top || rect.cap_bottom!=cap_bottom))
+                renderer_amiga_flush_wall_rect(&rect,mask);
+            if(!rect.width) {
+                rect.out=out;rect.height=count;rect.cap_top=cap_top;rect.cap_bottom=cap_bottom;
+            }
+            rect.columns[rect.width++]=(AmigaWallRectColumn){strip,palette,y,dy};
         } else {
-            amiga_raster_wall_mapped(out,count,320,strip,palette,y,dy,mask);
-            if(left)amiga_raster_wall_decoded(out-1,count,320,strip,palette,y,dy,mask);
-            if(right)amiga_raster_wall_decoded(out+1,count,320,strip,palette,y,dy,mask);
+            if(rect.width)renderer_amiga_flush_wall_rect(&rect,mask);
+            if(amiga_rotation_reused) {
+                amiga_raster_wall_cached(out,count,320,strip,palette,y,dy,mask);
+                if(left)amiga_raster_wall_cached(out-1,count,320,strip,palette,y,dy,mask);
+                if(right)amiga_raster_wall_cached(out+1,count,320,strip,palette,y,dy,mask);
+            } else {
+                amiga_raster_wall_mapped(out,count,320,strip,palette,y,dy,mask);
+                if(left)amiga_raster_wall_decoded(out-1,count,320,strip,palette,y,dy,mask);
+                if(right)amiga_raster_wall_decoded(out+1,count,320,strip,palette,y,dy,mask);
+            }
+            if(cap_top)out[-320]=out[0];
+            if(cap_bottom)out[count*320]=out[(count-1)*320];
         }
-        if(cap_top)out[-320]=out[0];
-        if(cap_bottom)out[count*320]=out[(count-1)*320];
         if(clip && !amiga_scene_record_clip && !left && !right)
             renderer_column_clip_add_span_prechecked(clip,x,ct>ctx->top_clip?ct-1:ct,cb<ctx->bot_clip?cb+1:cb,z);
         else if(ctx->update_column_clip)renderer_wall_register_column(ctx,x,ct,cb,z,left,right,clip);
     }
+    if(rect.width)renderer_amiga_flush_wall_rect(&rect,mask);
     return true;
 }
 #endif
@@ -11906,12 +11948,19 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
 
     int32_t src_col_fp = (int32_t)dx_start * src_col_step;
 
-#if defined(AB3D_DOS) && !AB3D_CW_COL_MAJOR
+#if (defined(AB3D_DOS) || defined(AB3D_AMIGA)) && !AB3D_CW_COL_MAJOR
+#ifdef AB3D_AMIGA
+    RendererPixel *amiga_sprite_verify=NULL;
+#endif
     if(!expand && !have_pick && !pick_graphic && !spill_visualize &&
-       !mark_sprite_pick_zone_none && rw==320) {
-        /* All sprite scales benefit from contiguous DOS row writes.
-         * Geometric X masks are already disjoint rectangles. A spill can use
-         * them directly when no wall-depth span changes its vertical clip. */
+       !mark_sprite_pick_zone_none && rw==320
+#ifdef AB3D_AMIGA
+       && (unsigned)(dx_end-dx_start)*(unsigned)draw_row_count>=512 &&
+       (src_row_step<65536 || src_col_step<65536)
+#endif
+       ) {
+        /* Geometric X masks are already disjoint rectangles. A spill can
+         * use them directly when no wall-depth span changes its vertical clip. */
         int clear=1;
         const ColumnClip *cc=&g_renderer.clip;
         if(is_spill && cc->z && cc->top && cc->bot) {
@@ -11926,28 +11975,54 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
                 }
         }
         if(clear) {
-            DosSpriteCoverage coverage={0,0};unsigned columns=0;
+            unsigned visible=0,drawn=0,columns=0;
+            RendererPixel *target=cw;
+#ifdef AB3D_AMIGA
+            if(amiga_verify_native_sprites) {
+                amiga_sprite_verify=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,(size_t)rw*rh*sizeof *cw);
+                if(!amiga_sprite_verify){fprintf(stderr,"Native sprite verification allocation failed\n");exit(1);}
+                for(int row=draw_top;row<=draw_bot;++row)
+                    memcpy(amiga_sprite_verify+(size_t)row*rw+sx+dx_start,
+                           cw+(size_t)row*rw+sx+dx_start,(dx_end-dx_start)*sizeof *cw);
+                target=amiga_sprite_verify;
+            }
+#endif
             for(int gi=0;gi<geom_dx_count;gi++) {
                 unsigned first=(unsigned)geom_dx_starts[gi];
                 unsigned count=(unsigned)(geom_dx_ends[gi]-geom_dx_starts[gi]);
+#ifdef AB3D_AMIGA
+                AmigaSpriteRows sprite={wad,ptr_data,wad_size,ptr_size,spr_cw,
+                    ptr_offset,first*(uint32_t)src_col_step,(uint32_t)src_col_step,
+                    (uint32_t)(draw_top-sy)*(uint32_t)src_row_step,(uint32_t)src_row_step,
+                    (unsigned)eff_cols,(unsigned)eff_rows,(unsigned)down_strip_i};
+                AmigaSpriteCoverage part=amiga_raster_sprite_rows_320(
+                    target+(size_t)draw_top*rw+(size_t)(sx+(int)first),
+                    count,(unsigned)draw_row_count,&sprite);
+#else
                 DosSpriteRows sprite={wad,ptr_data,wad_size,ptr_size,spr_cw,NULL,
                                       ptr_offset,first*(uint32_t)src_col_step,(uint32_t)src_col_step,
                                       (unsigned)eff_cols,(unsigned)down_strip_i,
                                       (uint32_t)(draw_top-sy)*(uint32_t)src_row_step,
                                       (uint32_t)src_row_step,(unsigned)eff_rows-1u};
                 DosSpriteCoverage part=dos_raster_sprite_rows(
-                    cw+(size_t)draw_top*rw+(size_t)(sx+(int)first),
+                    target+(size_t)draw_top*rw+(size_t)(sx+(int)first),
                     count,(unsigned)draw_row_count,(unsigned)rw,&sprite);
-                coverage.visible+=part.visible;coverage.drawn+=part.drawn;columns+=count;
+#endif
+                visible+=part.visible;drawn+=part.drawn;columns+=count;
             }
-            if(profile_collect_stats) {
-                ctx->workload_stats.sprite_pixels_visible+=coverage.visible;
-                ctx->workload_stats.sprite_pixels_tested+=coverage.visible;
-                ctx->workload_stats.sprite_pixels_drawn+=coverage.drawn;
-                ctx->workload_stats.sprite_pixels_wall_occluded+=
-                    (uint64_t)((unsigned)(dx_end-dx_start)-columns)*(unsigned)draw_row_count;
+#ifdef AB3D_AMIGA
+            if(!amiga_sprite_verify)
+#endif
+            {
+                if(profile_collect_stats) {
+                    ctx->workload_stats.sprite_pixels_visible+=visible;
+                    ctx->workload_stats.sprite_pixels_tested+=visible;
+                    ctx->workload_stats.sprite_pixels_drawn+=drawn;
+                    ctx->workload_stats.sprite_pixels_wall_occluded+=
+                        (uint64_t)((unsigned)(dx_end-dx_start)-columns)*(unsigned)draw_row_count;
+                }
+                return;
             }
-            return;
         }
     }
 #endif
@@ -11962,8 +12037,8 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
         }
     }
 
-#if defined(AB3D_DOS)
-    int dos_decoded_column=-1;
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    int decoded_column=-1;
 #endif
     /* --- Column loop ---
      * Spill geometry is a draw mask only; source columns still follow the
@@ -12021,10 +12096,10 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
             if (decode_rows > eff_rows) decode_rows = eff_rows;
             if (decode_rows > 0) {
                 int decode_column = 1;
-#if defined(AB3D_DOS)
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
                 /* A magnified source column can cover several screen columns. */
-                decode_column = dos_decoded_column != src_col;
-                dos_decoded_column = src_col;
+                decode_column = decoded_column != src_col;
+                decoded_column = src_col;
 #endif
                 if (decode_column) for (int rr = 0; rr < decode_rows; rr++) {
                     const int src_byte = rr << 1;
@@ -12369,6 +12444,18 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
         }
     }
 
+#ifdef AB3D_AMIGA
+    if(amiga_sprite_verify) {
+        for(int row=draw_top;row<=draw_bot;++row)
+            if(memcmp(amiga_sprite_verify+(size_t)row*rw+sx+dx_start,
+                      cw+(size_t)row*rw+sx+dx_start,(dx_end-dx_start)*sizeof *cw)) {
+                fprintf(stderr,"Native sprite pixel mismatch: row %d, columns %d-%d\n",row,sx+dx_start,sx+dx_end);
+                exit(1);
+            }
+        ++amiga_native_sprites_verified;
+        ab3d_aligned_free(amiga_sprite_verify);
+    }
+#endif
     if (profile_collect_stats) {
         uint64_t tested_pixels = sprite_visible_rows_total;
         ctx->workload_stats.sprite_pixels_visible += sprite_visible_rows_total;

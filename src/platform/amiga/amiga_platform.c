@@ -63,6 +63,8 @@ bool amiga_coarse_profile;
 bool amiga_static_scene_cache=true;
 bool amiga_verify_scene_cache;
 bool amiga_verify_native_walls;
+bool amiga_verify_native_sprites;
+unsigned amiga_native_sprites_verified;
 bool amiga_verify_floor_math;
 bool amiga_verify_zone_order;
 unsigned amiga_order_side_reuses,amiga_order_reuses_verified;
@@ -101,6 +103,7 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--no-static-scene-cache") == 0) amiga_static_scene_cache = false;
         else if (strcmp(argv[i], "--verify-static-scene-cache") == 0) amiga_verify_scene_cache = true;
         else if (strcmp(argv[i], "--verify-native-walls") == 0) amiga_verify_native_walls = true;
+        else if (strcmp(argv[i], "--verify-native-sprites") == 0) amiga_verify_native_sprites = true;
         else if (strcmp(argv[i], "--verify-floor-math") == 0) amiga_verify_floor_math = true;
         else if (strcmp(argv[i], "--verify-zone-order") == 0) amiga_verify_zone_order = true;
         else if (strcmp(argv[i], "--turn") == 0) amiga_benchmark_turn = true;
