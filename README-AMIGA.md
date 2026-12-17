@@ -132,6 +132,9 @@ saving roughly 700 KiB of Fast RAM at 320x240.
 Neither current 320x240 route had a steady frame over 50 ms. The 30 FPS
 minimum remains unmet in complex scenes. The slowest benchmark frames
 overall occurred during the cold startup at 57.1 ms and 62.1 ms, respectively.
+At 320x256 the current combat route averaged 38.8 FPS, with a 41 ms
+99th percentile and a 42.9 ms slowest steady frame. The 24 MB walking
+and turning test also completed using 2048 wall maps and shaded columns.
 
 The renderer retains native-resolution geometry, texture sampling, sprite
 clipping and 50 Hz gameplay simulation. It reuses exact opaque terrain groups
