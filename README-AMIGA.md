@@ -61,7 +61,10 @@ reports the slowest steady gameplay frame and counts over 50 ms and
 `--no-gun-cache` permits a same-build comparison of weapon animation costs.
 `--verify-gun-cache` compares all retained weapon frames to the original
 scaled draws. `--verify-floor-math` and `--verify-native-walls` compare the
-native calculations and wall pixels with their reference paths.
+native floor rows, edge interpolation and wall pixels with their reference
+paths. `--verify-native-sprites` compares scanline sprite output against
+the original column renderer and bounded portal geometry against the wide
+integer calculations.
 `--verify-zone-order` recalculates reused room orders and compares them
 with the full portal-side sorting algorithm.
 
@@ -138,6 +141,29 @@ and turning test also completed using 2048 wall maps and shaded columns.
 A shorter 360-frame Level 2 combat route completed in 4.888 seconds, with
 zero frames over 33.3 ms and a 27.8 ms slowest steady frame. A 640x480
 floor-math comparison and the Paula hardware water-filter diagnostic passed.
+
+The subsequent scanline renderer schedules exact color changes for
+magnified rectangular walls and writes their rows with aligned MOVE16
+transfers. Magnified billboards reuse opaque scanline spans, portal-side
+geometry uses bounded integer arithmetic, and the floor rasterizer and
+polygon-edge setup use shorter exact inner loops.
+
+| 720-frame Level 1 route, 320x240 | Previous average | New average | Previous / new 99th percentile | Previous / new frames over 33.3 ms | Previous / new slowest steady frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Movement and damage flashes | 39.5 FPS | 43.7 FPS | 39 / 36 ms | 166 / 102 | 40.4 / 38.1 ms |
+| Movement, firing and damage flashes | 39.4 FPS | 44.0 FPS | 40 / 37 ms | 203 / 127 | 40.7 / 38.0 ms |
+
+At 320x256, the new combat route averages 43.2 FPS, with 160 frames
+above 33.3 ms (250 previously), a 38 ms 99th percentile and a 39.3 ms
+slowest steady frame. The new routes have zero steady frames over 50 ms.
+The complex Level 1 views still exceed the 33.3 ms target on some frames. Native pixel
+comparisons covered 2413 wall strips, 60358 floor rows, 11490 floor edges,
+74 sprites and 1083 portal geometry queries; all matched the references.
+With 24 MB Fast RAM, the 140-frame walking and turning test completed
+in 4.765 seconds with the optional wall-map and weapon caches disabled.
+The 360-frame Level 2 route now completes in 4.240 seconds with all
+frames below 33.3 ms. The 640x480 floor comparison and the original Paula
+water-filter diagnostic also pass with the new renderer.
 
 The renderer retains native-resolution geometry, texture sampling, sprite
 clipping and 50 Hz gameplay simulation. It reuses exact opaque terrain groups
