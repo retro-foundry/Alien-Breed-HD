@@ -4398,6 +4398,9 @@ static inline int renderer_view_center_y(void)
     return center_y;
 }
 
+#ifdef AB3D_AMIGA
+typedef struct AmigaFloorRows AmigaFloorRows;
+#endif
 typedef struct {
     int width;
     int base_w;
@@ -4408,7 +4411,7 @@ typedef struct {
     int32_t sin_v;
     uint64_t dist_num_abs;
 #ifdef AB3D_AMIGA
-    int cache_slot;
+    AmigaFloorRows *cache;
     uint32_t cam_u,cam_v;
 #endif
 } FloorDrawCommon;
@@ -4427,21 +4430,49 @@ typedef struct {
  * the exact scanline steps independently of camera X/Z translation. */
 enum { AMIGA_FLOOR_CACHE_SLOTS=24, AMIGA_FLOOR_CACHE_ROWS=1201 };
 typedef struct {
+    uint32_t math_stamp,distance_stamp;
+    FloorRowMath math;
+} __attribute__((aligned(4))) AmigaFloorRow;
+struct AmigaFloorRows {
     uint64_t distance;
     int16_t scale;
     uint32_t generation;
-    uint32_t math_stamp,last_used;
+    uint32_t math_stamp,distance_stamp,last_used;
     int32_t near_dist,max_dist;
-    uint32_t valid[AMIGA_FLOOR_CACHE_ROWS];
-    uint8_t dist_valid[AMIGA_FLOOR_CACHE_ROWS];
-    int32_t distances[AMIGA_FLOOR_CACHE_ROWS];
-    FloorRowMath math[AMIGA_FLOOR_CACHE_ROWS];
-} AmigaFloorRows;
+    AmigaFloorRow *rows;
+};
 static AmigaFloorRows amiga_floor_rows[AMIGA_FLOOR_CACHE_SLOTS];
+static AmigaFloorRow *amiga_floor_row_storage;
+static unsigned amiga_floor_row_capacity;
 static unsigned amiga_floor_row_slots,amiga_floor_row_generation=1;
 static unsigned amiga_floor_use_frame=1;
 static bool amiga_floor_cache_active;
 static unsigned amiga_floor_math_verified;
+
+static void renderer_amiga_release_floor_rows(void)
+{
+    ab3d_aligned_free(amiga_floor_row_storage);
+    amiga_floor_row_storage=NULL;
+    amiga_floor_row_capacity=amiga_floor_row_slots=0;
+    amiga_floor_cache_active=false;
+    memset(amiga_floor_rows,0,sizeof amiga_floor_rows);
+}
+
+/* Reserve only the active view's scanlines in Fast RAM. Keep the exact
+ * distance and UV math together in the cache line used by a row lookup. */
+static void renderer_amiga_prepare_floor_rows(int height)
+{
+    unsigned capacity=height>=0 && height<AMIGA_FLOOR_CACHE_ROWS?(unsigned)height+1:0;
+    if(amiga_floor_row_capacity==capacity)return;
+    renderer_amiga_release_floor_rows();
+    amiga_floor_row_capacity=capacity;
+    if(!capacity)return;
+    amiga_floor_row_storage=ab3d_aligned_calloc(AB3D_CACHE_LINE_SIZE,
+        AMIGA_FLOOR_CACHE_SLOTS*capacity,sizeof *amiga_floor_row_storage);
+    if(!amiga_floor_row_storage)return;
+    for(unsigned i=0;i<AMIGA_FLOOR_CACHE_SLOTS;++i)
+        amiga_floor_rows[i].rows=amiga_floor_row_storage+i*capacity;
+}
 #endif
 
 static void renderer_floor_prepare_row_recip_table(int height)
@@ -4538,10 +4569,10 @@ static inline void renderer_floor_prepare_common(FloorDrawCommon *common,
     common->sin_v = ((int32_t)rs->sinval) << 1;
     common->dist_num_abs = dist_num_abs;
 #ifdef AB3D_AMIGA
-    common->cache_slot=-1;
+    common->cache=NULL;
     common->cam_u=(uint32_t)rs->xoff*(uint32_t)common->cam_scale;
     common->cam_v=(uint32_t)rs->zoff*(uint32_t)common->cam_scale;
-    if(amiga_floor_cache_active && rs->height<AMIGA_FLOOR_CACHE_ROWS) {
+    if(amiga_floor_cache_active) {
         unsigned i;
         for(i=0;i<amiga_floor_row_slots;i++) {
             if(amiga_floor_rows[i].distance==dist_num_abs && amiga_floor_rows[i].scale==scaleval)break;
@@ -4557,18 +4588,23 @@ static inline void renderer_floor_prepare_common(FloorDrawCommon *common,
                 if(i==amiga_floor_row_slots)++amiga_floor_row_slots;
                 rows->distance=dist_num_abs;rows->scale=scaleval;
                 rows->near_dist=rs->floor_uv_dist_near;rows->max_dist=rs->floor_uv_dist_max;
-                memset(rows->dist_valid,0,sizeof rows->dist_valid);
+                if(++rows->distance_stamp==0) {
+                    for(unsigned row=0;row<amiga_floor_row_capacity;++row)
+                        rows->rows[row].distance_stamp=0;
+                    rows->distance_stamp=1;
+                }
                 rows->generation=0;
             }
             if(rows->generation!=amiga_floor_row_generation) {
                 rows->generation=amiga_floor_row_generation;
                 if(++rows->math_stamp==0) {
-                    memset(rows->valid,0,sizeof rows->valid);
+                    for(unsigned row=0;row<amiga_floor_row_capacity;++row)
+                        rows->rows[row].math_stamp=0;
                     rows->math_stamp=1;
                 }
             }
             rows->last_used=amiga_floor_use_frame;
-            common->cache_slot=(int)i;
+            common->cache=rows;
         }
     }
 #endif
@@ -4681,10 +4717,11 @@ static inline void renderer_floor_prepare_row_math(FloorRowMath *row_math,
 {
 #ifdef AB3D_AMIGA
     int cache_row=row_dist<0?-row_dist:row_dist;
-    AmigaFloorRows *cache=common->cache_slot>=0 && cache_row<=rs->height
-        ? &amiga_floor_rows[common->cache_slot] : NULL;
-    if(cache && cache->valid[cache_row]==cache->math_stamp) {
-        *row_math=cache->math[cache_row];
+    AmigaFloorRows *cache=common->cache;
+    AmigaFloorRow *entry=cache && (unsigned)cache_row<amiga_floor_row_capacity
+        ? &cache->rows[cache_row] : NULL;
+    if(entry && entry->math_stamp==cache->math_stamp) {
+        *row_math=entry->math;
         row_math->u_base+=common->cam_u;
         row_math->v_base+=common->cam_v;
         if(amiga_verify_floor_math)renderer_amiga_check_floor_math(row_math,rs,common,row_dist);
@@ -4693,11 +4730,8 @@ static inline void renderer_floor_prepare_row_math(FloorRowMath *row_math,
 #endif
 #ifdef AB3D_AMIGA
     int32_t dist;
-    if(cache && cache->dist_valid[cache_row])dist=cache->distances[cache_row];
-    else {
-        dist=renderer_floor_compute_dist(rs,common,row_dist);
-        if(cache){cache->distances[cache_row]=dist;cache->dist_valid[cache_row]=1;}
-    }
+    if(entry && entry->distance_stamp==cache->distance_stamp)dist=entry->math.dist;
+    else dist=renderer_floor_compute_dist(rs,common,row_dist);
 #else
     int32_t dist = renderer_floor_compute_dist(rs, common, row_dist);
 #endif
@@ -4754,9 +4788,10 @@ static inline void renderer_floor_prepare_row_math(FloorRowMath *row_math,
         row_math->bright_term = (int16_t)(5 + (dist >> 8));
     }
 #ifdef AB3D_AMIGA
-    if(cache) {
-        cache->math[cache_row]=*row_math;
-        cache->valid[cache_row]=cache->math_stamp;
+    if(entry) {
+        entry->math=*row_math;
+        entry->math_stamp=cache->math_stamp;
+        entry->distance_stamp=cache->distance_stamp;
     }
     row_math->u_base+=common->cam_u;
     row_math->v_base+=common->cam_v;
@@ -5561,12 +5596,14 @@ static inline uint32_t renderer_amiga_wall_z(uint32_t inv)
 void renderer_amiga_prepare_gameplay(void)
 {
     renderer_amiga_prepare_wall_depth();
+    renderer_amiga_prepare_floor_rows(g_renderer.height);
     amiga_raster_prepare_gameplay_caches();
     amiga_prepare_flash_luts();
 }
 void renderer_amiga_release_gameplay(void)
 {
     renderer_amiga_scene_reset();
+    renderer_amiga_release_floor_rows();
     amiga_raster_release_gameplay_caches();
     amiga_release_flash_luts();
     renderer_amiga_release_gun_frames();
@@ -5636,6 +5673,7 @@ __attribute__((cold)) void renderer_dos_set_view_size(int w, int h)
 void renderer_shutdown(void)
 {
 #ifdef AB3D_AMIGA
+    renderer_amiga_release_floor_rows();
     ab3d_aligned_free(amiga_wall_depth);amiga_wall_depth=NULL;
 #endif
 #if defined(AB3D_DOS) && defined(AB3D_NATIVE_RGB565)
@@ -7774,8 +7812,11 @@ void renderer_dos_wall_column_submit(RendererDosWallBatch *batch,int x,RendererP
 #endif
 
 #ifdef AB3D_AMIGA
+static unsigned amiga_wall_fast_columns,amiga_wall_reference_columns;
+static unsigned amiga_wall_projection_reject,amiga_wall_texture_reject,amiga_wall_divisions;
 static inline int32_t renderer_amiga_texture_column(int32_t numerator,int32_t depth)
 {
+    if(amiga_coarse_profile)++amiga_wall_divisions;
     int32_t remainder;
     __asm__("divsl.l %2,%1:%0" : "+&d"(numerator),"=&d"(remainder) : "dm"(depth) : "cc");
     return numerator-(remainder<0);
@@ -7792,9 +7833,18 @@ static inline void renderer_amiga_walk_16(uint32_t *fraction,int32_t *whole,
         : [fs] "d"(fraction_step),[ws] "d"(whole_step) : "cc");
 }
 
-/* Normal 320-pixel opaque wall strips have bounded 32-bit projection and
- * texture numerators. Keep that case in a compact integer loop, with the
- * ordinary wide implementation retained for all other wall shapes. */
+/* Split the inverse depth into its low byte and upper bits. Moving the
+ * low product and rounding bias down eight bits before adding the upper
+ * product is exact, including signed projections and negative half ties. */
+static inline int32_t renderer_amiga_project_split(int32_t factor,int32_t upper,int32_t lower,
+                                                    int32_t bias,unsigned shift)
+{
+    int32_t low=(int32_t)((uint32_t)factor*(uint32_t)lower+(uint32_t)bias);
+    return (int32_t)((uint32_t)factor*(uint32_t)upper+(uint32_t)(low>>8))>>shift;
+}
+
+/* Normal 320-pixel opaque wall strips have bounded texture numerators.
+ * Wider projection products use two 32-bit multiplies when both parts fit. */
 static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext *ctx,int first,int last,
     const DosWallInterpolants *walk,int32_t top_factor,int32_t bot_factor,uint32_t texture_height,
     const uint8_t *texture,const uint8_t *pal,int rows,unsigned mask,int horand,int fromtile,
@@ -7816,13 +7866,32 @@ static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext
     int32_t top_scale=top_factor>>shift,bot_scale=bot_factor>>shift;
     int64_t top_limit=(int64_t)top_scale*largest,bot_limit=(int64_t)bot_scale*largest;
     int64_t tex_start=walk->texture>>16,tex_end=(walk->texture+walk->texture_step*(last-first))>>16;
-    if(largest>0x1000000 || top_limit<INT32_MIN || top_limit>INT32_MAX-rounding ||
-       bot_limit<INT32_MIN || bot_limit>INT32_MAX-rounding ||
-       tex_start<-0x1fffffff || tex_start>0x1fffffff || tex_end<-0x1fffffff || tex_end>0x1fffffff)return false;
+    int top_bias=rounding-(top_scale<0),bot_bias=rounding-(bot_scale<0);
+    bool split_projection=top_limit<INT32_MIN || top_limit>INT32_MAX-rounding ||
+                          bot_limit<INT32_MIN || bot_limit>INT32_MAX-rounding;
+    if(largest>0x1000000) {
+        if(amiga_coarse_profile)amiga_wall_projection_reject+=last-first+1;
+        return false;
+    }
+    if(split_projection) {
+        int64_t top_low=(int64_t)top_scale*255+top_bias;
+        int64_t bot_low=(int64_t)bot_scale*255+bot_bias;
+        int64_t top_upper=(top_limit+top_bias)>>8;
+        int64_t bot_upper=(bot_limit+bot_bias)>>8;
+        if(top_low<INT32_MIN || top_low>INT32_MAX || bot_low<INT32_MIN || bot_low>INT32_MAX ||
+           top_upper<INT32_MIN || top_upper>INT32_MAX || bot_upper<INT32_MIN || bot_upper>INT32_MAX) {
+            if(amiga_coarse_profile)amiga_wall_projection_reject+=last-first+1;
+            return false;
+        }
+    }
+    if(tex_start<-0x1fffffff || tex_start>0x1fffffff || tex_end<-0x1fffffff || tex_end>0x1fffffff) {
+        if(amiga_coarse_profile)amiga_wall_texture_reject+=last-first+1;
+        return false;
+    }
+    if(amiga_coarse_profile)amiga_wall_fast_columns+=last-first+1;
     const uint32_t *offsets=decoded->column_offsets+(__builtin_ctz((unsigned)rows)-4)*1024;
     ColumnClip *clip=renderer_wall_clip_for_span(ctx,first,last);
     const int center=renderer_view_center_y();
-    int top_bias=rounding-(top_scale<0),bot_bias=rounding-(bot_scale<0);
     int clip_top=ctx->wall_top_clip>=0?ctx->wall_top_clip:ctx->top_clip;
     int clip_bot=ctx->wall_bot_clip>=0?ctx->wall_bot_clip:ctx->bot_clip;
     int32_t tex=(int32_t)tex_start;
@@ -7836,8 +7905,15 @@ static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext
     for(int x=first;x<=last;++x,bright+=walk->brightness_step,
         renderer_amiga_walk_16(&inv_frac,&inv,inv_frac_step,inv_step),
         renderer_amiga_walk_16(&tex_frac,&tex,tex_frac_step,tex_step)) {
-        int top=((top_scale*inv+top_bias)>>projection_shift)+center;
-        int bot=((bot_scale*inv+bot_bias)>>projection_shift)+center;
+        int top,bot;
+        if(split_projection) {
+            int32_t upper=inv>>8,lower=inv&255;
+            top=renderer_amiga_project_split(top_scale,upper,lower,top_bias,projection_shift-8)+center;
+            bot=renderer_amiga_project_split(bot_scale,upper,lower,bot_bias,projection_shift-8)+center;
+        } else {
+            top=((top_scale*inv+top_bias)>>projection_shift)+center;
+            bot=((bot_scale*inv+bot_bias)>>projection_shift)+center;
+        }
         if(bot<=top)bot=top+1;
         int ct=top<clip_top?clip_top:top,cb=bot>clip_bot?clip_bot:bot;
         bool floor_occluded=false;
@@ -7926,6 +8002,9 @@ static void renderer_wall_native_columns_reference(RenderSliceContext *ctx, int 
                                           int rows, unsigned mask, int horand, int fromtile,
                                           uint32_t yoff, int d6_max)
 {
+#ifdef AB3D_AMIGA
+    if(amiga_coarse_profile)amiga_wall_reference_columns+=last-first+1;
+#endif
     ColumnClip *prechecked_clip = renderer_wall_clip_for_span(ctx, first, last);
     int width = g_renderer.width, center = renderer_view_center_y();
     RendererPixel *pixels = renderer_active_cw();
@@ -17992,7 +18071,7 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
             renderer_floor_prepare_common(&span_common, r, rel_h, scaleval);
             if (entry_type == 7) {
 #ifdef AB3D_AMIGA
-                span_common.cache_slot=-1;
+                span_common.cache=NULL;
 #endif
                 /* Same distance scale as pastfloorbright, retaining fractional
                  * height on both sides of the waterline. */
@@ -19199,8 +19278,7 @@ static void renderer_draw_display_impl(GameState *state)
        floor_cache_near!=r->floor_uv_dist_near || floor_cache_max!=r->floor_uv_dist_max) {
         if(++amiga_floor_row_generation==0) {
             amiga_floor_row_generation=1;
-            amiga_floor_row_slots=0;
-            memset(amiga_floor_rows,0,sizeof amiga_floor_rows);
+            renderer_amiga_release_floor_rows();
         }
         floor_cache_height=r->height;
         floor_cache_width=r->width;
@@ -19218,7 +19296,8 @@ static void renderer_draw_display_impl(GameState *state)
         amiga_floor_use_frame=1;
         for(unsigned i=0;i<amiga_floor_row_slots;++i)amiga_floor_rows[i].last_used=0;
     }
-    amiga_floor_cache_active=true;
+    renderer_amiga_prepare_floor_rows(r->height);
+    amiga_floor_cache_active=amiga_floor_row_storage!=NULL;
 #endif
     RendererWorldZonePrepass world_zone_prepass;
     renderer_build_world_zone_prepass(state, frame_idx, trace_clip, &world_zone_prepass);
