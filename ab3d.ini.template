@@ -120,8 +120,10 @@ weapon_post_gl=1
 # scaled to fit, centered, preserving aspect ratio (letterboxing as needed).
 # The 3D projection keeps the Amiga large-screen shape height-relative, so
 # widescreen resolutions add side view instead of stretching the original view.
-render_width=1920
-render_height=1080
+# Desktop builds use the current desktop resolution for omitted dimensions.
+# Uncomment these to set a fixed render resolution.
+#render_width=1920
+#render_height=1080
 
 # Internal renderer multiplier.
 # 1 = normal internal size, 2 = 2x, 4 = 4x (supersampled, then downscaled).

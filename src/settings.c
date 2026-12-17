@@ -854,6 +854,22 @@ static int try_load_settings_file(GameState *state, const char *path, const char
 
 void settings_load(GameState *state)
 {
+#if !defined(AB3D_DOS) && !defined(AB3D_AMIGA) && !defined(__EMSCRIPTEN__)
+    /* Use the same primary desktop as display_init. Refresh the defaults on
+     * every INI load so commenting out a previously set value works too. */
+    SDL_DisplayMode desktop;
+    if (SDL_WasInit(SDL_INIT_VIDEO) &&
+        SDL_GetDesktopDisplayMode(0, &desktop) == 0 &&
+        desktop.w >= 96 && desktop.h >= 80) {
+        int largest = desktop.w > desktop.h ? desktop.w : desktop.h;
+        double scale = largest > RENDER_INTERNAL_MAX_DIM
+            ? (double)RENDER_INTERNAL_MAX_DIM / largest : 1.0;
+        int width = (int)(desktop.w * scale + 0.5);
+        int height = (int)(desktop.h * scale + 0.5);
+        state->cfg_render_width = (int16_t)(width < 96 ? 96 : width);
+        state->cfg_render_height = (int16_t)(height < 80 ? 80 : height);
+    }
+#endif
     char *base = SDL_GetBasePath();
     char default_save_path[SETTINGS_PATH_MAX] = "ab3d.ini";
 
