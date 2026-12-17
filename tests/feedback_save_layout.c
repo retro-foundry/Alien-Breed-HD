@@ -40,6 +40,29 @@ int main(void)
         assert(restored.cfg_dos_screen_size == 80);
         fclose(f);
     }
+    /* Files saved by the v8 executable before the blast-lighting addition
+     * have the same serialized tail at the previous LevelState boundary. */
+    size_t align=_Alignof(uint8_t *);
+    size_t old_workspace=(offsetof(LevelState,blast_light)+align-1)/align*align;
+    size_t added=offsetof(LevelState,workspace)-old_workspace;
+    size_t current_tail=offsetof(GameState,current_level),old_tail=current_tail-added;
+    size_t old_size=sizeof(current)-added;
+    unsigned char legacy[sizeof(GameState)];
+    memcpy(legacy,&current,old_tail);
+    memcpy(legacy+old_tail,(const unsigned char *)&current+current_tail,sizeof(current)-current_tail);
+    for(unsigned version=7;version<=8;++version) {
+        hdr.version=version;
+        hdr.game_state_size=old_size;
+        f=fopen("build/feedback-tests/save-layout.tmp","w+b");assert(f);
+        assert(fwrite(legacy,1,old_size,f)==old_size);
+        rewind(f);
+        assert(player_save_read_game_state(f,&hdr,&restored));
+        assert(restored.current_level==11 && restored.running && restored.cfg_dos_screen_size==80);
+        assert(restored.enemy_burn_time_left[12]==75 && !level_blast_light_active(&restored.level));
+        fclose(f);
+    }
+    hdr.version=SAVE_VERSION_FULL;
+    hdr.game_state_size=sizeof(current);
     f = fopen("build/feedback-tests/save-layout.tmp", "w+b"); assert(f);
     assert(fwrite(&current, 1, sizeof(current) - 1, f) == sizeof(current) - 1);
     rewind(f);
@@ -50,6 +73,6 @@ int main(void)
     assert(!player_save_read_game_state(f, &hdr, &restored));
     fclose(f);
     remove("build/feedback-tests/save-layout.tmp");
-    puts("Historical v7, current v7/v8 and truncated save layout checks passed");
+    puts("Historical v7, pre-flash v7/v8, current v9 and truncated save layout checks passed");
     return 0;
 }

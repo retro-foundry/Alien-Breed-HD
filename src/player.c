@@ -2099,7 +2099,7 @@ void player2_control(GameState *state)
  * Legacy format (magic "AB3D") remains readable for old position-only saves. */
 #define SAVE_MAGIC_LEGACY "AB3D"
 #define SAVE_MAGIC_FULL   "AB3S"
-#define SAVE_VERSION_FULL 8u
+#define SAVE_VERSION_FULL 9u
 #define SAVE_FILE_SUBPATH "savegame.bin"
 #define AUTOSAVE_FILE_SUBPATH "autosave.bin"
 #define AUTOSAVE_FILE_SUBPATH_1 "autosave1.bin"
@@ -2723,17 +2723,21 @@ static bool player_save_apply_chunk(const char *label, void *dst, size_t dst_siz
 static bool player_save_read_game_state(FILE *f, const FullSaveHeader *hdr,
                                        GameState *snapshot)
 {
-    /* 38859d9 inserted authored draw groups inside LevelState. Earlier saves
-     * (v2-v7) have a shorter embedded level, shifting every later GameState
-     * field. The embedded pointers are discarded on load, but the tail must
-     * move to its current offset before restoring flags, timers and progress.
-     * Account for pointer alignment on both 32-bit DOS/web and 64-bit desktop.
-     * v8 marks this layout explicitly; larger v7 saves already use it. */
-    const size_t added = offsetof(LevelState, door_data) -
-                         offsetof(LevelState, draw_group_count);
-    const bool legacy = hdr->version < 8u &&
-                        hdr->game_state_size <= sizeof(GameState) - added;
-    const size_t shift = legacy ? added : 0;
+    /* v8 added authored draw groups, and v9 added transient blast lighting
+     * inside LevelState. Saved LevelState pointers and lighting are discarded,
+     * but the serialized GameState tail must move to its current offset.
+     * Account for pointer alignment on both 32-bit and 64-bit builds. */
+    const size_t draw_added=offsetof(LevelState,door_data)-
+                            offsetof(LevelState,draw_group_count);
+    const size_t pointer_align=_Alignof(uint8_t *);
+    const size_t old_workspace=(offsetof(LevelState,blast_light)+pointer_align-1)/
+                               pointer_align*pointer_align;
+    const size_t blast_added=offsetof(LevelState,workspace)-old_workspace;
+    const size_t prior_size=sizeof(GameState)-blast_added;
+    const bool legacy_blast=hdr->version<9u && hdr->game_state_size<=prior_size;
+    const size_t layout_size=legacy_blast?prior_size:sizeof(GameState);
+    const bool legacy_draw=hdr->version<8u && hdr->game_state_size<=layout_size-draw_added;
+    const size_t shift=(legacy_blast?blast_added:0)+(legacy_draw?draw_added:0);
     const size_t tail = offsetof(GameState, current_level);
     if (hdr->game_state_size < offsetof(GameState, running) +
                                sizeof(snapshot->running) - shift ||
@@ -2742,10 +2746,10 @@ static bool player_save_read_game_state(FILE *f, const FullSaveHeader *hdr,
 
     memset(snapshot, 0, sizeof(*snapshot));
     if (!player_save_read_exact(f, snapshot, hdr->game_state_size)) return false;
-    if (legacy) {
+    if (shift) {
         unsigned char *bytes = (unsigned char *)snapshot;
-        memmove(bytes + tail, bytes + tail - added,
-                hdr->game_state_size - (tail - added));
+        memmove(bytes + tail, bytes + tail - shift,
+                hdr->game_state_size - (tail - shift));
     }
     memset(&snapshot->level, 0, sizeof(snapshot->level));
     return true;
