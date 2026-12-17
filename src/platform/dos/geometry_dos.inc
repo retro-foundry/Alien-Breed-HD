@@ -8,12 +8,41 @@ typedef struct { uint64_t numerator,denominator; } DosGeometryFraction;
 
 static int dos_geometry_fraction_compare(DosGeometryFraction a,DosGeometryFraction b)
 {
+#ifdef AB3D_AMIGA
+    uint64_t largest=a.numerator|a.denominator|b.numerator|b.denominator;
+    if(largest<=UINT16_MAX) {
+        uint32_t an=(uint32_t)a.numerator*(uint32_t)b.denominator;
+        uint32_t bn=(uint32_t)b.numerator*(uint32_t)a.denominator;
+        return an==bn?0:an>bn?1:-1;
+    }
+    if(largest<=UINT32_MAX) {
+        uint64_t an=(uint64_t)(uint32_t)a.numerator*(uint32_t)b.denominator;
+        uint64_t bn=(uint64_t)(uint32_t)b.numerator*(uint32_t)a.denominator;
+        return an==bn?0:an>bn?1:-1;
+    }
+#endif
     return dos_wide_compare(dos_wide_unsigned_product(a.numerator,b.denominator),
                             dos_wide_unsigned_product(b.numerator,a.denominator));
 }
 
 static int dos_geometry_fraction_near(DosGeometryFraction a,DosGeometryFraction b)
 {
+#ifdef AB3D_AMIGA
+    uint64_t largest=a.numerator|a.denominator|b.numerator|b.denominator;
+    if(largest<=UINT16_MAX) {
+        uint32_t an=(uint32_t)a.numerator*(uint32_t)b.denominator;
+        uint32_t bn=(uint32_t)b.numerator*(uint32_t)a.denominator;
+        uint32_t difference=an>bn?an-bn:bn-an;
+        return difference<=4 && difference*1000000000u<=(uint32_t)a.denominator*(uint32_t)b.denominator;
+    }
+    if(largest<=UINT32_MAX) {
+        uint64_t an=(uint64_t)(uint32_t)a.numerator*(uint32_t)b.denominator;
+        uint64_t bn=(uint64_t)(uint32_t)b.numerator*(uint32_t)a.denominator;
+        uint64_t difference=an>bn?an-bn:bn-an;
+        return difference<=UINT64_MAX/1000000000u &&
+            difference*1000000000u<=(uint64_t)(uint32_t)a.denominator*(uint32_t)b.denominator;
+    }
+#endif
     DosWideInteger an=dos_wide_unsigned_product(a.numerator,b.denominator);
     DosWideInteger bn=dos_wide_unsigned_product(b.numerator,a.denominator);
     DosWideInteger difference=dos_wide_compare(an,bn)<0?dos_wide_subtract(bn,an):dos_wide_subtract(an,bn);
@@ -44,15 +73,10 @@ static int dos_geometry_sign(int64_t value,int64_t derivative)
 /* Test p(t+0), choosing the interior of the interval when a pixel centre
  * coincides exactly with its left endpoint. Nonzero integer numerators are
  * at least 1/(2*width) from an edge, beyond the old 1e-7 edge tolerance. */
-static int dos_geometry_contains(const LevelState *level,int16_t zone,
+static int dos_geometry_contains_wide(const LevelState *level,const uint8_t *list,
                                   int32_t x0,int32_t z0,int64_t dx,int64_t dz,
                                   int numerator,int denominator)
 {
-    if(!level || !level->data || !level->zone_adds || !level->floor_lines)return 0;
-    int slots=level_zone_slot_count(level);
-    if(zone<0 || zone>=slots)return 0;
-    const uint8_t *list=renderer_zone_exit_list_ptr(level,zone);
-    if(!list)return 0;
     int inside=0,edges=0;
     int64_t px=(int64_t)x0*denominator+dx*numerator;
     int64_t pz=(int64_t)z0*denominator+dz*numerator;
@@ -83,6 +107,83 @@ static int dos_geometry_contains(const LevelState *level,int16_t zone,
     return edges?inside:0;
 }
 
+#ifdef AB3D_AMIGA
+static unsigned amiga_geometry_fast_queries,amiga_geometry_verified;
+
+/* Normal billboard endpoints and screen-column denominators fit bounded
+ * signed 32-bit scaled coordinates. Axis-aligned edges need only signs;
+ * diagonal edges need a cross product only when overlapping the ray. */
+static int amiga_geometry_contains_32(const LevelState *level,const uint8_t *list,
+    int32_t x0,int32_t z0,int32_t dx,int32_t dz,int numerator,int denominator)
+{
+    int32_t px=x0*denominator+dx*numerator,pz=z0*denominator+dz*numerator;
+    int inside=0,edges=0;
+    for(int i=0;i<256;i++) {
+        if(level->data_byte_count && (size_t)(list-level->data)+(size_t)i*2+2>level->data_byte_count)break;
+        int16_t entry=rd16(list+(size_t)i*2);
+        if(entry<0)break;
+        if(entry>=level->num_floor_lines)continue;
+        const uint8_t *line=level->floor_lines+(size_t)(uint16_t)entry*RENDERER_FLINE_SIZE;
+        int32_t x1=rd16(line+RENDERER_FLINE_X_OFF),z1=rd16(line+RENDERER_FLINE_Z_OFF);
+        int32_t ex=rd16(line+RENDERER_FLINE_XLEN_OFF),ez=rd16(line+RENDERER_FLINE_ZLEN_OFF);
+        int32_t ax=px-x1*denominator,az=pz-z1*denominator;
+        int32_t bx=ax-ex*denominator,bz=az-ez*denominator;
+        ++edges;
+        int za=dos_geometry_sign(az,dz),zb=dos_geometry_sign(bz,dz);
+        bool ray=(za<0)!=(zb<0);
+        if(!ex) {
+            int side=dos_geometry_sign(ax,dx);
+            if(!side && ((za>=0 && zb<=0)||(za<=0 && zb>=0)))return 1;
+            if(ray && side<0)inside^=1;
+            continue;
+        }
+        if(!ez) {
+            if(!za) {
+                int a=dos_geometry_sign(ax,dx),b=dos_geometry_sign(bx,dx);
+                if((a>=0 && b<=0)||(a<=0 && b>=0))return 1;
+            }
+            continue;
+        }
+        int a=dos_geometry_sign(ax,dx),b=dos_geometry_sign(bx,dx);
+        if(a<0 && b<0){if(ray)inside^=1;continue;}
+        if(a>0 && b>0)continue;
+        if(!ray && za && zb)continue;
+        int64_t cross=(int64_t)ax*ez-(int64_t)az*ex;
+        int64_t derivative=cross?0:(int64_t)dx*ez-(int64_t)dz*ex;
+        if(!cross && !derivative && ((za>=0 && zb<=0)||(za<=0 && zb>=0)))return 1;
+        int side=dos_geometry_sign(cross,derivative);
+        if(ray && ((ez>0 && side<0)||(ez<0 && side>0)))inside^=1;
+    }
+    return edges?inside:0;
+}
+#endif
+
+static int dos_geometry_contains(const LevelState *level,int16_t zone,
+                                  int32_t x0,int32_t z0,int64_t dx,int64_t dz,
+                                  int numerator,int denominator)
+{
+    if(!level || !level->data || !level->zone_adds || !level->floor_lines)return 0;
+    int slots=level_zone_slot_count(level);
+    if(zone<0 || zone>=slots)return 0;
+    const uint8_t *list=renderer_zone_exit_list_ptr(level,zone);
+    if(!list)return 0;
+#ifdef AB3D_AMIGA
+    if((uint32_t)x0+65536u<=131072u && (uint32_t)z0+65536u<=131072u &&
+       dx>=-65536 && dx<=65536 && dz>=-65536 && dz<=65536 &&
+       denominator>0 && denominator<=4096 && numerator>=0 && numerator<=denominator) {
+        ++amiga_geometry_fast_queries;
+        int fast=amiga_geometry_contains_32(level,list,x0,z0,(int32_t)dx,(int32_t)dz,numerator,denominator);
+        if(amiga_verify_native_sprites) {
+            int expected=dos_geometry_contains_wide(level,list,x0,z0,dx,dz,numerator,denominator);
+            if(fast!=expected){fprintf(stderr,"Native geometry mismatch in zone %d\n",zone);exit(1);}
+            ++amiga_geometry_verified;
+        }
+        return fast;
+    }
+#endif
+    return dos_geometry_contains_wide(level,list,x0,z0,dx,dz,numerator,denominator);
+}
+
 static int renderer_zone_contains_point(const LevelState *level,int16_t zone,int32_t x,int32_t z)
 {
     return dos_geometry_contains(level,zone,x,z,0,0,0,1);
@@ -90,8 +191,19 @@ static int renderer_zone_contains_point(const LevelState *level,int16_t zone,int
 
 static int dos_geometry_column(DosGeometryFraction value,int width)
 {
+#ifdef AB3D_AMIGA
+    if(!value.numerator)return 0;
+    if(value.numerator==value.denominator)return width;
+#endif
     int64_t numerator=(int64_t)(value.numerator*(uint64_t)width*2)-value.denominator;
     int64_t denominator=(int64_t)value.denominator*2;
+#ifdef AB3D_AMIGA
+    if(denominator<=INT32_MAX && numerator>=INT32_MIN &&
+       numerator<=INT32_MAX-denominator+1) {
+        int32_t n=(int32_t)numerator,d=(int32_t)denominator;
+        return n>=0?(n+d-1)/d:n/d;
+    }
+#endif
     return (int)(numerator>=0?(numerator+denominator-1)/denominator:numerator/denominator);
 }
 
@@ -106,7 +218,8 @@ static int renderer_zone_clip_segment_to_dx_ranges(const LevelState *level,int16
     DosGeometryFraction values[RENDERER_GEOM_CLIP_MAX_T_VALUES];
     int count=0,output=0;
     int64_t dx=(int64_t)x1-x0,dz=(int64_t)z1-z0;
-    dos_geometry_add_fraction(values,&count,0,1);dos_geometry_add_fraction(values,&count,1,1);
+    values[count++]=(DosGeometryFraction){0,1};
+    values[count++]=(DosGeometryFraction){1,1};
     for(int i=0;i<256;i++) {
         if(level->data_byte_count && (size_t)(list-level->data)+(size_t)i*2+2>level->data_byte_count)break;
         int16_t entry=rd16(list+(size_t)i*2);
@@ -132,6 +245,18 @@ static int renderer_zone_clip_segment_to_dx_ranges(const LevelState *level,int16
             }
         }
     }
+#ifdef AB3D_AMIGA
+    /* With no interior crossing there is exactly one original interval.
+     * Test its first pixel centre, then return the original full clip range. */
+    if(count==2) {
+        int start=clip_start>0?clip_start:0,end=clip_end<width?clip_end:width;
+        if(end<=start || !dos_geometry_contains(level,zone,x0,z0,dx,dz,2*start+1,2*width))return 0;
+        starts[0]=start;ends[0]=end;
+        if(t_starts)t_starts[0]=0;
+        if(t_ends)t_ends[0]=1;
+        return 1;
+    }
+#endif
     for(int i=1;i<count;i++) {
         DosGeometryFraction value=values[i];int j=i-1;
         while(j>=0 && dos_geometry_fraction_compare(values[j],value)>0) {

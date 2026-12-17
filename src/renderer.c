@@ -13832,6 +13832,9 @@ static int renderer_segments_intersect_i32(int32_t a1x, int32_t a1z,
     int32_t amin = a1x < a2x ? a1x : a2x, amax = a1x > a2x ? a1x : a2x;
     int32_t bmin = b1x < b2x ? b1x : b2x, bmax = b1x > b2x ? b1x : b2x;
     if (amax < bmin || bmax < amin) return 0;
+#ifdef AB3D_AMIGA
+    uint32_t span_x=(uint32_t)(amax>bmax?amax:bmax)-(uint32_t)(amin<bmin?amin:bmin);
+#endif
     amin = a1z < a2z ? a1z : a2z; amax = a1z > a2z ? a1z : a2z;
     bmin = b1z < b2z ? b1z : b2z; bmax = b1z > b2z ? b1z : b2z;
     if (amax < bmin || bmax < amin) return 0;
@@ -13839,10 +13842,25 @@ static int renderer_segments_intersect_i32(int32_t a1x, int32_t a1z,
      * intersection, including collinear overlaps and zero-length points. */
     if ((a1x == a2x || a1z == a2z) && (b1x == b2x || b1z == b2z)) return 1;
 #endif
-    int64_t o1 = renderer_orient2d_i64(a1x, a1z, a2x, a2z, b1x, b1z);
-    int64_t o2 = renderer_orient2d_i64(a1x, a1z, a2x, a2z, b2x, b2z);
-    int64_t o3 = renderer_orient2d_i64(b1x, b1z, b2x, b2z, a1x, a1z);
-    int64_t o4 = renderer_orient2d_i64(b1x, b1z, b2x, b2z, a2x, a2z);
+    int64_t o1,o2,o3,o4;
+#ifdef AB3D_AMIGA
+    uint32_t span_z=(uint32_t)(amax>bmax?amax:bmax)-(uint32_t)(amin<bmin?amin:bmin);
+    /* A combined box no larger than 32767 units on either axis bounds
+     * every orientation product and its signed difference to 32 bits. */
+    if(span_x<=32767 && span_z<=32767) {
+        int32_t ax=a2x-a1x,az=a2z-a1z,bx=b2x-b1x,bz=b2z-b1z;
+        o1=ax*(b1z-a1z)-az*(b1x-a1x);
+        o2=ax*(b2z-a1z)-az*(b2x-a1x);
+        o3=bx*(a1z-b1z)-bz*(a1x-b1x);
+        o4=bx*(a2z-b1z)-bz*(a2x-b1x);
+    } else
+#endif
+    {
+        o1=renderer_orient2d_i64(a1x,a1z,a2x,a2z,b1x,b1z);
+        o2=renderer_orient2d_i64(a1x,a1z,a2x,a2z,b2x,b2z);
+        o3=renderer_orient2d_i64(b1x,b1z,b2x,b2z,a1x,a1z);
+        o4=renderer_orient2d_i64(b1x,b1z,b2x,b2z,a2x,a2z);
+    }
 
     if (((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) &&
         ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))) {
