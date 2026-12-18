@@ -323,6 +323,43 @@ The original corpse, rocket, grenade, barrel, blast lighting and explosion
 cadence feedback suite also passed, as did 1048576 exact blast distance
 and range-rejection comparisons.
 
+### Incremental textured polygons and prepared explosion frames
+
+The common textured 3D triangle path now computes an exact horizontal span
+and advances UV, depth and brightness with integer quotients and remainders.
+Samples at ambiguous legacy floating-point boundaries use the original
+rounding expression. Wide triangles retain the existing reference sampler.
+Explosions and barrels prepare their packed source strips when gameplay
+starts, using about 42 KiB of Fast RAM. Their original palette, transparency
+and animation remain intact. Terrain replay now supports 320x256 as well as
+320x240, with about 30 KiB of additional cache scratch space.
+
+At the same 50 MHz cycle-timed 68060 configuration, the 100-frame close-barrel
+route recorded the following results with profiling disabled.
+
+| Resolution | Previous FPS | Current FPS | Previous slowest steady frame | Current slowest steady frame | Current lowest HUD sample |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 320x240 | 27.4 | 38.7 | 76.3 ms | 54.3 ms | 27 FPS |
+| 320x256 | 24.9 | 37.5 | 77.4 ms | 55.3 ms | 26 FPS |
+
+Both resolutions have two steady frames longer than 50 ms and none over
+66.7 ms. The close explosion still falls below the 30 FPS target. The
+coarse-profile trace records the detonation frame at 61.4 ms, and attributes
+most of that time to terrain, polygon and sprite drawing. Paula reported
+zero underruns and errors in both runs.
+
+The 720-frame Level 1 moving combat and damage-flash route averages
+46.1 FPS (previously 45.8), with 41 frames over 33.3 ms, a 38.2 ms slowest
+steady frame and a minimum HUD sample of 29. It also completes with zero
+Paula underruns and errors.
+
+Reference comparisons at 320x240 and 320x256 checked 3652 native triangles,
+74 dense sprite passes, 839 sprite rectangles, 118 cached terrain groups and
+29709 floor rows with exact pixel output. The DOS 4 MB scene comparisons
+also matched the previous renderer pixel for pixel, with an 18% FPS increase
+on the Level 1 barrel scene. The `--barrel-distance` benchmark option can
+vary the close-barrel camera distance in world units from 32 to 512.
+
 ## Building
 
 Use CMake, Ninja, Python 3, FFmpeg with libopenmpt, and
