@@ -31,7 +31,7 @@ that filter, and on exit it restores the previous system setting.
   mode requester, then select **Play**. A 16-bit mode has the lowest video
   bandwidth requirement. The game renders at the chosen resolution.
 - The title screen and in-game menus use the selected gameplay resolution,
-  with bitmap text sized to fit and long save descriptions wrapped as needed.
+  with bitmap text sized to keep each entry on a single line.
   The dimmed menu background is cached in Fast RAM while navigating.
 - Level briefings temporarily open a larger RTG screen when the gameplay mode
   cannot fit all the text at its native font size. Dismissing the briefing
@@ -364,9 +364,11 @@ vary the close-barrel camera distance in world units from 32 to 512.
 ### Menu rendering
 
 The title, pause, options, save and confirmation menus stay in the gameplay
-RTG mode. The native 8x13 bitmap font scales in whole pixels, using the
-options menu as its reference size. The selected font scale also governs
-wrapping and mouse hit testing. The cached dimmed canvas is released as
+RTG mode. The native 8x13 bitmap font magnifies in whole pixels, using the
+options menu as its reference size. Text shrinks as needed to fit long
+entries on a single line,
+using the full screen width for menu text. Mouse hit testing uses the same
+layout. The cached dimmed canvas is released as
 soon as the menu closes, and regenerates if its HUD options change.
 
 On the cycle-timed 50 MHz 68060 with 40 MB Fast RAM and 16-bit RTG, the
@@ -382,12 +384,16 @@ mean time for twelve keyboard selection changes was measured as follows.
 Opening the pause menu at 320x240 fell from 291.7 to 32.3 ms. The black
 overlay uses small component tables in place of per-pixel multiplication,
 with all 16,646,144 RGB565 and partial-opacity combinations matching the
-original blend. Actual RTG captures of title, options, pause and briefing
-also match the earlier native-resolution rendering exactly. Selection
+original blend. When testing the blend change in isolation, actual RTG
+captures of title, options, pause and briefing matched pixel for pixel. Selection
 roundtrips, mouse hit rows, HUD option changes and clean gameplay history
 were verified at all three resolutions, with zero Paula underruns.
 Level 1 still opens its 720x480 briefing screen and restores the selected
 gameplay resolution when dismissed.
+At 320x200, all five populated autosave entries and the complete load
+confirmation fit on single lines. The confirmation uses a smaller bitmap
+scale, and each menu entry has one mouse hit row. The original clean
+world frame survives menu navigation and dismissal.
 
 ## Building
 

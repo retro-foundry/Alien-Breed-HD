@@ -2475,6 +2475,11 @@ static void display_text_trim_span(const char *text, int *start, int *len)
     int e = text ? (int)strlen(text) : 0;
     while (s < e && (text[s] == ' ' || text[s] == '\t')) s++;
     while (e > s && (text[e - 1] == ' ' || text[e - 1] == '\t')) e--;
+#ifdef AB3D_AMIGA
+    /* Reserve the selection arrow's two columns even when it is blank,
+     * so selecting a long autosave cannot change the menu's font size. */
+    if(g_amiga_menu_reference_rows && s>=2 && s<e && text[0]==' ' && text[1]==' ')s=0;
+#endif
     *start = s;
     *len = e - s;
 }
@@ -2568,19 +2573,6 @@ static int display_text_layout_in_rect(SDL_Rect r, DisplayTextRun *runs,
     int wrap_cols=0;
 #ifdef AB3D_DOS
     wrap_cols=avail_w/DISPLAY_ASCII_XADVANCE;
-#elif defined(AB3D_AMIGA)
-    int menu_scale_q=DISPLAY_ASCII_SCALE_ONE*4;
-    if(g_amiga_menu_reference_rows>0) {
-        /* Fit a normal options row and the complete options menu at an
-         * integer bitmap scale. Wrap long save descriptions at that scale. */
-        int scale=avail_h/(g_amiga_menu_reference_rows*DISPLAY_ASCII_LINE_ADVANCE);
-        int width_scale=avail_w/(24*DISPLAY_ASCII_XADVANCE);
-        if(scale>width_scale)scale=width_scale;
-        if(scale<1)scale=1;
-        if(scale>4)scale=4;
-        menu_scale_q=scale*DISPLAY_ASCII_SCALE_ONE;
-        wrap_cols=avail_w/(scale*DISPLAY_ASCII_XADVANCE);
-    }
 #endif
     int run_count = display_text_build_line_layout(runs, max_runs,
                                                    &longest_chars,wrap_cols);
@@ -2591,9 +2583,6 @@ static int display_text_layout_in_rect(SDL_Rect r, DisplayTextRun *runs,
     int scale_q=DISPLAY_ASCII_SCALE_ONE;
 #else
     int scale_q = DISPLAY_ASCII_SCALE_ONE * 4;
-#ifdef AB3D_AMIGA
-    if(g_amiga_menu_reference_rows>0)scale_q=menu_scale_q;
-#endif
     if (longest_chars > 0) {
         int64_t natural_w = (int64_t)longest_chars *
                             (int64_t)DISPLAY_ASCII_XADVANCE;
@@ -2604,10 +2593,13 @@ static int display_text_layout_in_rect(SDL_Rect r, DisplayTextRun *runs,
     }
     int scale_rows = run_count;
 #ifdef AB3D_AMIGA
-    /* Size every menu against the options menu's line count, so short
-     * menus use the same font size while remaining vertically centered. */
-    if (g_amiga_menu_reference_rows > scale_rows)
-        scale_rows = g_amiga_menu_reference_rows;
+    /* Keep each menu label on one line. Size short menus against the
+     * options menu's common width and height as well as their actual text. */
+    if(g_amiga_menu_reference_rows>0) {
+        if(g_amiga_menu_reference_rows>scale_rows)scale_rows=g_amiga_menu_reference_rows;
+        int reference_width_q=avail_w*DISPLAY_ASCII_SCALE_ONE/(24*DISPLAY_ASCII_XADVANCE);
+        if(reference_width_q<scale_q)scale_q=reference_width_q;
+    }
 #endif
     if (scale_rows > 0) {
         int64_t natural_h = (int64_t)scale_rows *
@@ -3207,6 +3199,9 @@ int display_text_line_at_point(int window_x, int window_y, int title_screen,
 
     if (title_screen) {
         r = display_fit_rect(out_w, out_h, g_title_screen_width, g_title_screen_height);
+#ifdef AB3D_AMIGA
+        if(g_amiga_menu_reference_rows)r=(SDL_Rect){0,0,out_w,out_h};
+#endif
         if (g_gl_unpack_ok && g_gl_hud_ok) {
             display_gl_output_size(&out_w, &out_h);
             if (out_w < 1) out_w = g_present_width;
@@ -5880,8 +5875,9 @@ void display_present_title_screen_alpha(int text_alpha, int dim_alpha)
                                           g_title_screen_height);
 
 #ifdef AB3D_AMIGA
+    SDL_Rect menu_text_dst=g_amiga_menu_reference_rows?(SDL_Rect){0,0,out_w,out_h}:title_dst;
     if(display_amiga_restore_menu_background(NULL,dim_alpha)) {
-        display_text_screen_draw_in_rect((Uint8)text_alpha,title_dst);
+        display_text_screen_draw_in_rect((Uint8)text_alpha,menu_text_dst);
         SDL_RenderPresent(g_sdl_ren);
         return;
     }
@@ -5909,8 +5905,10 @@ void display_present_title_screen_alpha(int text_alpha, int dim_alpha)
             display_overlay_fill_rect_abs(&title_dst, 0, 0, 0, (Uint8)dim_alpha);
 #ifdef AB3D_AMIGA
         display_amiga_save_menu_background(NULL,dim_alpha);
-#endif
+        display_text_screen_draw_in_rect((Uint8)text_alpha,menu_text_dst);
+#else
         display_text_screen_draw_in_rect((Uint8)text_alpha, title_dst);
+#endif
     }
 
     SDL_RenderPresent(g_sdl_ren);
