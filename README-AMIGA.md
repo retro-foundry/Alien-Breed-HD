@@ -361,6 +361,34 @@ also matched the previous renderer pixel for pixel, with an 18% FPS increase
 on the Level 1 barrel scene. The `--barrel-distance` benchmark option can
 vary the close-barrel camera distance in world units from 32 to 512.
 
+### Menu rendering
+
+The title, pause, options, save and confirmation menus stay in the gameplay
+RTG mode. The native 8x13 bitmap font scales in whole pixels, using the
+options menu as its reference size. The selected font scale also governs
+wrapping and mouse hit testing. The cached dimmed canvas is released as
+soon as the menu closes, and regenerates if its HUD options change.
+
+On the cycle-timed 50 MHz 68060 with 40 MB Fast RAM and 16-bit RTG, the
+mean time for twelve keyboard selection changes was measured as follows.
+
+| Menu | Previous 640x480 mode | Current 320x240 mode | Current 320x256 mode | Current 640x480 mode |
+| --- | ---: | ---: | ---: | ---: |
+| Title | 322.5 ms | 6.5 ms | 6.6 ms | 21.1 ms |
+| Title options | 335.8 ms | 10.8 ms | 10.9 ms | 34.5 ms |
+| Pause | 263.3 ms | 6.7 ms | 6.8 ms | 22.1 ms |
+| Pause options | 274.6 ms | 10.5 ms | 10.5 ms | 33.3 ms |
+
+Opening the pause menu at 320x240 fell from 291.7 to 32.3 ms. The black
+overlay uses small component tables in place of per-pixel multiplication,
+with all 16,646,144 RGB565 and partial-opacity combinations matching the
+original blend. Actual RTG captures of title, options, pause and briefing
+also match the earlier native-resolution rendering exactly. Selection
+roundtrips, mouse hit rows, HUD option changes and clean gameplay history
+were verified at all three resolutions, with zero Paula underruns.
+Level 1 still opens its 720x480 briefing screen and restores the selected
+gameplay resolution when dismissed.
+
 ## Building
 
 Use CMake, Ninja, Python 3, FFmpeg with libopenmpt, and
