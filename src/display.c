@@ -326,6 +326,7 @@ static void display_dos_copy_cw(const RendererPixel *src,int w,int h,const SDL_R
 static SDL_Texture *g_key_hud_tex[4];
 static uintptr_t    g_key_hud_tex_tag;
 static SDL_Texture *g_bar_hud_tex[2];
+static int g_bar_hud_tex_w[2], g_bar_hud_tex_h[2];
 static void display_key_hud_free_textures(void);
 
 /* HUD digit strips: 0 = health %, 1 = ammo count (fonts, e.g. health_digits.png). */
@@ -4845,13 +4846,54 @@ static void display_hud_numbers_sdl_overlay(const GameState *state)
     }
 }
 
+#if defined(AB3D_AMIGA) || defined(AB3D_TEST_HUD)
+/* Integrate the source coverage of one prescaled pixel. Alpha-weighted
+ * colour preserves the shading without dark fringes at transparent edges. */
+static uint32_t display_hud_bar_sample(const uint32_t *pixels, int source_h,
+                                       int width, int height, int x, int y)
+{
+    int left = x * 8, right = left + 8;
+    int top = y * source_h, bottom = top + source_h;
+    unsigned alpha = 0, red = 0, green = 0, blue = 0;
+    for (int sy = top / height; sy * height < bottom; sy++) {
+        int y0 = sy * height > top ? sy * height : top;
+        int y1 = (sy + 1) * height < bottom ? (sy + 1) * height : bottom;
+        for (int sx = left / width; sx * width < right; sx++) {
+            int x0 = sx * width > left ? sx * width : left;
+            int x1 = (sx + 1) * width < right ? (sx + 1) * width : right;
+            uint32_t pixel = pixels[sy * 8 + sx];
+            unsigned weight = (unsigned)((x1 - x0) * (y1 - y0)) * (pixel >> 24);
+            alpha += weight;
+            red += weight * ((pixel >> 16) & 255);
+            green += weight * ((pixel >> 8) & 255);
+            blue += weight * (pixel & 255);
+        }
+    }
+    if (!alpha) return 0;
+    unsigned area = 8 * source_h;
+    return ((alpha + area / 2) / area << 24) |
+           ((red + alpha / 2) / alpha << 16) |
+           ((green + alpha / 2) / alpha << 8) |
+           ((blue + alpha / 2) / alpha);
+}
+#endif
+
 /* AB3DI.s EnergyBar/AmmoBar: 8-pixel strips in attached border sprites,
  * starting at row 24 (25*16 includes the sprite control words). Health is
  * on the left, ammo on the right; both drain downwards from the top.
  * Preserve the original strip silhouettes and ScreenSetup.s HealthPal ramp. */
-static SDL_Texture *display_bar_hud_texture(int kind)
+static SDL_Texture *display_bar_hud_texture(int kind, int width, int height)
 {
-    if (g_bar_hud_tex[kind]) return g_bar_hud_tex[kind];
+#ifndef AB3D_AMIGA
+    width = 8;
+    height = 128;
+#endif
+    if (g_bar_hud_tex[kind] && g_bar_hud_tex_w[kind] == width &&
+        g_bar_hud_tex_h[kind] == height) return g_bar_hud_tex[kind];
+    if (g_bar_hud_tex[kind]) {
+        SDL_DestroyTexture(g_bar_hud_tex[kind]);
+        g_bar_hud_tex[kind] = NULL;
+    }
     char path[512];
     io_make_data_path(path, sizeof(path), kind ? "gfx/AmmoStrip" : "gfx/HealthStrip");
     size_t size = 0;
@@ -4893,18 +4935,39 @@ static SDL_Texture *display_bar_hud_texture(int kind)
     }
     SDL_free(strip);
     SDL_free(palette);
+    const uint32_t *upload = pixels;
+#ifdef AB3D_AMIGA
+    /* Prescale the entire fill once. Subsequent partial fills crop from
+     * the bottom at display resolution, avoiding resampling as values drain. */
+    int source_h = kind ? 63 * 2 : PLAYER_MAX_ENERGY;
+    uint32_t *scaled = malloc((size_t)width * height * sizeof(*scaled));
+    if (!scaled) {
+        fprintf(stderr, "[DISPLAY] Cannot allocate prescaled HUD bar\n");
+        exit(1);
+    }
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+            scaled[y * width + x] = display_hud_bar_sample(pixels, source_h,
+                                                           width, height, x, y);
+    upload = scaled;
+#endif
     SDL_Texture *tex = SDL_CreateTexture(g_sdl_ren, SDL_PIXELFORMAT_ARGB8888,
-                                         SDL_TEXTUREACCESS_STATIC, 8, 128);
-    if (!tex || SDL_UpdateTexture(tex, NULL, pixels, 8 * sizeof(uint32_t)) != 0) {
+                                         SDL_TEXTUREACCESS_STATIC, width, height);
+    if (!tex || SDL_UpdateTexture(tex, NULL, upload, width * sizeof(uint32_t)) != 0) {
         fprintf(stderr, "[DISPLAY] Cannot upload HUD bar: %s\n", SDL_GetError());
         exit(1);
     }
+#ifdef AB3D_AMIGA
+    free(scaled);
+#endif
     SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
 #if SDL_VERSION_ATLEAST(2, 0, 12)
     SDL_SetTextureScaleMode(tex, SDL_ScaleModeLinear);
     display_hud_texture_mipmaps(tex, GL_LINEAR);
 #endif
     g_bar_hud_tex[kind] = tex;
+    g_bar_hud_tex_w[kind] = width;
+    g_bar_hud_tex_h[kind] = height;
     return tex;
 }
 
@@ -4972,10 +5035,13 @@ static void display_hud_stats_sdl_overlay(const GameState *state)
         SDL_Rect track = { g_present_dst_rect.x + x, g_present_dst_rect.y + top,
                            bw, full_h };
         SDL_Rect dst = display_hud_bar_fill_rect(track, value, maximum);
+#ifdef AB3D_AMIGA
+        src = (SDL_Rect){0, full_h - dst.h, bw, dst.h};
+#endif
 #ifdef AB3D_DOS
         dst.y=track.y+track.h-rows;dst.h=rows;
 #endif
-        display_overlay_copy(display_bar_hud_texture(kind), &src, &dst);
+        display_overlay_copy(display_bar_hud_texture(kind, bw, full_h), &src, &dst);
     }
 }
 
@@ -5470,7 +5536,7 @@ void display_dos_prepare_gameplay_ui(GameState *state)
      * quickloads need neither asset reads nor large UI allocations. */
     display_ascii_font_ensure_loaded();
     display_hud_digits_ensure_loaded();
-    display_bar_hud_texture(0);display_bar_hud_texture(1);
+    display_bar_hud_texture(0,8,128);display_bar_hud_texture(1,8,128);
     if(g_ascii_font_tex)dos_ui_prepare_grey_image(g_ascii_font_tex);
     display_key_hud_free_textures();
     g_key_hud_tex_tag=renderer_key_sprite_hud_cache_tag(state);
@@ -5499,8 +5565,12 @@ void display_amiga_prepare_gameplay_ui(GameState *state)
     if(!state || !g_sdl_ren)return;
     display_hud_digits_ensure_loaded();
     if(state->cfg_hud_bars) {
-        display_bar_hud_texture(0);
-        display_bar_hud_texture(1);
+        SDL_Rect tracks[2];
+        display_hud_bar_tracks(g_present_dst_rect.w,g_present_dst_rect.h,tracks);
+        if (tracks[0].h > 0) {
+            display_bar_hud_texture(0,tracks[0].w,tracks[0].h);
+            display_bar_hud_texture(1,tracks[1].w,tracks[1].h);
+        }
     }
     uintptr_t tag=renderer_key_sprite_hud_cache_tag(state);
     if(tag!=g_key_hud_tex_tag) {

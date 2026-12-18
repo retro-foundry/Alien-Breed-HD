@@ -58,7 +58,9 @@ The six requested changes are implemented in the PC and web paths:
    NUMBERS display (`hud_bars=0`). The choice persists in the desktop INI or
    browser local storage, and loading a game keeps the current HUD preference.
    Small viewports use filtered bar textures (mipmaps on the GL path), a
-   four-pixel minimum width, and upward-rounded fill heights. Non-zero health
+   four-pixel minimum width, and upward-rounded fill heights. Amiga RTG
+   prefilters the full strips at display resolution with alpha-weighted area
+   sampling, then crops partial fills from the bottom. Non-zero health
    or ammo remains visible, and full values fill the track at every size.
 5. `AB3DI.s` `oknothalf` / `nowaterfull` switch the CIA audio filter whenever
    `fillscrnwater` is nonzero. The port follows that same water state, independently
