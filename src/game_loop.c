@@ -1069,7 +1069,7 @@ static void game_loop_close_ingame_menu(GameState *state, GameLoopCtx *ctx)
 static void game_loop_open_ingame_menu(GameState *state, GameLoopCtx *ctx)
 {
 #ifdef AB3D_AMIGA
-    display_amiga_begin_menu();
+    display_amiga_begin_menu(INGAME_OPTIONS_MENU_COUNT + 2);
 #endif
     ctx->ingame_menu_open = 1;
     ctx->ingame_menu_frontend = 0;
@@ -1551,7 +1551,7 @@ void game_loop_front_menu_init(GameLoopCtx *ctx, GameState *state)
     ctx->ingame_menu_autosave_selected_slot = 0;
 
 #ifdef AB3D_AMIGA
-    display_amiga_begin_menu();
+    display_amiga_begin_menu(INGAME_OPTIONS_MENU_COUNT + 2);
 #endif
     display_setup_title_screen();
     game_loop_refresh_autosave_info(ctx);

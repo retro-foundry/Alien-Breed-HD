@@ -201,6 +201,7 @@ static SDL_Renderer *g_sdl_ren  = NULL;
 #ifdef AB3D_AMIGA
 static SDL_Window *g_amiga_menu_game_window;
 static SDL_Renderer *g_amiga_menu_game_renderer;
+static int g_amiga_menu_reference_rows;
 static SDL_Window *g_amiga_text_window;
 static SDL_Renderer *g_amiga_text_renderer;
 static bool g_amiga_level_text_active;
@@ -2583,8 +2584,15 @@ static int display_text_layout_in_rect(SDL_Rect r, DisplayTextRun *runs,
             scale_q;
         if (width_q < scale_q) scale_q = width_q;
     }
-    if (run_count > 0) {
-        int64_t natural_h = (int64_t)run_count *
+    int scale_rows = run_count;
+#ifdef AB3D_AMIGA
+    /* Size every menu against the options menu's line count, so short
+     * menus use the same font size while remaining vertically centered. */
+    if (g_amiga_menu_reference_rows > scale_rows)
+        scale_rows = g_amiga_menu_reference_rows;
+#endif
+    if (scale_rows > 0) {
+        int64_t natural_h = (int64_t)scale_rows *
                             (int64_t)DISPLAY_ASCII_LINE_ADVANCE;
         int height_q = (natural_h > 0) ?
             (int)(((int64_t)avail_h * DISPLAY_ASCII_SCALE_ONE) / natural_h) :
@@ -5658,9 +5666,10 @@ static void display_dos_present_level_text(int alpha)
 /* Menus use a separate minimum-size screen, keeping the native gameplay
  * render target and its retained world image intact. The active display
  * pointers also keep the shared text layout and mouse hit testing in sync. */
-void display_amiga_begin_menu(void)
+void display_amiga_begin_menu(int reference_rows)
 {
-    if(g_amiga_menu_game_window || !g_window || !g_sdl_ren)return;
+    if(g_amiga_menu_reference_rows || !g_window || !g_sdl_ren)return;
+    g_amiga_menu_reference_rows=reference_rows;
     display_amiga_sync_world();
     SDL_Window *menu=amiga_open_auxiliary_window(g_window,640,480,"Menu");
     if(!menu)return;
@@ -5678,6 +5687,7 @@ void display_amiga_begin_menu(void)
 
 void display_amiga_end_menu(void)
 {
+    g_amiga_menu_reference_rows=0;
     if(!g_amiga_menu_game_window)return;
     SDL_Window *menu=g_window;
     SDL_Renderer *renderer=g_sdl_ren;

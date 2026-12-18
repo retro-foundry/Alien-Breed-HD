@@ -68,7 +68,7 @@ void display_draw_line_of_text_alpha(const char *text, int line, int alpha);
 void display_clear_text_screen(void);
 #ifdef AB3D_AMIGA
 void display_amiga_prepare_gameplay_ui(GameState *state);
-void display_amiga_begin_menu(void);
+void display_amiga_begin_menu(int reference_rows);
 void display_amiga_end_menu(void);
 void display_amiga_begin_level_text(void);
 void display_amiga_end_level_text(void);
