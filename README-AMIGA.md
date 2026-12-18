@@ -395,6 +395,21 @@ confirmation fit on single lines. The confirmation uses a smaller bitmap
 scale, and each menu entry has one mouse hit row. The original clean
 world frame survives menu navigation and dismissal.
 
+The menu cache now also records previously drawn characters. On a selection
+change it restores and redraws only the changed character cells. A fresh
+background is generated when the screen layout or HUD settings require it.
+On the same 320x240 68060 setup, title, title options, pause and pause options
+redraws average 2.38, 2.72, 2.20 and 2.63 ms respectively. Incremental
+selection changes match fresh menu rendering pixel for pixel.
+
+The direct RTG canvas supports numeric health/ammo as well as bars, keys,
+crosshair and FPS. HUD preservation rectangles are reused until an option
+or resolution changes. With the numeric HUD and FPS enabled, a 180-frame
+Level 1 run reduces the mean HUD and presentation stage from 3.18 to 1.11 ms,
+with all 180 frames presented directly and no Paula underruns. Eighteen
+deterministic HUD combinations match the independent presentation path
+exactly and retain the original clean world pixels.
+
 ## Building
 
 Use CMake, Ninja, Python 3, FFmpeg with libopenmpt, and

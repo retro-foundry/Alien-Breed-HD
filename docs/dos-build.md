@@ -6993,3 +6993,28 @@ matched all 128 framebuffers and hashes between 4 and 16 MB. A 120-frame
 320x200 VGA run also completed at 4 MB with 18.58 FPS. All real-time runs
 reported zero Sound Blaster underruns. The ordinary DOS distribution is
 under `build/dos-smooth/ABHD-DOS.zip`.
+
+## Opaque UI and native HUD presentation
+
+Native RGB565 presentation now preserves the exact HUD rectangles for both
+bar and numeric layouts, including the optional FPS counter and crosshair.
+The same plan is reused until a HUD setting or resolution changes. Menu
+navigation redraws only when the selection or content changes. Small
+in-bounds RGB565 and grey cutout blits copy native pixels directly, with
+SDL handling format conversion, clipped images and indexed RLE blits.
+
+On DOSBox Staging's normal/486_slow core at 40,000 fixed cycles with 4 MB RAM,
+320x240, SB16 and mouse, the 180-frame Level 1 routes measured:
+
+| Native HUD | Previous FPS | Current FPS | Previous present | Current present |
+| --- | ---: | ---: | ---: | ---: |
+| Bars and crosshair | 21.50 | 23.36 | 6.16 ms | 2.45 ms |
+| Numbers, crosshair and FPS counter | 21.68 | 23.67 | 5.78 ms | 1.90 ms |
+
+The standard 320x200 indexed route maintains 18.58 FPS. All real-time
+tests report zero Sound Blaster underruns. Eighteen native direct HUD
+captures match independent presentation surfaces and retain the clean
+world framebuffer. The disk-backed HUD comparisons run with sound disabled
+to avoid mixing capture-file latency into audio timing. HUD pixels match
+the previous native renderer in the saved 200- and 240-line test captures.
+The ordinary DOS distribution is under `build/dos-ui-fast/ABHD-DOS.zip`.
