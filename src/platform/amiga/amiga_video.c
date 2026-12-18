@@ -208,6 +208,27 @@ static void fill_pixels(uint16_t *dst,int count,uint16_t color,unsigned alpha)
         amiga_copy_flash_pixels(dst,dst,count,amiga_flash_table(alpha));
     else for(int i=0;i<count;i++)dst[i]=blend565(dst[i],color,alpha);
 }
+
+/* A black overlay scales each RGB565 component independently. Build the
+ * tiny component tables once per rectangle rather than multiply every pixel. */
+static void dim_pixels(uint16_t *dst,int pitch,int width,int height,unsigned alpha)
+{
+    uint16_t red[32],green[64],blue[32];
+    unsigned keep=255-alpha;
+    for(unsigned i=0;i<32;++i) {
+        unsigned value=i*keep>>8;
+        red[i]=amiga_rgb565_order((uint16_t)(value<<11));
+        blue[i]=amiga_rgb565_order((uint16_t)value);
+    }
+    for(unsigned i=0;i<64;++i)
+        green[i]=amiga_rgb565_order((uint16_t)((i*keep>>8)<<5));
+    for(int y=0;y<height;++y,dst+=pitch) {
+        for(int x=0;x<width;++x) {
+            unsigned color=amiga_rgb565_order(dst[x]);
+            dst[x]=red[color>>11]|green[(color>>5)&63]|blue[color&31];
+        }
+    }
+}
 SDL_Renderer *SDL_CreateRenderer(SDL_Window *window,int index,Uint32 flags)
 {
     (void)index;(void)flags;
@@ -305,6 +326,11 @@ int SDL_RenderFillRect(SDL_Renderer *r,const SDL_Rect *rect)
     a.x+=r->viewport.x;a.y+=r->viewport.y;a=intersect(a,render_clip(r));
     uint16_t color=rgb565(r->red,r->green,r->blue);unsigned alpha=r->blend==SDL_BLENDMODE_NONE?255:r->alpha;
     int pitch=r->window->width;
+    if(!alpha || !a.w || !a.h)return 0;
+    if(!color && alpha<255) {
+        dim_pixels(r->pixels+(size_t)a.y*pitch+a.x,pitch,a.w,a.h,alpha);
+        return 0;
+    }
     for(int y=0;y<a.h;y++)fill_pixels(r->pixels+(size_t)(a.y+y)*pitch+a.x,a.w,color,alpha);
     return 0;
 }
