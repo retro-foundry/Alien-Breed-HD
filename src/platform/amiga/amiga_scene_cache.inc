@@ -3,7 +3,7 @@
  * the gameplay loop still execute on every frame. The stationary camera key,
  * exact stream bytes, animation inputs and incoming wall clips govern reuse. */
 enum {
-    SCENE_WIDTH=320, SCENE_HEIGHT=240, SCENE_GROUP_SLOTS=128,
+    SCENE_WIDTH=320, SCENE_HEIGHT=256, SCENE_GROUP_SLOTS=128,
     SCENE_GROUP_RECORDS=32, SCENE_GROUP_BYTES=1536,
     SCENE_CACHE_LIMIT=4*1024*1024, SCENE_MAX_RUNS=((SCENE_WIDTH+1)/2)*SCENE_HEIGHT,
     SCENE_CAPTURES_PER_FRAME=1
@@ -116,17 +116,17 @@ void renderer_amiga_scene_report(void)
 static void renderer_amiga_scene_frame(void)
 {
     const RendererState *r=&g_renderer;
-    static int32_t y,center,scale,near_dist,max_dist,projection_width;
+    static int32_t y,center,scale,near_dist,max_dist,projection_width,height;
     if(!amiga_rotation_reused || r->yoff!=y || r->view_center_y!=center ||
        r->proj_y_scale!=scale || r->floor_uv_dist_near!=near_dist ||
-       r->floor_uv_dist_max!=max_dist || g_proj_base_width!=projection_width) {
+       r->floor_uv_dist_max!=max_dist || g_proj_base_width!=projection_width || r->height!=height) {
         ++amiga_scene_generation;
         y=r->yoff;center=r->view_center_y;scale=r->proj_y_scale;
         near_dist=r->floor_uv_dist_near;max_dist=r->floor_uv_dist_max;
-        projection_width=g_proj_base_width;
+        projection_width=g_proj_base_width;height=r->height;
     }
     amiga_scene_active=amiga_static_scene_cache && amiga_rotation_reused &&
-       r->width==SCENE_WIDTH && r->height==SCENE_HEIGHT &&
+       r->width==SCENE_WIDTH && (r->height==240 || r->height==SCENE_HEIGHT) &&
        !g_renderer_profile_collect_stats && !g_debug_floor_gouraud_only &&
        !g_pick_capture_active && !g_renderer_rgb_raster_expand;
     amiga_scene_frame_captures=0;
@@ -138,7 +138,7 @@ static void renderer_amiga_scene_frame(void)
 void renderer_amiga_prepare_scene_cache(void)
 {
     if(!amiga_static_scene_cache || amiga_scene_scratch ||
-       g_renderer.width!=SCENE_WIDTH || g_renderer.height!=SCENE_HEIGHT)return;
+       g_renderer.width!=SCENE_WIDTH || (g_renderer.height!=240 && g_renderer.height!=SCENE_HEIGHT))return;
     amiga_scene_scratch=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,SCENE_WIDTH*SCENE_HEIGHT*sizeof(RendererPixel));
     amiga_scene_capture_runs=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,SCENE_MAX_RUNS*sizeof *amiga_scene_capture_runs);
     if(amiga_scene_scratch && amiga_scene_capture_runs)
@@ -346,7 +346,7 @@ static unsigned amiga_scene_begin(RenderSliceContext *ctx,const LevelState *leve
     int max_records,AmigaSceneCapture *capture,const uint8_t **skip_until)
 {
     if(!amiga_scene_active || start<*skip_until || ctx->slice_left<0 || ctx->slice_right>SCENE_WIDTH ||
-       ctx->top_clip<0 || ctx->bot_clip>=SCENE_HEIGHT || ctx->top_clip>ctx->bot_clip ||
+       ctx->top_clip<0 || ctx->bot_clip>=g_renderer.height || ctx->top_clip>ctx->bot_clip ||
        (ctx->wall_top_clip>=0 && ctx->wall_top_clip<ctx->top_clip) ||
        (ctx->wall_bot_clip>=0 && ctx->wall_bot_clip>ctx->bot_clip))return 0;
     int type=rd16(start);

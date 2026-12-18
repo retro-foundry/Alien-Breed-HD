@@ -6969,3 +6969,27 @@ UI/map/save-load exercise. The optimized executable is staged in
 All 241 other installed game files retain their original hashes. Build and
 package verification records are under `build/automap-scale/`, with the
 compiler-feedback report under `build/dos/pgo/report.json`.
+
+## Incremental polygon texturing
+
+Textured 3D object triangles now find the covered span on each scanline and
+advance depth, texture coordinates and vertex brightness with integer
+quotients and remainders. The same pixel-centre interpolation is shared
+with the Amiga RTG renderer. The wide sampler handles unusual triangles.
+The native DOS path requires no additional texture or framebuffer allocation.
+
+Ordinary Release builds (before compiler feedback) were compared with only
+the polygon renderer replaced, using DOSBox Staging's normal/486_slow core,
+40,000 fixed cycles, 4 MB RAM, native 320x240, SB16 and mouse.
+
+| 120-frame authored barrel scene | Previous FPS | Current FPS | Previous p95 | Current p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Level 1 | 20.10 | 23.75 | 66.44 ms | 58.41 ms |
+| Level 6 | 20.71 | 20.71 | 50.30 ms | 50.29 ms |
+
+Both sets of 64 deterministic framebuffers and simulation hashes matched
+the previous renderer exactly. `tools/check_dos_models.py` additionally
+matched all 128 framebuffers and hashes between 4 and 16 MB. A 120-frame
+320x200 VGA run also completed at 4 MB with 18.58 FPS. All real-time runs
+reported zero Sound Blaster underruns. The ordinary DOS distribution is
+under `build/dos-smooth/ABHD-DOS.zip`.
