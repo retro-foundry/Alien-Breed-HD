@@ -96,7 +96,8 @@ static void copy_canvas_rects(DosUiRenderer *r,bool restore)
 
 bool dos_ui_prepare_canvas(DosUiRenderer *r,const SDL_Rect *rects,int count)
 {
-    if(!r || r->window_pixels || !rects || count<1 || count>3)return false;
+    if(!r || r->window_pixels || !rects || count<1 ||
+       count>(int)(sizeof r->saved_rects/sizeof r->saved_rects[0]))return false;
     r->saved_count=0;
     SDL_Rect bounds={0,0,r->surface->w,r->surface->h};
     for(int n=0;n<count;n++)
@@ -108,7 +109,8 @@ bool dos_ui_prepare_canvas(DosUiRenderer *r,const SDL_Rect *rects,int count)
 bool dos_ui_begin_canvas(DosUiRenderer *r,SDL_Surface *source)
 {
     SDL_Rect clip;
-    if(!r || r->window_pixels || !source || r->saved_count<1 || r->saved_count>3 ||
+    if(!r || r->window_pixels || !source || r->saved_count<1 ||
+       r->saved_count>(int)(sizeof r->saved_rects/sizeof r->saved_rects[0]) ||
        r->viewport.x || r->viewport.y || r->viewport.w!=source->w || r->viewport.h!=source->h ||
        !SDL_GetSurfaceClipRect(r->surface,&clip) || clip.x || clip.y ||
        clip.w!=source->w || clip.h!=source->h)return false;

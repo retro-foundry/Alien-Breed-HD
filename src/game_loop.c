@@ -1387,7 +1387,7 @@ static int game_loop_update_ingame_menu_mouse(GameState *state, GameLoopCtx *ctx
 
 static int game_loop_update_ingame_menu(GameState *state, GameLoopCtx *ctx)
 {
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
     int initial_selection=ctx->ingame_menu_selected;
 #endif
     if (input_consume_key_press(KEY_ESC)) {
@@ -1526,7 +1526,7 @@ static int game_loop_update_ingame_menu(GameState *state, GameLoopCtx *ctx)
 
     game_loop_clear_queued_actions();
     game_loop_pause_timing(state, ctx);
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
     if(initial_selection!=ctx->ingame_menu_selected)
 #endif
         game_loop_draw_ingame_menu(state, ctx);

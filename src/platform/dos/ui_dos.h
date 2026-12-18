@@ -22,7 +22,7 @@ typedef struct DosUiRenderer {
     Uint16 color;
 #ifdef AB3D_NATIVE_RGB565
     void *window_pixels;
-    SDL_Rect saved_rects[3];
+    SDL_Rect saved_rects[5];
     int saved_count;
     bool canvas_surface_stale;
 #endif
