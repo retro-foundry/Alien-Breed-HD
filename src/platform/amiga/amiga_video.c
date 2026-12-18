@@ -12,6 +12,8 @@ struct SDL_Renderer {
     SDL_Window *window;
     uint16_t *pixels;
     uint16_t *owned_canvas;
+    uint16_t *menu_background;
+    bool menu_background_attempted;
     SDL_Rect saved_rects[5];
     unsigned saved_count;
     bool borrowed_rtg;
@@ -230,6 +232,7 @@ void SDL_DestroyRenderer(SDL_Renderer *r)
 {
     if(r) {
         amiga_end_world_canvas(r);
+        amiga_release_menu_background(r);
         ab3d_aligned_free(r->pixels);
         free(r);
         if(!--renderer_instances) {
@@ -238,6 +241,38 @@ void SDL_DestroyRenderer(SDL_Renderer *r)
             amiga_release_flash_luts();
         }
     }
+}
+
+/* A paused world or dimmed title stays fixed while menu labels change.
+ * Retain the native canvas in Fast RAM and release it when leaving the menu. */
+bool amiga_save_menu_background(SDL_Renderer *r)
+{
+    if(!r || r->owned_canvas)return false;
+    unsigned count=(unsigned)r->window->width*r->window->height;
+    if(!r->menu_background && !r->menu_background_attempted) {
+        r->menu_background_attempted=true;
+        size_t bytes=(size_t)count*sizeof *r->menu_background;
+        if(AvailMem(MEMF_FAST)>=bytes+512u*1024)
+            r->menu_background=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,bytes);
+    }
+    if(!r->menu_background)return false;
+    amiga_raster_copy_frame(r->menu_background,r->pixels,count);
+    return true;
+}
+
+bool amiga_restore_menu_background(SDL_Renderer *r)
+{
+    if(!r || !r->menu_background || r->owned_canvas)return false;
+    amiga_raster_copy_frame(r->pixels,r->menu_background,(unsigned)r->window->width*r->window->height);
+    return true;
+}
+
+void amiga_release_menu_background(SDL_Renderer *r)
+{
+    if(!r)return;
+    ab3d_aligned_free(r->menu_background);
+    r->menu_background=NULL;
+    r->menu_background_attempted=false;
 }
 int SDL_GetRendererInfo(SDL_Renderer *r,SDL_RendererInfo *info)
 {

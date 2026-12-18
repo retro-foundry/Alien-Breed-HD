@@ -30,8 +30,9 @@ that filter, and on exit it restores the previous system setting.
 - Choose an available RTG resolution and color depth in the AmigaOS screen
   mode requester, then select **Play**. A 16-bit mode has the lowest video
   bandwidth requirement. The game renders at the chosen resolution.
-- The title screen and in-game menus use a minimum RTG resolution of 640x480,
-  temporarily switching screens if the chosen gameplay mode is smaller.
+- The title screen and in-game menus use the selected gameplay resolution,
+  with bitmap text sized to fit and long save descriptions wrapped as needed.
+  The dimmed menu background is cached in Fast RAM while navigating.
 - Level briefings temporarily open a larger RTG screen when the gameplay mode
   cannot fit all the text at its native font size. Dismissing the briefing
   returns to the selected gameplay resolution.

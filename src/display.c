@@ -199,9 +199,11 @@ typedef void (APIENTRY *DisplayGlTexParameteriFn)(GLenum target, GLenum pname, G
 static SDL_Window   *g_window   = NULL;
 static SDL_Renderer *g_sdl_ren  = NULL;
 #ifdef AB3D_AMIGA
-static SDL_Window *g_amiga_menu_game_window;
-static SDL_Renderer *g_amiga_menu_game_renderer;
 static int g_amiga_menu_reference_rows;
+static const GameState *g_amiga_menu_background_state;
+static int g_amiga_menu_background_dim;
+static bool g_amiga_menu_background_bars,g_amiga_menu_background_fps;
+static uint8_t g_amiga_menu_background_crosshair;
 static SDL_Window *g_amiga_text_window;
 static SDL_Renderer *g_amiga_text_renderer;
 static bool g_amiga_level_text_active;
@@ -2566,6 +2568,19 @@ static int display_text_layout_in_rect(SDL_Rect r, DisplayTextRun *runs,
     int wrap_cols=0;
 #ifdef AB3D_DOS
     wrap_cols=avail_w/DISPLAY_ASCII_XADVANCE;
+#elif defined(AB3D_AMIGA)
+    int menu_scale_q=DISPLAY_ASCII_SCALE_ONE*4;
+    if(g_amiga_menu_reference_rows>0) {
+        /* Fit a normal options row and the complete options menu at an
+         * integer bitmap scale. Wrap long save descriptions at that scale. */
+        int scale=avail_h/(g_amiga_menu_reference_rows*DISPLAY_ASCII_LINE_ADVANCE);
+        int width_scale=avail_w/(24*DISPLAY_ASCII_XADVANCE);
+        if(scale>width_scale)scale=width_scale;
+        if(scale<1)scale=1;
+        if(scale>4)scale=4;
+        menu_scale_q=scale*DISPLAY_ASCII_SCALE_ONE;
+        wrap_cols=avail_w/(scale*DISPLAY_ASCII_XADVANCE);
+    }
 #endif
     int run_count = display_text_build_line_layout(runs, max_runs,
                                                    &longest_chars,wrap_cols);
@@ -2576,6 +2591,9 @@ static int display_text_layout_in_rect(SDL_Rect r, DisplayTextRun *runs,
     int scale_q=DISPLAY_ASCII_SCALE_ONE;
 #else
     int scale_q = DISPLAY_ASCII_SCALE_ONE * 4;
+#ifdef AB3D_AMIGA
+    if(g_amiga_menu_reference_rows>0)scale_q=menu_scale_q;
+#endif
     if (longest_chars > 0) {
         int64_t natural_w = (int64_t)longest_chars *
                             (int64_t)DISPLAY_ASCII_XADVANCE;
@@ -5368,6 +5386,28 @@ static void display_amiga_sync_world(void)
         amiga_restore_world_canvas(g_sdl_ren,g_renderer.cw_buffer);
     else renderer_clear_frame_history();
 }
+
+static bool display_amiga_restore_menu_background(const GameState *state,int dim)
+{
+    if(!g_amiga_menu_reference_rows || state!=g_amiga_menu_background_state ||
+       dim!=g_amiga_menu_background_dim)return false;
+    if(state && (state->cfg_hud_bars!=g_amiga_menu_background_bars ||
+       state->cfg_show_fps!=g_amiga_menu_background_fps ||
+       state->cfg_crosshair_colour!=g_amiga_menu_background_crosshair))return false;
+    return amiga_restore_menu_background(g_sdl_ren);
+}
+
+static void display_amiga_save_menu_background(const GameState *state,int dim)
+{
+    if(!g_amiga_menu_reference_rows || !amiga_save_menu_background(g_sdl_ren))return;
+    g_amiga_menu_background_state=state;
+    g_amiga_menu_background_dim=dim;
+    if(state) {
+        g_amiga_menu_background_bars=state->cfg_hud_bars;
+        g_amiga_menu_background_fps=state->cfg_show_fps;
+        g_amiga_menu_background_crosshair=state->cfg_crosshair_colour;
+    }
+}
 #endif
 
 static void display_present_cw_frame(GameState *state)
@@ -5475,7 +5515,7 @@ static void display_present_cw_frame(GameState *state)
             if(hit>0) {
                 if(hit>0xf00)hit=0xf00;
                 hit_flash_drawn=amiga_copy_hit_world(g_sdl_ren,src,w,h,&g_present_dst_rect,
-                    (unsigned)(hit*88/0xf00),amiga_direct_rtg && !g_suppress_next_present_count,&direct_canvas);
+                    (unsigned)(hit*88/0xf00),amiga_direct_rtg && !g_suppress_next_present_count && !g_amiga_menu_reference_rows,&direct_canvas);
             }
             if(!hit_flash_drawn)amiga_copy_world(g_sdl_ren,src,w,h,&g_present_dst_rect);
         }
@@ -5535,6 +5575,11 @@ static void display_present_cw_frame(GameState *state)
         }
 #endif
     }
+#ifdef AB3D_AMIGA
+    if(state && g_amiga_menu_reference_rows && g_screen_tint_enabled &&
+       !g_screen_tint_r && !g_screen_tint_g && !g_screen_tint_b)
+        display_amiga_save_menu_background(state,g_screen_tint_a);
+#endif
     display_text_screen_draw(255);
 #ifdef AB3D_DOS
     g_present_dst_rect=dos_world_rect;
@@ -5618,6 +5663,12 @@ static void display_draw_display_impl(GameState *state)
 void display_present_last_frame(GameState *state)
 {
 #ifdef AB3D_AMIGA
+    if(state && g_screen_tint_enabled && !g_screen_tint_r && !g_screen_tint_g && !g_screen_tint_b &&
+       !g_suppress_next_present_count && display_amiga_restore_menu_background(state,g_screen_tint_a)) {
+        display_text_screen_draw(255);
+        SDL_RenderPresent(g_sdl_ren);
+        return;
+    }
     display_amiga_sync_world();
 #endif
     display_present_cw_frame(state);
@@ -5663,42 +5714,22 @@ static void display_dos_present_level_text(int alpha)
 #endif
 
 #ifdef AB3D_AMIGA
-/* Menus use a separate minimum-size screen, keeping the native gameplay
- * render target and its retained world image intact. The active display
- * pointers also keep the shared text layout and mouse hit testing in sync. */
+/* Menus run at the selected gameplay resolution. Synchronize the clean
+ * world image once before overwriting the RTG pages with menu pixels. */
 void display_amiga_begin_menu(int reference_rows)
 {
     if(g_amiga_menu_reference_rows || !g_window || !g_sdl_ren)return;
     g_amiga_menu_reference_rows=reference_rows;
     display_amiga_sync_world();
-    SDL_Window *menu=amiga_open_auxiliary_window(g_window,640,480,"Menu");
-    if(!menu)return;
-    SDL_Renderer *renderer=SDL_CreateRenderer(menu,-1,0);
-    if(!renderer) {
-        amiga_close_auxiliary_window(menu,g_window);
-        return;
-    }
-    g_amiga_menu_game_window=g_window;
-    g_amiga_menu_game_renderer=g_sdl_ren;
-    g_window=menu;
-    g_sdl_ren=renderer;
-    display_sync_present_output_size(NULL,NULL);
 }
 
 void display_amiga_end_menu(void)
 {
+    if(!g_amiga_menu_reference_rows)return;
     g_amiga_menu_reference_rows=0;
-    if(!g_amiga_menu_game_window)return;
-    SDL_Window *menu=g_window;
-    SDL_Renderer *renderer=g_sdl_ren;
-    g_window=g_amiga_menu_game_window;
-    g_sdl_ren=g_amiga_menu_game_renderer;
-    g_amiga_menu_game_window=NULL;
-    g_amiga_menu_game_renderer=NULL;
-    SDL_DestroyRenderer(renderer);
-    amiga_close_auxiliary_window(menu,g_window);
+    amiga_release_menu_background(g_sdl_ren);
+    g_amiga_menu_background_state=NULL;
     SDL_ShowCursor(SDL_DISABLE);
-    display_sync_present_output_size(NULL,NULL);
 }
 
 void display_amiga_begin_level_text(void)
@@ -5848,6 +5879,14 @@ void display_present_title_screen_alpha(int text_alpha, int dim_alpha)
                                           g_title_screen_width,
                                           g_title_screen_height);
 
+#ifdef AB3D_AMIGA
+    if(display_amiga_restore_menu_background(NULL,dim_alpha)) {
+        display_text_screen_draw_in_rect((Uint8)text_alpha,title_dst);
+        SDL_RenderPresent(g_sdl_ren);
+        return;
+    }
+#endif
+
     if (g_gl_unpack_ok && g_gl_hud_ok) {
         display_gl_output_size(&g_gl_overlay_win_w, &g_gl_overlay_win_h);
         g_gl_viewport(0, 0, g_gl_overlay_win_w, g_gl_overlay_win_h);
@@ -5868,6 +5907,9 @@ void display_present_title_screen_alpha(int text_alpha, int dim_alpha)
         display_overlay_copy(g_title_screen_tex, NULL, &title_dst);
         if (dim_alpha > 0)
             display_overlay_fill_rect_abs(&title_dst, 0, 0, 0, (Uint8)dim_alpha);
+#ifdef AB3D_AMIGA
+        display_amiga_save_menu_background(NULL,dim_alpha);
+#endif
         display_text_screen_draw_in_rect((Uint8)text_alpha, title_dst);
     }
 
