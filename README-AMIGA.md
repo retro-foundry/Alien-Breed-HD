@@ -277,6 +277,52 @@ and 1742 portal geometry queries. Level 1 also matched 2387 native wall
 strips, 59669 floor rows and 11258 floor edges. The desktop Release
 build succeeded.
 
+### Close barrel explosions
+
+With the original explosion animation, damage, lighting and sound enabled,
+a nearby barrel spawns several overlapping blast billboards. The Amiga
+renderer now reverses dense billboard-only room passes and records opaque
+pixel coverage, so a covered pixel can be skipped exactly. Polygon objects
+and all room pass ordering retain their existing painter traversal.
+Repeated source rows, matching coverage masks and unchanged sprite
+projections reuse their computed spans. Transient blast lighting preserves
+unaffected cached terrain groups, and the original blast distance and
+falloff calculation uses bounded integer arithmetic and rejects
+out-of-range targets before the room lookup.
+
+The `--barrel-close` option places the player 128 world units in front of
+the nearest authored barrel, using the existing DOS barrel-scene fixture
+view. It queues lethal damage at benchmark iteration 30 and lets the
+normal object, blast and render paths run while infinite health keeps the test alive. `--barrel-blast` detonates the
+nearest barrel from the level's starting position. Both are benchmark-only
+options. The frame latency trace is written after the route completes.
+
+The 100-frame Level 1 close-barrel route used the cycle-timed 50 MHz 68060,
+40 MB Fast RAM, 16-bit RGB565PC and active Paula audio with host sound muted.
+
+| Native 320x240 close-barrel test | Previous | Current |
+| --- | ---: | ---: |
+| Slowest steady frame (normal) | 164.5 ms | 76.3 ms |
+| Slowest steady frame (coarse profile) | 178.2 ms | 67.6 ms |
+| Lowest HUD FPS sample (normal) | 14 | 18 |
+
+The exact camera and simulation timing can differ between builds because
+the benchmark uses elapsed VBlanks. The new 320x256 route has a 77.4 ms
+slowest steady frame and a minimum HUD sample of 17 FPS. The worst
+explosion hitch is substantially shorter, and complex close-up explosions
+still miss the 30 FPS minimum.
+
+The existing 720-frame Level 1 combat route improves from 45.3 to 45.8 FPS,
+with 43 frames over 33.3 ms (53 previously), a 37.4 ms slowest steady frame
+and no steady frames over 50 ms. Paula reported no underruns or errors.
+
+The integrated verification rendered the same object passes in the original
+forward order and compared every destination pixel against the native
+coverage path. All 70 dense passes matched across 320x240 and 320x256.
+The original corpse, rocket, grenade, barrel, blast lighting and explosion
+cadence feedback suite also passed, as did 1048576 exact blast distance
+and range-rejection comparisons.
+
 ## Building
 
 Use CMake, Ninja, Python 3, FFmpeg with libopenmpt, and
