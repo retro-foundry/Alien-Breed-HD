@@ -401,6 +401,17 @@ static int          g_ascii_font_array_upload_attempted;
 static char         g_text_lines[DISPLAY_TEXT_MAX_LINES][DISPLAY_TEXT_MAX_CHARS];
 static uint8_t      g_text_line_used[DISPLAY_TEXT_MAX_LINES];
 static uint8_t      g_text_line_alpha[DISPLAY_TEXT_MAX_LINES];
+#ifdef AB3D_AMIGA
+typedef struct {
+    SDL_Rect rect;
+    int scale_q,len;
+    Uint8 alpha;
+    char text[DISPLAY_TEXT_MAX_CHARS];
+} AmigaMenuLine;
+static AmigaMenuLine g_amiga_menu_lines[DISPLAY_TEXT_MAX_LINES];
+static int g_amiga_menu_line_count;
+static bool g_amiga_menu_text_cached;
+#endif
 static void         display_ascii_font_free(void);
 static void         display_ascii_font_upload_array_texture(void);
 static void         display_text_screen_draw(Uint8 alpha);
@@ -2650,9 +2661,75 @@ static int display_text_layout_in_rect(SDL_Rect r, DisplayTextRun *runs,
     return 1;
 }
 
+static SDL_Rect display_text_run_rect(const DisplayTextRun *run,SDL_Rect r,int row,
+                                     int scale_q,int line_h,int draw_h,int top,int margin_x,int margin_y)
+{
+    int y=top+row*line_h;
+    if(run->len<1 || y>r.y+r.h-margin_y-draw_h)return (SDL_Rect){0};
+    int w=display_text_span_width_px_q(run->len,scale_q);
+    int x=r.x+(r.w-w)/2;
+    if(x<r.x+margin_x)x=r.x+margin_x;
+    return (SDL_Rect){x,y,w,draw_h};
+}
+
+#ifdef AB3D_AMIGA
+/* The selected menu font has a fixed advance equal to its glyph width.
+ * Restore changed character cells from the clean background first, then
+ * draw them. A layout or alpha change restores the complete previous line. */
+static void display_amiga_draw_cached_menu(const DisplayTextRun *runs,int count,SDL_Rect r,
+    int scale_q,int line_h,int draw_h,int top,int margin_x,int margin_y,Uint8 alpha)
+{
+    SDL_Rect rects[DISPLAY_TEXT_MAX_LINES];
+    int first[DISPLAY_TEXT_MAX_LINES],length[DISPLAY_TEXT_MAX_LINES];
+    Uint8 opacity[DISPLAY_TEXT_MAX_LINES];
+    int advance=display_text_scaled_px(DISPLAY_ASCII_XADVANCE,scale_q);
+    int previous_count=g_amiga_menu_line_count;
+    int total=count>previous_count?count:previous_count;
+    for(int i=0;i<total;i++) {
+        const AmigaMenuLine *old=&g_amiga_menu_lines[i];
+        SDL_Rect area=i<count?display_text_run_rect(&runs[i],r,i,scale_q,line_h,draw_h,top,margin_x,margin_y):(SDL_Rect){0};
+        Uint8 a=i<count?(Uint8)(((int)alpha*runs[i].alpha+127)/255):0;
+        int len=area.w && a?runs[i].len:0;
+        rects[i]=area;opacity[i]=a;first[i]=0;length[i]=len;
+        if(i>=previous_count || !old->len)continue;
+        if(len==old->len && scale_q==old->scale_q && a==old->alpha &&
+           area.x==old->rect.x && area.y==old->rect.y && area.w==old->rect.w && area.h==old->rect.h) {
+            const char *text=runs[i].text+runs[i].start;
+            int left=0,right=len;
+            while(left<right && text[left]==old->text[left])left++;
+            while(right>left && text[right-1]==old->text[right-1])right--;
+            first[i]=left;length[i]=right-left;
+            if(right>left) {
+                SDL_Rect dirty={area.x+left*advance,area.y,(right-left)*advance,area.h};
+                amiga_restore_menu_background_rect(g_sdl_ren,&dirty);
+            }
+        } else amiga_restore_menu_background_rect(g_sdl_ren,&old->rect);
+    }
+    for(int i=0;i<count;i++) {
+        AmigaMenuLine *saved=&g_amiga_menu_lines[i];
+        if(length[i]>0)
+            display_bitmap_text_span_abs(runs[i].text,runs[i].start+first[i],length[i],
+                rects[i].x+first[i]*advance,rects[i].y,scale_q,opacity[i]);
+        saved->rect=rects[i];saved->scale_q=scale_q;saved->alpha=opacity[i];
+        saved->len=rects[i].w && opacity[i]?runs[i].len:0;
+        if(saved->len)memcpy(saved->text,runs[i].text+runs[i].start,(size_t)saved->len);
+    }
+    g_amiga_menu_line_count=count;
+}
+#endif
+
 static void display_text_screen_draw_in_rect(Uint8 alpha, SDL_Rect r)
 {
-    if (!display_text_has_lines()) return;
+    if (!display_text_has_lines()) {
+#ifdef AB3D_AMIGA
+        if(g_amiga_menu_text_cached) {
+            for(int i=0;i<g_amiga_menu_line_count;i++)
+                if(g_amiga_menu_lines[i].len)amiga_restore_menu_background_rect(g_sdl_ren,&g_amiga_menu_lines[i].rect);
+            g_amiga_menu_line_count=0;
+        }
+#endif
+        return;
+    }
 #ifdef AB3D_DOS
     r=display_dos_visible_text_rect(r);
     if(r.w<1 || r.h<1)return;
@@ -2675,26 +2752,28 @@ static void display_text_screen_draw_in_rect(Uint8 alpha, SDL_Rect r)
         return;
     }
 
+#ifdef AB3D_AMIGA
+    if(g_amiga_menu_text_cached) {
+        display_amiga_draw_cached_menu(runs,run_count,r,scale_q,line_h,draw_h,top,margin_x,margin_y,alpha);
+        return;
+    }
+#endif
+
     int first_run=0,end_run=run_count;
 #ifdef AB3D_DOS
     first_run=g_dos_text_page*g_dos_text_page_rows;
     if(end_run>first_run+g_dos_text_page_rows)end_run=first_run+g_dos_text_page_rows;
 #endif
     for (int i = first_run; i < end_run; i++) {
-        if (runs[i].len < 1) continue;
-
-        int text_w = display_text_span_width_px_q(runs[i].len, scale_q);
-        int x = r.x + (r.w - text_w) / 2;
-        if (x < r.x + margin_x) x = r.x + margin_x;
-        int y = top + (i-first_run) * line_h;
-        if (y > r.y + r.h - margin_y - draw_h) continue;
+        SDL_Rect dst=display_text_run_rect(&runs[i],r,i-first_run,scale_q,line_h,draw_h,top,margin_x,margin_y);
+        if(!dst.w)continue;
         Uint8 run_alpha = (Uint8)(((int)alpha * (int)runs[i].alpha + 127) / 255);
 #ifdef AB3D_DOS
         /* Screen transitions step on/off; only disabled labels use grey. */
         run_alpha = alpha ? (runs[i].alpha < 255 ? 128 : 255) : 0;
 #endif
         display_bitmap_text_span_abs(runs[i].text, runs[i].start, runs[i].len,
-                                     x, y, scale_q, run_alpha);
+                                     dst.x,dst.y,scale_q,run_alpha);
     }
 #ifdef AB3D_DOS
     if(g_dos_text_pages>1) {
@@ -4617,6 +4696,7 @@ static int display_clamp_int(int v, int lo, int hi)
     return v;
 }
 
+#if !defined(AB3D_AMIGA) && !defined(AB3D_DOS)
 static void display_crosshair_dot(int cx, int cy, int dot, Uint8 r, Uint8 g, Uint8 b)
 {
     SDL_Rect rr;
@@ -4627,6 +4707,7 @@ static void display_crosshair_dot(int cx, int cy, int dot, Uint8 r, Uint8 g, Uin
     rr.h = dot;
     display_overlay_fill_rect_abs(&rr, r, g, b, 255);
 }
+#endif
 
 static void display_crosshair_sdl_overlay(const GameState *state)
 {
@@ -4663,11 +4744,20 @@ static void display_crosshair_sdl_overlay(const GameState *state)
         { -2,  2 }, {  2,  2 },
         { -4,  4 }, {  4,  4 }
     };
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+    SDL_SetRenderDrawBlendMode(g_sdl_ren,SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(g_sdl_ren,rgb.r,rgb.g,rgb.b,255);
+    for(int i=0;i<8;i++) {
+        SDL_Rect pixel={cx+offsets[i][0]*unit-dot/2,cy+offsets[i][1]*unit-dot/2,dot,dot};
+        SDL_RenderFillRect(g_sdl_ren,&pixel);
+    }
+#else
     for (int i = 0; i < 8; i++) {
         display_crosshair_dot(cx + offsets[i][0] * unit,
                               cy + offsets[i][1] * unit,
                               dot, rgb.r, rgb.g, rgb.b);
     }
+#endif
 }
 
 typedef struct {
@@ -5444,19 +5534,22 @@ static void display_amiga_sync_world(void)
     else renderer_clear_frame_history();
 }
 
-static bool display_amiga_restore_menu_background(const GameState *state,int dim)
+static bool display_amiga_menu_background_ready(const GameState *state,int dim)
 {
     if(!g_amiga_menu_reference_rows || state!=g_amiga_menu_background_state ||
        dim!=g_amiga_menu_background_dim)return false;
     if(state && (state->cfg_hud_bars!=g_amiga_menu_background_bars ||
        state->cfg_show_fps!=g_amiga_menu_background_fps ||
        state->cfg_crosshair_colour!=g_amiga_menu_background_crosshair))return false;
-    return amiga_restore_menu_background(g_sdl_ren);
+    return g_amiga_menu_text_cached && amiga_menu_background_ready(g_sdl_ren);
 }
 
 static void display_amiga_save_menu_background(const GameState *state,int dim)
 {
-    if(!g_amiga_menu_reference_rows || !amiga_save_menu_background(g_sdl_ren))return;
+    if(!g_amiga_menu_reference_rows)return;
+    g_amiga_menu_line_count=0;
+    g_amiga_menu_text_cached=amiga_save_menu_background(g_sdl_ren);
+    if(!g_amiga_menu_text_cached)return;
     g_amiga_menu_background_state=state;
     g_amiga_menu_background_dim=dim;
     if(state) {
@@ -5696,7 +5789,7 @@ void display_present_last_frame(GameState *state)
 {
 #ifdef AB3D_AMIGA
     if(state && g_screen_tint_enabled && !g_screen_tint_r && !g_screen_tint_g && !g_screen_tint_b &&
-       !g_suppress_next_present_count && display_amiga_restore_menu_background(state,g_screen_tint_a)) {
+       !g_suppress_next_present_count && display_amiga_menu_background_ready(state,g_screen_tint_a)) {
         display_text_screen_draw(255);
         SDL_RenderPresent(g_sdl_ren);
         return;
@@ -5761,6 +5854,8 @@ void display_amiga_end_menu(void)
     g_amiga_menu_reference_rows=0;
     amiga_release_menu_background(g_sdl_ren);
     g_amiga_menu_background_state=NULL;
+    g_amiga_menu_text_cached=false;
+    g_amiga_menu_line_count=0;
     SDL_ShowCursor(SDL_DISABLE);
 }
 
@@ -5913,7 +6008,7 @@ void display_present_title_screen_alpha(int text_alpha, int dim_alpha)
 
 #ifdef AB3D_AMIGA
     SDL_Rect menu_text_dst=g_amiga_menu_reference_rows?(SDL_Rect){0,0,out_w,out_h}:title_dst;
-    if(display_amiga_restore_menu_background(NULL,dim_alpha)) {
+    if(display_amiga_menu_background_ready(NULL,dim_alpha)) {
         display_text_screen_draw_in_rect((Uint8)text_alpha,menu_text_dst);
         SDL_RenderPresent(g_sdl_ren);
         return;

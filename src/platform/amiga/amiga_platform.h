@@ -71,7 +71,8 @@ void amiga_discard_render_history(void);
 void amiga_copy_world(SDL_Renderer *renderer, const uint16_t *source,
                       int width, int height, const SDL_Rect *dest);
 bool amiga_save_menu_background(SDL_Renderer *renderer);
-bool amiga_restore_menu_background(SDL_Renderer *renderer);
+bool amiga_menu_background_ready(SDL_Renderer *renderer);
+void amiga_restore_menu_background_rect(SDL_Renderer *renderer,const SDL_Rect *rect);
 void amiga_release_menu_background(SDL_Renderer *renderer);
 void amiga_yield_game_task(void);
 uint64_t amiga_clock_us(void);

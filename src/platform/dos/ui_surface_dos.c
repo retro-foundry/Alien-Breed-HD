@@ -173,7 +173,20 @@ int dos_ui_fill(DosUiRenderer *r,const SDL_Rect *rect)
  dos_ui_materialize_canvas(r);
 #endif
  SDL_Rect a=rect?*rect:(SDL_Rect){0,0,r->viewport.w,r->viewport.h};
- a.x+=r->viewport.x;a.y+=r->viewport.y;return SDL_FillSurfaceRect(r->surface,&a,r->color)?0:-1;}
+ a.x+=r->viewport.x;a.y+=r->viewport.y;
+#ifdef AB3D_NATIVE_RGB565
+ if(a.w==1 && a.h==1 && r->surface->pixels && !SDL_MUSTLOCK(r->surface) && !(r->surface->flags&SDL_SURFACE_LOCKED)) {
+     SDL_Rect clip;
+     if(SDL_GetSurfaceClipRect(r->surface,&clip)) {
+         if(a.x>=clip.x && a.x<clip.x+clip.w && a.y>=clip.y && a.y<clip.y+clip.h) {
+             Uint8 *row=(Uint8 *)r->surface->pixels+a.y*r->surface->pitch;
+             ((Uint16 *)row)[a.x]=r->color;
+         }
+         return 0;
+     }
+ }
+#endif
+ return SDL_FillSurfaceRect(r->surface,&a,r->color)?0:-1;}
 int dos_ui_clear(DosUiRenderer *r)
 {if(!r)return -1;
 #ifdef AB3D_NATIVE_RGB565

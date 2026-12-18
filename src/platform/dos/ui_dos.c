@@ -6,6 +6,7 @@
 #include "platform_dos.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #ifdef AB3D_DOS_INDEXED
 #include "palette_dos.h"
 static void release_indexed(DosUiImage *i)
@@ -272,6 +273,54 @@ void dos_ui_check_indexed_images(void)
 }
 #endif
 
+#ifndef AB3D_DOS_INDEXED
+/* The common native HUD/text blit is an in-bounds, 1:1 opaque or cutout
+ * copy between ordinary RAM surfaces. Preserve the SDL path for clipping,
+ * format conversion and surfaces requiring a lock. */
+static bool dos_ui_copy_pixels(SDL_Surface *source,SDL_Rect area,SDL_Surface *screen,SDL_Rect target)
+{
+    if(!source || !screen || SDL_MUSTLOCK(source) || SDL_MUSTLOCK(screen) ||
+       ((source->flags|screen->flags)&SDL_SURFACE_LOCKED) || !source->pixels || !screen->pixels ||
+       area.w<=0 || area.h<=0 || area.x<0 || area.y<0 ||
+       area.x+area.w>source->w || area.y+area.h>source->h)return false;
+    SDL_Rect clip;
+    if(!SDL_GetSurfaceClipRect(screen,&clip) || target.x<clip.x || target.y<clip.y ||
+       target.x+area.w>clip.x+clip.w || target.y+area.h>clip.y+clip.h)return false;
+
+    Uint32 key=0;
+    bool masked=SDL_SurfaceHasColorKey(source);
+    if(masked && !SDL_GetSurfaceColorKey(source,&key))return false;
+    if(screen->format!=SDL_PIXELFORMAT_RGB565)return false;
+    Uint8 *out=(Uint8 *)screen->pixels+target.y*screen->pitch+target.x*2;
+    if(source->format==SDL_PIXELFORMAT_RGB565) {
+        const Uint8 *in=(const Uint8 *)source->pixels+area.y*source->pitch+area.x*2;
+        for(int y=0;y<area.h;y++,in+=source->pitch,out+=screen->pitch) {
+            if(!masked)memcpy(out,in,(size_t)area.w*2);
+            else {
+                const Uint16 *src=(const Uint16 *)in;
+                Uint16 *dst=(Uint16 *)out;
+                for(int x=0;x<area.w;x++)if(src[x]!=key)dst[x]=src[x];
+            }
+        }
+    } else if(source->format==SDL_PIXELFORMAT_INDEX8 && grey_palette && SDL_GetSurfacePalette(source)==grey_palette) {
+        /* Disabled glyphs and key icons use exact greys, with a separate
+         * reserved cutout index. Convert through a tiny native lookup. */
+        static Uint16 grey[256];
+        static bool prepared;
+        if(!prepared) {
+            for(unsigned i=0;i<256;i++)grey[i]=rgb565((Uint8)i,(Uint8)i,(Uint8)i);
+            prepared=true;
+        }
+        const Uint8 *in=(const Uint8 *)source->pixels+area.y*source->pitch+area.x;
+        for(int y=0;y<area.h;y++,in+=source->pitch,out+=screen->pitch) {
+            Uint16 *dst=(Uint16 *)out;
+            for(int x=0;x<area.w;x++)if(!masked || in[x]!=key)dst[x]=grey[in[x]];
+        }
+    } else return false;
+    return true;
+}
+#endif
+
 int dos_ui_blit(DosUiRenderer *renderer, DosUiImage *image,
                 const SDL_Rect *src, const SDL_Rect *dst)
 {
@@ -298,6 +347,10 @@ int dos_ui_blit(DosUiRenderer *renderer, DosUiImage *image,
             if(!image->indexed_strips[n])image->indexed_strips[n]=dos_palette_convert(strip);
             strip=image->indexed_strips[n];
 #endif
+#ifndef AB3D_DOS_INDEXED
+            SDL_Rect area={0,0,strip->w,strip->h};
+            if(dos_ui_copy_pixels(strip,area,renderer->surface,target))continue;
+#endif
             if(!SDL_BlitSurface(strip,NULL,renderer->surface,&target))ui_fail("native picture strip");
         }
         return 0;
@@ -309,7 +362,6 @@ int dos_ui_blit(DosUiRenderer *renderer, DosUiImage *image,
     if(!*native)*native=dos_palette_convert(pixels);
     pixels=*native;
 #endif
-    if(!SDL_SetSurfaceBlendMode(pixels,SDL_BLENDMODE_NONE))ui_fail("opaque texture");
     SDL_Rect area = src ? *src : (SDL_Rect){0, 0, pixels->w, pixels->h};
     if (!dst || dst->w != area.w || dst->h != area.h) ui_fail("UI must be 1:1");
     SDL_Surface *screen = renderer?renderer->surface:NULL;
@@ -322,6 +374,9 @@ int dos_ui_blit(DosUiRenderer *renderer, DosUiImage *image,
         ) ui_fail("native DOS target");
     SDL_Rect target = *dst;
     target.x+=renderer->viewport.x;target.y+=renderer->viewport.y;
+#ifndef AB3D_DOS_INDEXED
+    if(dos_ui_copy_pixels(pixels,area,screen,target))return 0;
+#endif
     if (!SDL_BlitSurface(pixels, &area, screen, &target)) {
         fprintf(stderr,"DOS UI blit failed: source=%dx%d format=%lx grey=%d\n",
                 pixels->w,pixels->h,(unsigned long)pixels->format,alpha!=255);

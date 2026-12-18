@@ -281,11 +281,22 @@ bool amiga_save_menu_background(SDL_Renderer *r)
     return true;
 }
 
-bool amiga_restore_menu_background(SDL_Renderer *r)
+bool amiga_menu_background_ready(SDL_Renderer *r)
 {
-    if(!r || !r->menu_background || r->owned_canvas)return false;
-    amiga_raster_copy_frame(r->pixels,r->menu_background,(unsigned)r->window->width*r->window->height);
-    return true;
+    return r && r->menu_background && !r->owned_canvas;
+}
+
+void amiga_restore_menu_background_rect(SDL_Renderer *r,const SDL_Rect *rect)
+{
+    if(!amiga_menu_background_ready(r) || !rect)return;
+    unsigned pitch=r->window->width;
+    SDL_Rect area=intersect(*rect,(SDL_Rect){0,0,(int)pitch,r->window->height});
+    if(!area.w || !area.h)return;
+    size_t offset=(size_t)area.y*pitch+area.x;
+    uint16_t *dst=r->pixels+offset;
+    const uint16_t *src=r->menu_background+offset;
+    for(int y=0;y<area.h;y++,dst+=pitch,src+=pitch)
+        amiga_raster_copy_frame(dst,src,(unsigned)area.w);
 }
 
 void amiga_release_menu_background(SDL_Renderer *r)
