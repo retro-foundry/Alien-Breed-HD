@@ -6173,9 +6173,11 @@ static void display_dos_check_canvas(GameState *state)
     if(!screen || !world || fwrite(pixels,1,bytes,world)!=bytes) {
         fprintf(stderr,"DOS canvas oracle creation failed\n");exit(1);
     }
+    printf("[DOSCHECK] native HUD canvas oracles created\n");
     int16_t conditions=game_conditions;
     unsigned checked=0,direct=0;
     for(int style=0;style<2;style++)for(int keys=0;keys<3;keys++)for(int value=0;value<3;value++) {
+        printf("[DOSCHECK] canvas case style=%d keys=%d value=%d\n",style,keys,value);
         game_conditions=(conditions&~15)|(keys==2?15:keys==1?5:0);
         test.cfg_hud_bars=style==0;
         test.cfg_show_fps=value!=0;

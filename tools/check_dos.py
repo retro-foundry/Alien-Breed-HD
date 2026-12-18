@@ -205,9 +205,9 @@ exit
                     user32.ShowWindow(window, 0)
                 return True
         try:
-            # Full quickloads plus disk-backed canvas/UI oracles can exceed
-            # four minutes at 40,000 cycles; this is outside the timed frames.
-            deadline = time.monotonic() + (360 if args.exercise else 240)
+            # Full quickloads plus the expanded disk-backed canvas/UI oracles
+            # run outside the timed frames. Allow additional time on slow CI hosts.
+            deadline = time.monotonic() + (720 if args.exercise else 240)
             while process.poll() is None:
                 if hide_windows is not None:
                     user32.EnumWindows(hide_windows, 0)
@@ -217,8 +217,10 @@ exit
                 if 'Exit blocked because program quit' in host and not (run / 'PASS.TXT').exists():
                     boot = (run / 'BOOT.LOG').read_text(errors='replace') if (run / 'BOOT.LOG').exists() else ''
                     raise RuntimeError(f'DOS could not start: {(boot or log)[-2000:].strip()}; see {run}')
-                if any(word in (log + boot).lower() for word in ('fatal:', 'exiting due to signal', 'allocation failed', 'staging failed', 'state mismatch')) or time.monotonic() > deadline:
-                    raise RuntimeError(f'DOS failure/timeout; see {run}')
+                if any(word in (log + boot).lower() for word in ('fatal:', 'exiting due to signal', 'allocation failed', 'staging failed', 'state mismatch')):
+                    raise RuntimeError(f'DOS failure; see {run}')
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f'DOS timeout; see {run}\n{(log or boot)[-2000:]}')
                 time.sleep(0.25)
             if process.returncode:
                 raise RuntimeError(f'DOSBox exited {process.returncode}; see {run}')
