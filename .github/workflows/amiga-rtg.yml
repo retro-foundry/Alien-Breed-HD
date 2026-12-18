@@ -21,9 +21,12 @@ on:
 
 jobs:
   build:
-    name: Amiga RTG / 68060
+    name: Amiga RTG / ${{ matrix.cpu }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      matrix:
+        cpu: ["68020", "68060"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,17 +52,18 @@ jobs:
         run: |
           cmake -S . -B build/amiga-rtg -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE=cmake/amiga-m68k.cmake \
+            -DAB3D_AMIGA_CPU=${{ matrix.cpu }} \
             -DAB3D_AMIGA_FFMPEG=/usr/bin/ffmpeg
           cmake --build build/amiga-rtg --target ab3d_amiga_package
           test "$(od -An -tx1 -N4 build/amiga-rtg/AB3D-RTG | tr -d '[:space:]')" = 000003f3
-          python3 -m zipfile -t build/amiga-rtg/package/AB3D-RTG-68060.zip
+          python3 -m zipfile -t build/amiga-rtg/package/ABHD-Amiga-${{ matrix.cpu }}-*.zip
       - name: Attest package provenance
         if: inputs.attest
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: build/amiga-rtg/package/AB3D-RTG-68060.zip
+          subject-path: build/amiga-rtg/package/ABHD-Amiga-${{ matrix.cpu }}-*.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.artifact_name }}
-          path: build/amiga-rtg/package/AB3D-RTG-68060.zip
+          name: ${{ inputs.artifact_name }}-${{ matrix.cpu }}
+          path: build/amiga-rtg/package/ABHD-Amiga-${{ matrix.cpu }}-*.zip
           if-no-files-found: error

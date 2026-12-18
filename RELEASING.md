@@ -1,7 +1,7 @@
 # Releasing
 
-Alien Breed 3D I releases include DOS / 486, Windows x64 and Linux x64 builds
-produced by GitHub Actions.
+Alien Breed 3D I releases include DOS / 486, Windows x64, Linux x64 and
+Amiga RTG (68020 and 68060) builds produced by GitHub Actions.
 
 ## Build and Validate Before Creating a Tag
 
@@ -14,8 +14,8 @@ gh workflow run release.yml --ref main -f tag=v1.0.4 -f source_ref=<full-main-co
 ```
 
 The source SHA must equal the workflow ref's commit, so provenance identifies
-the source actually built. Every job checks out that SHA. After all three
-platform builds pass, publishing creates an annotated tag at the checked
+the source actually built. Every job checks out that SHA. After all five
+build variants pass, publishing creates an annotated tag at the checked
 commit, generates checksums and publishes the release. An existing tag must
 already point to that commit; the workflow refuses to move it.
 
@@ -37,8 +37,8 @@ git push origin v1.0.0
 ```
 
 Tags matching `v*.*.*` run `.github/workflows/release.yml`. The workflow builds
-clean DOS, Windows x64 and Linux x64 binaries, packages the staged runtime
-files, creates `SHA256SUMS.txt` covering all three archives, creates GitHub
+clean DOS, Windows x64, Linux x64 and both Amiga RTG binaries, packages the
+staged runtime files, creates `SHA256SUMS.txt` covering all five archives, creates GitHub
 artifact attestations, and publishes after every platform build succeeds.
 
 Tags with a prerelease suffix, such as `v1.0.0-beta.1` or `v1.0.0-rc.1`, use the same workflow but are marked as GitHub prereleases and are not marked latest.
@@ -48,6 +48,8 @@ Release assets appear on the GitHub Release for the tag:
 - `alien-breed-3d-i-<tag>-windows-x64.zip`
 - `alien-breed-3d-i-<tag>-linux-x64.tar.gz`
 - `ABHD-DOS.zip`
+- `ABHD-Amiga-68020-<tag>.zip` (recommended for modern accelerators)
+- `ABHD-Amiga-68060-<tag>.zip` (classic 68060 accelerators)
 - `SHA256SUMS.txt`
 
 The bundled `VERIFY_RELEASE.md` explains how players can verify checksums and provenance.

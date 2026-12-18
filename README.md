@@ -124,7 +124,7 @@ remains the default.
 
 ### Releases
 
-GitHub Actions builds DOS / 486, Windows x64 and Linux x64 releases from tags such as `v1.0.0`. Tags with a prerelease suffix, such as `v1.0.0-beta.1` or `v1.0.0-rc.1`, are published as GitHub prereleases. Release downloads include `ABHD-DOS.zip`, a Windows zip, a Linux `.tar.gz`, SHA256 checksums and GitHub artifact attestations. See `RELEASING.md` and `VERIFY_RELEASE.md`.
+GitHub Actions builds DOS / 486, Windows x64, Linux x64 and Amiga RTG releases from tags such as `v1.0.0`. Tags with a prerelease suffix, such as `v1.0.0-beta.1` or `v1.0.0-rc.1`, are published as GitHub prereleases. Release downloads include `ABHD-DOS.zip`, a Windows zip, a Linux `.tar.gz`, versioned `ABHD-Amiga-68020-<tag>.zip` and `ABHD-Amiga-68060-<tag>.zip` archives, SHA256 checksums and GitHub artifact attestations. Choose the Amiga 68020 build for modern accelerators such as PiStorm, or the 68060 build for a classic 68060 accelerator. See `RELEASING.md` and `VERIFY_RELEASE.md`.
 
 Optional troubleshooting build (disable floor column-fast):
 

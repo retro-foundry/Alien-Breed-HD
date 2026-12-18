@@ -15,7 +15,10 @@ that filter, and on exit it restores the previous system setting.
 
 ## Playing
 
-- AmigaOS 3.1 or later with a working RTG driver and a 68060-compatible CPU.
+- AmigaOS 3.1 or later with a working RTG driver. Choose the **68020 build
+  for modern accelerators** such as PiStorm and other fast 68k-compatible
+  implementations. Choose the 68060 build for a classic 68060 accelerator.
+  The 68020 build targets that instruction set and still requires a fast CPU.
 - Fast RAM is required. The 320x240 performance tests use 40 MB of accelerator
   Fast RAM for the measurements below. With less memory the game can
   use smaller or disabled optional caches. If a required allocation cannot fit, the game
@@ -422,7 +425,19 @@ cmake -S . -B build/amiga-rtg -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build/amiga-rtg --target ab3d_amiga_package
 ```
 
-The playable directory and ZIP archive are under `build/amiga-rtg/package`.
+For the modern-accelerator build, use a separate build directory:
+
+```sh
+cmake -S . -B build/amiga-rtg-020 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/amiga-m68k.cmake -DAB3D_AMIGA_CPU=68020
+cmake --build build/amiga-rtg-020 --target ab3d_amiga_package
+```
+
+The playable directory and versioned Amiga ZIP archive are under each build's
+`package` directory, for example `ABHD-Amiga-68020-v1.0.8.zip` or
+`ABHD-Amiga-68060-v1.0.8.zip`. Stable-version names fit the classic 30-character
+FFS limit. Long prerelease archive names can be shortened before copying to an
+Amiga. The extracted game directory and executable are named `AB3D-RTG`.
 The package losslessly expands the original compressed assets during the host build
 for faster startup on the Amiga.
 `AB3D_AMIGA_FFMPEG` can specify a particular FFmpeg executable during configuration.

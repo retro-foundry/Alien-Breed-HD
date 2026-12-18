@@ -18,3 +18,4 @@ def write_release_notice(root, template, destination, **fields):
     if destination.suffix.lower() == '.txt':
         notice = notice.replace('\n', '\r\n')
     destination.write_bytes(notice.encode('ascii'))
+    return version

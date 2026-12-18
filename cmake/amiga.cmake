@@ -16,7 +16,8 @@ add_executable(ab3d1 ${SOURCES}
 target_include_directories(ab3d1 PRIVATE src src/platform/amiga third_party "${sdl2_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(ab3d1 PRIVATE AB3D_AMIGA AB3D_NATIVE_RGB565 AB3D_NO_THREADS AB3D_RELEASE
   SDL_MAIN_HANDLED AB3D_CW_COL_MAJOR=0 SKY_BILINEAR_FILTER=0 AB3D_ENABLE_FLOOR_COL_FAST=1)
-target_compile_options(ab3d1 PRIVATE -O3 -fomit-frame-pointer -fno-strict-aliasing)
+target_compile_options(ab3d1 PRIVATE "-m${AB3D_AMIGA_CPU}" -O3 -fomit-frame-pointer -fno-strict-aliasing)
+target_link_options(ab3d1 PRIVATE "-m${AB3D_AMIGA_CPU}")
 target_link_libraries(ab3d1 PRIVATE m)
 set_target_properties(ab3d1 PROPERTIES OUTPUT_NAME AB3D-RTG SUFFIX "")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -44,6 +45,4 @@ add_custom_target(ab3d_amiga_package
     --output "${CMAKE_CURRENT_BINARY_DIR}/package/AB3D-RTG"
     --ffmpeg "${AB3D_AMIGA_FFMPEG}" --unpacker "${AB3D_AMIGA_SB_UNPACK}"
     --cpu "${AB3D_AMIGA_CPU}"
-  COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_BINARY_DIR}/package"
-    ${CMAKE_COMMAND} -E tar cf "AB3D-RTG-${AB3D_AMIGA_CPU}.zip" --format=zip -- AB3D-RTG
   DEPENDS ab3d1 VERBATIM)

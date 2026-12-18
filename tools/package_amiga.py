@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import wave
+import zipfile
 from release_notice import write_release_notice
 
 parser = argparse.ArgumentParser()
@@ -59,5 +60,11 @@ for directory in ('mt', 'med'):
             subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-f', 'libopenmpt',
                             '-i', str(module), '-ac', '2', '-ar', '22050', '-c:a', 'pcm_u8', str(wav)], check=True)
 shutil.copy2(source / 'README-AMIGA.md', output / 'README-AMIGA.md')
-write_release_notice(source, 'amiga-release.nfo', output / 'AB3D-RTG.nfo', cpu=args.cpu)
+version = write_release_notice(source, 'amiga-release.nfo', output / 'AB3D-RTG.nfo', cpu=args.cpu)
 print(f'Amiga RTG package staged at {output}')
+archive = output.parent / f'ABHD-Amiga-{args.cpu}-{version}.zip'
+with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as package:
+    for path in sorted(output.rglob('*')):
+        if path.is_file():
+            package.write(path, path.relative_to(output.parent))
+print(f'Packaged {archive} ({archive.stat().st_size:,} bytes)')

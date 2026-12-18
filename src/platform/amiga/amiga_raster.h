@@ -192,13 +192,16 @@ static inline void amiga_raster_copy_words(uint16_t *dst,const uint16_t *src,uns
 static inline void amiga_raster_copy_frame(uint16_t *dst,const uint16_t *src,unsigned count)
 {
     if(!count)return;
+#if defined(__mc68040__) || defined(__mc68060__)
     if(!(((uintptr_t)dst|(uintptr_t)src|((uintptr_t)count*2))&15)) {
         unsigned blocks=count/8;
         __asm__ volatile("1: move16 (%[src])+,(%[dst])+\n\t"
             "subq.l #1,%[blocks]\n\tbne.s 1b"
             : [src] "+&a"(src),[dst] "+&a"(dst),[blocks] "+&d"(blocks)
             : : "cc","memory");
-    } else memcpy(dst,src,(size_t)count*sizeof *src);
+    } else
+#endif
+        memcpy(dst,src,(size_t)count*sizeof *src);
 }
 
 /* Gather native sky words from the screen-column offset table. */

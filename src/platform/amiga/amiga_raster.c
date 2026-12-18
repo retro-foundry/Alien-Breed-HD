@@ -243,6 +243,7 @@ bool amiga_raster_wall_mapped_pair(uint16_t *dst,unsigned count,unsigned stride,
  * Advance to the aligned body, then transfer complete native pixel blocks. */
 static inline void wall_rect_copy_row(uint16_t *dst,const uint16_t *src,unsigned width)
 {
+#if defined(__mc68040__) || defined(__mc68060__)
     unsigned head=((16u-(uintptr_t)dst)&15u)/2u;
     if(head>width)head=width;
     if(head) {
@@ -256,6 +257,9 @@ static inline void wall_rect_copy_row(uint16_t *dst,const uint16_t *src,unsigned
             : [src] "+&a"(src),[dst] "+&a"(dst),[blocks] "+&d"(blocks) : : "cc","memory");
     }
     amiga_raster_copy_words(dst,src,width&7);
+#else
+    amiga_raster_copy_words(dst,src,width);
+#endif
 }
 
 /* A magnified rectangular wall has at most 64 changes of source

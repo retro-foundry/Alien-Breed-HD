@@ -29,8 +29,10 @@
        STORAGE  : About 25 MB of free disk space, plus saves
        INPUT    : Keyboard and mouse
 
-     Start at 320x240 or 320x256 on a 50 MHz 68060. Faster accelerators
-     and additional Fast RAM are recommended for higher resolutions.
+     Choose the 68020 build for modern accelerators such as PiStorm.
+     Choose the 68060 build for a classic 68060 accelerator, starting
+     at 320x240 or 320x256 on a 50 MHz CPU. Faster accelerators and
+     additional Fast RAM are recommended for higher resolutions.
      Available memory depends on the OS, selected mode and level.
 
      GETTING STARTED
