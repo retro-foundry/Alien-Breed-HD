@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import wave
+from release_notice import write_release_notice
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--source', type=Path, required=True)
@@ -12,6 +13,7 @@ parser.add_argument('--exe', type=Path, required=True)
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--ffmpeg', default='ffmpeg')
 parser.add_argument('--unpacker', type=Path, required=True)
+parser.add_argument('--cpu', default='68060')
 args = parser.parse_args()
 source = args.source.resolve()
 output = args.output.resolve()
@@ -57,4 +59,5 @@ for directory in ('mt', 'med'):
             subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-f', 'libopenmpt',
                             '-i', str(module), '-ac', '2', '-ar', '22050', '-c:a', 'pcm_u8', str(wav)], check=True)
 shutil.copy2(source / 'README-AMIGA.md', output / 'README-AMIGA.md')
+write_release_notice(source, 'amiga-release.nfo', output / 'AB3D-RTG.nfo', cpu=args.cpu)
 print(f'Amiga RTG package staged at {output}')

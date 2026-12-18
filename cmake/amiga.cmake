@@ -43,6 +43,7 @@ add_custom_target(ab3d_amiga_package
     --source "${CMAKE_CURRENT_SOURCE_DIR}" --exe "$<TARGET_FILE:ab3d1>"
     --output "${CMAKE_CURRENT_BINARY_DIR}/package/AB3D-RTG"
     --ffmpeg "${AB3D_AMIGA_FFMPEG}" --unpacker "${AB3D_AMIGA_SB_UNPACK}"
+    --cpu "${AB3D_AMIGA_CPU}"
   COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_BINARY_DIR}/package"
     ${CMAKE_COMMAND} -E tar cf "AB3D-RTG-${AB3D_AMIGA_CPU}.zip" --format=zip -- AB3D-RTG
   DEPENDS ab3d1 VERBATIM)

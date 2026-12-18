@@ -53,6 +53,11 @@ Release assets appear on the GitHub Release for the tag:
 The bundled `VERIFY_RELEASE.md` explains how players can verify checksums and provenance.
 Version-specific notes are included ahead of those verification instructions.
 
+Amiga RTG packages include `AB3D-RTG.nfo`, and DOS packages include `ABHD.TXT`.
+Both notices list hardware requirements and community links. Local and CI
+builds use the CMake project version. The release workflow sets
+`AB3D_RELEASE_VERSION` to the full release tag, including any prerelease suffix.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests. It configures and builds Windows and Linux Release targets, checks the Windows runtime output, and uploads the Linux package as the `linux-x64` workflow artifact.

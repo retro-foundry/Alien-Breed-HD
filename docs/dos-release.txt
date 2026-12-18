@@ -1,0 +1,49 @@
+        /\___/\
+   ____/  _ _  \_       A L I E N   B R E E D   H D
+  / __   / V \   \
+ /_/  \_/  ^  \___      R E T R O   F O U N D R Y
+ \_\__/\/\___/\/\_________________________________________________________
+        \  \____/  /~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+         \________/
+
+                 ALIEN BREED HD  -  DOS
+                 VERSION   : {version}
+                 TARGET    : 486 / DOS 5+
+                 DISPLAY   : {display}
+                 AUDIO     : SOUND BLASTER (OPTIONAL)
+
+   ---------------------------------------------------------------------
+
+     The original Alien Breed 3D from Team17, brought to DOS with
+     its original levels, artwork and sound effects.
+
+     SYSTEM REQUIREMENTS
+
+       CPU      : 486 or later (DX2/DX4 recommended)
+                  Hardware FPU optional; software emulator included
+       OS       : DOS 5 or later, with XMS memory enabled
+       RAM      : 4 MB minimum at low resolutions
+                  More memory recommended for larger video modes
+       DOS RAM  : About 600 KB free conventional memory recommended
+       GRAPHICS : VGA; {graphics}
+       AUDIO    : Sound Blaster 16 or compatible, optional
+       STORAGE  : About 15 MB of free disk space, plus saves
+       INPUT    : Keyboard; DOS mouse driver for optional mouse input
+
+     GETTING STARTED
+
+       Unzip the entire package to a writable directory.
+       Run ABHD.BAT to start the game. CWSDPMI is included.
+       {launch}
+       See README.TXT for controls and further details.
+
+   ---------------------------------------------------------------------
+
+     LINKS
+
+       PATREON  : https://www.patreon.com/c/retrofoundry
+       DISCORD  : https://discord.gg/QjARJ67V9U
+       RELEASES : https://github.com/retro-foundry/Alien-Breed-HD/releases
+       WEBSITE  : https://retro-foundry.github.io/
+
+   ---------------------------------------------------------------------

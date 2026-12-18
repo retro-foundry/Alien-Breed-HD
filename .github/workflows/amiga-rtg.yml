@@ -10,6 +10,10 @@ on:
       artifact_name:
         type: string
         required: true
+      release_version:
+        type: string
+        required: false
+        default: ""
       attest:
         type: boolean
         required: false
@@ -40,6 +44,8 @@ jobs:
           tar xf "$archive"
           echo "$RUNNER_TEMP/m68k-amigaos-gcc-16.2/bin" >> "$GITHUB_PATH"
       - name: Build and package
+        env:
+          AB3D_RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           cmake -S . -B build/amiga-rtg -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE=cmake/amiga-m68k.cmake \

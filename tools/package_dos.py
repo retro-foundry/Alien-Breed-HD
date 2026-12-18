@@ -15,6 +15,7 @@ from dos_sprite import prepare_sprite
 from dos_sprite_alpha import write_sprite_alpha
 from dos_water import prepare_water
 from dos_math import write_math_tables
+from release_notice import write_release_notice
 
 
 def launcher_text(indexed):
@@ -262,6 +263,16 @@ ABHD.EXE runs the indexed version directly; --dos-vga forces 320x200.
 
 ''' + readme[readme.index('Unzip'):]
     (game / 'README.TXT').write_bytes(readme.replace('\n', '\r\n').encode('ascii'))
+    if args.indexed:
+        write_release_notice(root, 'dos-release.txt', game / 'ABHD.TXT',
+                             display='320X200 / 256-COLOUR VGA',
+                             graphics='standard 320x200 mode',
+                             launch='This package uses the direct 256-colour VGA renderer.')
+    else:
+        write_release_notice(root, 'dos-release.txt', game / 'ABHD.TXT',
+                             display='HIGH-COLOUR VESA / VGA FALLBACK',
+                             graphics='VESA VBE 2 or UNIVBE recommended',
+                             launch='Video mode is selected automatically by the launcher.')
     print(f'Staged {len(mapping)} source assets under DOS 8.3 names in {game}')
     vga_names=[]
     if args.vga_build_dir:
@@ -284,7 +295,7 @@ ABHD.EXE runs the indexed version directly; --dos-vga forces 320x200.
         if not args.indexed and not args.vga_build_dir:
             raise SystemExit('Native archives require --vga-build-dir; use tools/build_dos.ps1 to build both targets')
         names = ['ABHD.EXE', 'ABHD.BAT', 'AB3D.INI', 'CWSDPMI.EXE', 'CWSDPMI.DOC',
-                 'SDL-LIC.TXT', 'README.TXT', *mapping.values()]
+                 'SDL-LIC.TXT', 'README.TXT', 'ABHD.TXT', *mapping.values()]
         if args.vga_build_dir:names+=['ABVGA.EXE',*vga_names]
         names=list(dict.fromkeys(names))
         archive = build / 'ABHD-DOS.zip'

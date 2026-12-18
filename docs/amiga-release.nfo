@@ -1,0 +1,52 @@
+        /\___/\
+   ____/  _ _  \_       A L I E N   B R E E D   H D
+  / __   / V \   \
+ /_/  \_/  ^  \___      R E T R O   F O U N D R Y
+ \_\__/\/\___/\/\_________________________________________________________
+        \  \____/  /~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+         \________/
+
+                 ALIEN BREED HD  -  AMIGA RTG
+                 VERSION   : {version}
+                 TARGET    : {cpu} / AMIGAOS 3.1+
+                 DISPLAY   : RTG / 16-BIT RECOMMENDED
+                 AUDIO     : PAULA / ORIGINAL SAMPLES AND MUSIC
+
+   ---------------------------------------------------------------------
+
+     The original Alien Breed 3D from Team17, brought to modern
+     resolutions on the Amiga with its original levels and artwork.
+
+     SYSTEM REQUIREMENTS
+
+       CPU      : {cpu}-compatible processor or accelerator
+       OS       : AmigaOS 3.1 or later
+       FAST RAM : 24 MB tested at 320x240 with reduced caches
+                  40 MB or more recommended for performance
+       CHIP RAM : 2 MB recommended for Workbench and Paula audio
+       GRAPHICS : Picasso96 or CyberGraphX-compatible RTG setup
+                  16-bit RGB565PC preferred, higher modes supported
+       STORAGE  : About 25 MB of free disk space, plus saves
+       INPUT    : Keyboard and mouse
+
+     Start at 320x240 or 320x256 on a 50 MHz 68060. Faster accelerators
+     and additional Fast RAM are recommended for higher resolutions.
+     Available memory depends on the OS, selected mode and level.
+
+     GETTING STARTED
+
+       Extract the entire AB3D-RTG directory to your hard drive.
+       Double-click AB3D-RTG in Workbench or run it from the shell.
+       Select the RTG resolution and colour depth, then choose Play.
+       See README-AMIGA.md for controls and further details.
+
+   ---------------------------------------------------------------------
+
+     LINKS
+
+       PATREON  : https://www.patreon.com/c/retrofoundry
+       DISCORD  : https://discord.gg/QjARJ67V9U
+       RELEASES : https://github.com/retro-foundry/Alien-Breed-HD/releases
+       WEBSITE  : https://retro-foundry.github.io/
+
+   ---------------------------------------------------------------------

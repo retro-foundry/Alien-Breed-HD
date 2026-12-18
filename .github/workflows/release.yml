@@ -83,6 +83,8 @@ jobs:
 
       - name: Build and validate optimized DOS package
         shell: pwsh
+        env:
+          AB3D_RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: ./tools/build_dos.ps1 -ProfileGuided -DosBox '${{ steps.dosbox.outputs.executable }}'
 
       - name: Check DOS level-end and death fades
@@ -289,6 +291,7 @@ jobs:
     with:
       source_ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.source_ref || inputs.tag) || github.ref }}
       artifact_name: release-amiga
+      release_version: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
       attest: true
 
   publish:
