@@ -19,6 +19,9 @@
 #include "math_tables.h"
 #include "audio.h"
 #include "visibility.h"
+#ifdef AB3D_AMIGA
+#include "amiga_platform.h"
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -4008,8 +4011,14 @@ void object_handle_barrel(GameObject *obj, GameState *state)
     get_object_pos(&state->level, (int)OBJ_CID(obj), &bx, &bz);
 
     /* Amiga ItsABarrel: move.w #40,d0 ; jsr ComputeBlast */
+#ifdef AB3D_AMIGA
+    uint64_t blast_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
     compute_blast(state, bx, bz, ((int32_t)obj_w(obj->raw + 4)) << 7,
                   40, OBJ_ZONE(obj), obj->obj.in_top);
+#ifdef AB3D_AMIGA
+    if(blast_start)amiga_profile_stage(AMIGA_STAGE_BLAST,blast_start);
+#endif
     object_play_noise(obj, state, 15, 300);
 
     obj_sw(obj->raw + 8, 8);     /* vect = explosion */
@@ -5989,29 +5998,32 @@ static bool compute_blast_can_hit_obj_type(int8_t obj_type)
 
 /* Amiga ComputeBlast distance approximation:
  * sqrt(dx*dx + dz*dz) via 3 Newton refinements from 2^(highest_bit/2). */
-static int16_t compute_blast_dist_sqrt(int16_t dx, int16_t dz)
+static int16_t compute_blast_dist_sqrt(uint32_t sum_sq)
 {
-    int32_t sx = dx;
-    int32_t sz = dz;
-    int32_t sum_sq = sx * sx + sz * sz;
-    if (sum_sq <= 0) return 0;
+    /* The original signed sum treats the wrapped (-32768,-32768) case
+     * as nonpositive. All other squared word differences fit here. */
+    if (!sum_sq || sum_sq>INT32_MAX) return 0;
 
-    int32_t guess = 1;
-    for (int bit = 31; bit >= 0; bit--) {
-        if (((uint32_t)sum_sq & (1u << bit)) != 0u) {
-            guess = 1 << (bit >> 1);
+#ifdef AB3D_AMIGA
+    int32_t guess=1u<<((31u-(unsigned)__builtin_clz(sum_sq))>>1);
+#else
+    int32_t guess=1;
+    for (int bit=30;bit>=0;--bit) {
+        if (sum_sq&(1u<<bit)) {
+            guess=1<<(bit>>1);
             break;
         }
     }
-
-    for (int i = 0; i < 3; i++) {
-        int64_t num = (((int64_t)guess * (int64_t)guess) - (int64_t)sum_sq) >> 1;
-        int32_t corr = (int32_t)(num / guess);
-        guess -= corr;
-        if (guess <= 0) guess = 1;
+#endif
+    for(int i=0;i<3;++i) {
+        /* After the initial power-of-two estimate the guess is at most
+         * 49152. Its unsigned square fits 32 bits, and the difference
+         * from the original signed sum fits a signed longword. */
+        int32_t difference=(int32_t)((uint32_t)guess*(uint32_t)guess-sum_sq);
+        guess-=(difference>>1)/guess;
+        if(guess<=0)guess=1;
     }
-
-    if (guess > 32767) guess = 32767;
+    if(guess>32767)guess=32767;
     return (int16_t)guess;
 }
 
@@ -6045,6 +6057,16 @@ static void compute_blast_apply_target(GameState *state,
                                        int target_obj_index,
                                        int target_player_num)
 {
+    int16_t dx=(int16_t)(target_x-viewer_x),dz=(int16_t)(target_z-viewer_z);
+    uint32_t sum_sq=(uint32_t)((int32_t)dx*dx)+(uint32_t)((int32_t)dz*dz);
+    if(target_radius<0)target_radius=0;
+    int32_t limit=(int32_t)target_radius+287;
+    /* A bucket above 31 always misses. Each Newton step stays at or
+     * above floor(sqrt(sum_sq)), so a squared lower bound can reject
+     * distant targets before the divisions and room lookup. */
+    if(limit<32767 && sum_sq<=INT32_MAX &&
+       sum_sq>=(uint32_t)(limit+1)*(uint32_t)(limit+1))return;
+
     int tgt_zone = level_connect_to_zone_index(&state->level, target_zone);
     if (tgt_zone < 0 && target_zone >= 0 && target_zone < zone_slots)
         tgt_zone = target_zone;
@@ -6054,11 +6076,7 @@ static void compute_blast_apply_target(GameState *state,
     if (tgt_off < 0) return;
     const uint8_t *to_room = state->level.data + tgt_off;
 
-    int16_t dx = (int16_t)(target_x - viewer_x);
-    int16_t dz = (int16_t)(target_z - viewer_z);
-    int16_t dist = compute_blast_dist_sqrt(dx, dz);
-
-    if (target_radius < 0) target_radius = 0;
+    int16_t dist = compute_blast_dist_sqrt(sum_sq);
 
     /* Treat the target as a cylinder: blast reaches the collision edge, not just center point. */
     int16_t effective_dist = (int16_t)(dist - target_radius);

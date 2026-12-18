@@ -430,6 +430,159 @@ typedef struct {
 } AmigaSpriteSpan;
 static unsigned sprite_row_calls,sprite_row_pixels,sprite_column_calls,sprite_column_pixels;
 
+/* A reversed billboard-only painter pass claims each opaque destination
+ * pixel once. Coverage is local to the current room/section object pass,
+ * so terrain and objects in subsequent passes retain their authored order. */
+enum { SPRITE_BATCH_WIDTH=320, SPRITE_BATCH_HEIGHT=256, SPRITE_BATCH_WORDS=10 };
+static uint16_t *sprite_batch_surface;
+static unsigned sprite_batch_height;
+static uint32_t sprite_covered[SPRITE_BATCH_HEIGHT][SPRITE_BATCH_WORDS];
+static uint8_t sprite_open_words[SPRITE_BATCH_HEIGHT];
+static unsigned sprite_batch_passes,sprite_batch_skipped,sprite_batch_written;
+typedef struct {
+    const uint16_t *dst;
+    unsigned width,height,visible;
+    AmigaSpriteRows sprite;
+} AmigaSpriteHistory;
+static AmigaSpriteHistory sprite_history[4];
+static unsigned sprite_history_count,sprite_history_next;
+
+static bool sprite_history_match(const AmigaSpriteHistory *entry,const uint16_t *dst,
+    unsigned width,unsigned height,const AmigaSpriteRows *sprite)
+{
+    const AmigaSpriteRows *old=&entry->sprite;
+    return entry->dst==dst && entry->width==width && entry->height==height &&
+        old->wad==sprite->wad && old->ptr==sprite->ptr &&
+        old->wad_bytes==sprite->wad_bytes && old->ptr_bytes==sprite->ptr_bytes &&
+        old->ptr_offset==sprite->ptr_offset && old->u==sprite->u && old->du==sprite->du &&
+        old->v==sprite->v && old->dv==sprite->dv && old->columns==sprite->columns &&
+        old->rows==sprite->rows && old->down_strip==sprite->down_strip;
+}
+
+
+void amiga_raster_sprite_batch_begin(uint16_t *surface,unsigned height)
+{
+    sprite_batch_surface=surface;sprite_batch_height=height;
+    memset(sprite_covered,0,height*sizeof sprite_covered[0]);
+    memset(sprite_open_words,SPRITE_BATCH_WORDS,height);
+    sprite_history_count=sprite_history_next=0;
+    ++sprite_batch_passes;
+}
+
+void amiga_raster_sprite_batch_end(void) { sprite_batch_surface=NULL; }
+bool amiga_raster_sprite_batch_active(void) { return sprite_batch_surface!=NULL; }
+
+static bool sprite_batch_hidden(unsigned x,unsigned y,unsigned width,unsigned height)
+{
+    unsigned first=x/32,last=(x+width-1)/32;
+    uint32_t left=UINT32_MAX>>(x&31),right=UINT32_MAX<<(31-((x+width-1)&31));
+    if(first==last)left&=right;
+    for(unsigned row=y;row<y+height;++row) {
+        if(!sprite_open_words[row])continue;
+        const uint32_t *covered=sprite_covered[row];
+        if((covered[first]&left)!=left)return false;
+        for(unsigned word=first+1;word<last;++word)
+            if(covered[word]!=UINT32_MAX)return false;
+        if(last!=first && (covered[last]&right)!=right)return false;
+    }
+    return true;
+}
+
+bool amiga_raster_sprite_batch_rect_hidden(int left,int top,int right,int bottom)
+{
+    if(!sprite_batch_surface)return false;
+    if(left<0)left=0;
+    if(top<0)top=0;
+    if(right>SPRITE_BATCH_WIDTH)right=SPRITE_BATCH_WIDTH;
+    if(bottom>(int)sprite_batch_height)bottom=(int)sprite_batch_height;
+    if(left>=right || top>=bottom)return true;
+    if(!sprite_batch_hidden((unsigned)left,(unsigned)top,(unsigned)(right-left),(unsigned)(bottom-top)))return false;
+    ++sprite_batch_skipped;
+    return true;
+}
+
+/* Repeated source rows share the same opaque ranges. With identical incoming
+ * coverage, reuse both the fresh spans and the updated mask for later rows. */
+static unsigned sprite_batch_rows(uint16_t *dst,unsigned x,unsigned y,unsigned height,
+    const uint16_t *colors,const AmigaSpriteSpan *spans,unsigned span_count)
+{
+    if(!span_count)return 0;
+    unsigned first=(x+spans[0].x)/32;
+    unsigned last=(x+spans[span_count-1].x+spans[span_count-1].count-1)/32;
+    unsigned words=last-first+1,total=0;
+    uint32_t opaque[SPRITE_BATCH_WORDS]={0};
+    for(unsigned i=0;i<span_count;++i) {
+        unsigned start=x+spans[i].x,end=start+spans[i].count-1;
+        unsigned a=start/32,b=end/32;
+        uint32_t left=UINT32_MAX>>(start&31),right=UINT32_MAX<<(31-(end&31));
+        if(a==b)opaque[a-first]|=left&right;
+        else {
+            opaque[a-first]|=left;
+            opaque[b-first]|=right;
+            for(unsigned word=a+1;word<b;++word)opaque[word-first]=UINT32_MAX;
+        }
+    }
+    for(unsigned dy=0;dy<height;) {
+        if(!sprite_open_words[y+dy]){++dy;continue;}
+        uint32_t before[SPRITE_BATCH_WORDS],after[SPRITE_BATCH_WORDS];
+        uint32_t fresh[SPRITE_BATCH_WORDS];
+        uint32_t *covered=sprite_covered[y+dy]+first;
+        unsigned closed=0,overlap=0,any=0;
+        for(unsigned word=0;word<words;++word) {
+            uint32_t old=covered[word],mask=opaque[word];
+            before[word]=old;after[word]=old|mask;fresh[word]=mask&~old;
+            overlap|=old&mask;any|=fresh[word];
+            if(old!=UINT32_MAX && after[word]==UINT32_MAX)++closed;
+        }
+        AmigaSpriteSpan ranges[160];
+        const AmigaSpriteSpan *copy=spans;
+        unsigned count=span_count;
+        if(!any)count=0;
+        else if(overlap) {
+            count=0;
+            for(unsigned word=0;word<words;++word) {
+                uint32_t bits=fresh[word];
+                while(bits) {
+                    unsigned bit=(unsigned)__builtin_clz(bits);
+                    uint32_t shifted=bits<<bit;
+                    unsigned length=shifted==UINT32_MAX?32u:(unsigned)__builtin_clz(~shifted);
+                    unsigned offset=(first+word)*32+bit-x;
+                    if(count && ranges[count-1].x+ranges[count-1].count==offset)
+                        ranges[count-1].count+=length;
+                    else ranges[count++]=(AmigaSpriteSpan){offset,length};
+                    unsigned end=bit+length;
+                    bits=end<32?bits&(UINT32_MAX>>end):0;
+                }
+            }
+            copy=ranges;
+        }
+        unsigned written=0;
+        for(unsigned i=0;i<count;++i)written+=copy[i].count;
+        unsigned next=dy;
+        do {
+            uint32_t *other=sprite_covered[y+next]+first;
+            if(any) {
+                for(unsigned word=0;word<words;++word)other[word]=after[word];
+                sprite_open_words[y+next]-=(uint8_t)closed;
+                uint16_t *target=dst+next*SPRITE_BATCH_WIDTH;
+                for(unsigned i=0;i<count;++i)
+                    wall_rect_copy_row(target+copy[i].x,colors+copy[i].x,copy[i].count);
+                total+=written;
+            }
+            ++next;
+            if(next==height)break;
+            other=sprite_covered[y+next]+first;
+            unsigned word=0;
+            while(word<words && other[word]==before[word])++word;
+            if(word!=words)break;
+        } while(true);
+        dy=next;
+    }
+    sprite_batch_written+=total;
+    return total;
+}
+
+
 AmigaSpriteCoverage amiga_raster_sprite_rows_320(uint16_t *dst,unsigned width,unsigned height,
     const AmigaSpriteRows *sprite)
 {
@@ -438,30 +591,65 @@ AmigaSpriteCoverage amiga_raster_sprite_rows_320(uint16_t *dst,unsigned width,un
        sprite->ptr_bytes<=sprite->ptr_offset)return result;
     unsigned available=(sprite->ptr_bytes-sprite->ptr_offset)/4u;
     if(!available)return result;
+    bool batch=sprite_batch_surface!=NULL;
+    unsigned batch_x=0,batch_y=0;
+    if(batch) {
+        unsigned at=(unsigned)(dst-sprite_batch_surface);
+        batch_y=at/SPRITE_BATCH_WIDTH;batch_x=at%SPRITE_BATCH_WIDTH;
+        if(sprite_batch_hidden(batch_x,batch_y,width,height)) {
+            ++sprite_batch_skipped;
+            return result;
+        }
+        for(unsigned i=0;i<sprite_history_count;++i)
+            if(sprite_history_match(&sprite_history[i],dst,width,height,sprite)) {
+                result.visible=sprite_history[i].visible;
+                ++sprite_batch_skipped;
+                return result;
+            }
+    }
     AmigaSpriteGroup groups[320];
     AmigaSpriteSpan spans[160];
     uint16_t color_storage[320+8] __attribute__((aligned(16)));
     uint16_t *colors=color_storage+((uintptr_t)dst&15u)/2u;
     unsigned group_count=0,previous=UINT32_MAX;
     uint32_t u=sprite->u;
-    for(unsigned x=0;x<width;++x,u+=sprite->du) {
-        unsigned column=u>>16;
-        if(column>=sprite->columns)column=sprite->columns-1;
-        if(column>=available)column=available-1;
-        if(column==previous){++groups[group_count-1].width;continue;}
-        previous=column;
-        AmigaSpriteGroup *group=&groups[group_count++];
-        *group=(AmigaSpriteGroup){.x=x,.width=1};
-        const uint8_t *entry=sprite->ptr+sprite->ptr_offset+column*4;
-        uint32_t descriptor;
-        memcpy(&descriptor,entry,sizeof descriptor);
-        unsigned mode=descriptor>>24,offset=descriptor&0xffffffu;
-        if((!mode && !offset) || offset>=sprite->wad_bytes)continue;
-        unsigned words=(sprite->wad_bytes-offset)/2;
-        if(words<=sprite->down_strip)continue;
-        group->source=sprite->wad+offset+sprite->down_strip*2u;
-        group->limit=words-1-sprite->down_strip;
-        group->shift=!mode?0:mode==1?5:10;
+    unsigned du=sprite->du;
+    unsigned whole=0,remainder=0,run=1,fraction=0,column=u>>16;
+    bool magnified=du && du<65536u;
+    if(magnified) {
+        whole=65536u/du;remainder=65536u%du;
+        run=(65535u-(u&65535u))/du+1u;
+        fraction=(u&65535u)+run*du-65536u;
+    }
+    for(unsigned x=0;x<width;) {
+        unsigned sample=column,length=run;
+        if(length>width-x)length=width-x;
+        if(sample>=sprite->columns)sample=sprite->columns-1;
+        if(sample>=available)sample=available-1;
+        if(sample==previous)groups[group_count-1].width+=length;
+        else {
+            previous=sample;
+            AmigaSpriteGroup *group=&groups[group_count++];
+            *group=(AmigaSpriteGroup){.x=x,.width=length};
+            const uint8_t *entry=sprite->ptr+sprite->ptr_offset+sample*4;
+            uint32_t descriptor;
+            memcpy(&descriptor,entry,sizeof descriptor);
+            unsigned mode=descriptor>>24,offset=descriptor&0xffffffu;
+            if((mode || offset) && offset<sprite->wad_bytes) {
+                unsigned words=(sprite->wad_bytes-offset)/2;
+                if(words>sprite->down_strip) {
+                    group->source=sprite->wad+offset+sprite->down_strip*2u;
+                    group->limit=words-1-sprite->down_strip;
+                    group->shift=!mode?0:mode==1?5:10;
+                }
+            }
+        }
+        x+=length;
+        if(magnified) {
+            column=(column+1u)&65535u;
+            run=whole+(fraction<remainder);
+            fraction=fraction>=remainder?fraction-remainder:fraction+du-remainder;
+        } else {u+=du;column=u>>16;}
     }
     for(unsigned i=0;i<group_count;++i)
         if(groups[i].source)result.visible+=groups[i].width*height;
@@ -475,6 +663,10 @@ AmigaSpriteCoverage amiga_raster_sprite_rows_320(uint16_t *dst,unsigned width,un
             run=(65535u-(v&65535u))/sprite->dv+1u;
             if(run>height-y)run=height-y;
         }
+        if(batch && sprite_batch_hidden(batch_x,batch_y+y,width,run)) {
+            y+=run;v+=run*sprite->dv;
+            continue;
+        }
         unsigned span_count=0,opaque=0;
         for(unsigned i=0;i<group_count;++i) {
             const AmigaSpriteGroup *g=&groups[i];
@@ -482,22 +674,38 @@ AmigaSpriteCoverage amiga_raster_sprite_rows_320(uint16_t *dst,unsigned width,un
             unsigned texel=(sprite_word_read(g->source+row*2u)>>g->shift)&31;
             if(!texel)continue;
             uint16_t color=sprite->palette[texel];
-            for(unsigned x=g->x;x<g->x+g->width;++x)colors[x]=color;
+            uint16_t *out=colors+g->x;
+            unsigned pairs=g->width/2;
+            if(pairs) {
+                uint32_t packed=((uint32_t)color<<16)|color;
+                --pairs;
+                __asm__ volatile("1: move.l %[color],(%[out])+\n\tdbra %[pairs],1b"
+                    : [out] "+&a"(out),[pairs] "+&d"(pairs) : [color] "d"(packed) : "cc","memory");
+            }
+            if(g->width&1)*out=color;
             if(span_count && spans[span_count-1].x+spans[span_count-1].count==g->x)
                 spans[span_count-1].count+=g->width;
             else spans[span_count++]=(AmigaSpriteSpan){g->x,g->width};
             opaque+=g->width;
         }
         uint16_t *target=dst+y*320;
-        for(unsigned i=0;i<span_count;++i) {
-            const AmigaSpriteSpan *span=&spans[i];
-            uint16_t *out=target+span->x;
-            const uint16_t *source=colors+span->x;
-            for(unsigned r=0;r<run;++r,out+=320)
-                wall_rect_copy_row(out,source,span->count);
+        if(batch)result.drawn+=sprite_batch_rows(target,batch_x,batch_y+y,run,colors,spans,span_count);
+        else {
+            for(unsigned i=0;i<span_count;++i) {
+                const AmigaSpriteSpan *span=&spans[i];
+                uint16_t *out=target+span->x;
+                const uint16_t *source=colors+span->x;
+                for(unsigned r=0;r<run;++r,out+=320)
+                    wall_rect_copy_row(out,source,span->count);
+            }
+            result.drawn+=opaque*run;
         }
-        result.drawn+=opaque*run;
         y+=run;v+=run*sprite->dv;
+    }
+    if(batch) {
+        sprite_history[sprite_history_next]=(AmigaSpriteHistory){dst,width,height,result.visible,*sprite};
+        sprite_history_next=(sprite_history_next+1)&3;
+        if(sprite_history_count<4)++sprite_history_count;
     }
     ++sprite_row_calls;
     sprite_row_pixels+=result.drawn;
@@ -512,6 +720,23 @@ unsigned amiga_raster_sprite_column(uint16_t *dst,unsigned count,unsigned stride
 {
     while(count && (unsigned)rows[count-1]>limit)--count;
     if(!count)return 0;
+    if(sprite_batch_surface) {
+        unsigned at=(unsigned)(dst-sprite_batch_surface),y=at/SPRITE_BATCH_WIDTH;
+        unsigned x=at%SPRITE_BATCH_WIDTH,word=x/32,drawn=0;
+        uint32_t bit=1u<<(31-(x&31));
+        for(unsigned i=0;i<count;++i,++y,dst+=stride) {
+            uint32_t *covered=&sprite_covered[y][word];
+            if(*covered&bit)continue;
+            unsigned row=(unsigned)rows[i];
+            unsigned texel=decoded?source[row]:(sprite_word_read(source+row*2)>>shift)&31;
+            if(!texel)continue;
+            *covered|=bit;
+            if(*covered==UINT32_MAX)--sprite_open_words[y];
+            *dst=palette[texel];++drawn;
+        }
+        ++sprite_column_calls;sprite_column_pixels+=drawn;sprite_batch_written+=drawn;
+        return drawn;
+    }
     unsigned index,texel=0,drawn=0;
     --count;
     uintptr_t step=(uintptr_t)stride*2;
@@ -554,6 +779,7 @@ static void amiga_wall_cache_reset(void)
     mapped_pixels=mapped_pair_pixels=compiled_pixels=compiled_maps=magnified_pixels=0;
     rect_pixels=rect_batches=rect_changes=0;
     sprite_row_calls=sprite_row_pixels=sprite_column_calls=sprite_column_pixels=0;
+    sprite_batch_passes=sprite_batch_skipped=sprite_batch_written=0;
 }
 
 /* Read four consecutive cached samples and scatter them down one column.
@@ -661,6 +887,7 @@ void amiga_raster_report_cache(void)
     printf("[RTG] Sprite row draws=%u pixels=%u verified=%u\n",
         sprite_row_calls,sprite_row_pixels,amiga_native_sprites_verified);
     printf("[RTG] Sprite column draws=%u pixels=%u\n",sprite_column_calls,sprite_column_pixels);
+    printf("[RTG] Sprite batches=%u hidden=%u pixels=%u\n",sprite_batch_passes,sprite_batch_skipped,sprite_batch_written);
     report_floor_cache();
 }
 

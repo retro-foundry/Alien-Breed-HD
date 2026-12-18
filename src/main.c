@@ -48,6 +48,7 @@
 #include "game_loop.h"
 #include "renderer.h"
 #include "level.h"
+#include "objects.h"
 #endif
 #ifdef AB3D_DOS
 #include "platform_dos.h"
@@ -340,6 +341,47 @@ int main(int argc, char *argv[])
         static const SDL_Scancode route_keys[]={SDL_SCANCODE_UP,SDL_SCANCODE_RIGHT,
             SDL_SCANCODE_UP,SDL_SCANCODE_RIGHT,SDL_SCANCODE_LEFT};
         unsigned next_hit_ms=2500;
+        GameObject *benchmark_barrel=NULL;
+        int barrel_x=0,barrel_z=0,barrel_zone=-1;
+        if(amiga_benchmark_barrel) {
+            int64_t nearest=INT64_MAX;
+            for(int j=0;g_state.level.object_data;++j) {
+                GameObject *object=(GameObject *)(g_state.level.object_data+j*OBJECT_SIZE);
+                int cid=OBJ_CID(object);
+                if(cid<0)break;
+                if(OBJ_ZONE(object)<0 || object->obj.number!=OBJ_NBR_BARREL ||
+                   cid>=g_state.level.num_object_points)continue;
+                const uint8_t *point=g_state.level.object_points+cid*8;
+                int x=obj_w(point),z=obj_w(point+4);
+                int64_t dx=x-(initial_x>>16),dz=z-(initial_z>>16);
+                int64_t distance=dx*dx+dz*dz;
+                if(distance<nearest) {
+                    nearest=distance;benchmark_barrel=object;
+                    barrel_x=x;barrel_z=z;barrel_zone=OBJ_ZONE(object);
+                }
+            }
+            if(!benchmark_barrel) {
+                fprintf(stderr,"Barrel benchmark requires an authored barrel\n");
+                tear_down_game(&g_state);
+                return 1;
+            }
+            if(amiga_benchmark_barrel==2) {
+                /* Same close authored barrel view as tests/dos_model_scene.c. */
+                int index=level_connect_to_zone_index(&g_state.level,barrel_zone);
+                if(index<0) { tear_down_game(&g_state); return 1; }
+                PlayerState *p=&g_state.plr1;
+                int32_t room=obj_l(g_state.level.zone_adds+index*4);
+                p->xoff=p->s_xoff=p->oldxoff=p->p_xoff=barrel_x*65536;
+                p->zoff=p->s_zoff=p->oldzoff=p->p_zoff=(barrel_z-128)*65536;
+                p->zone=p->s_zone=(int16_t)index;
+                p->roompt=p->s_roompt=p->old_roompt=p->s_old_roompt=room;
+                p->yoff=p->s_yoff=p->oldyoff=p->p_yoff=p->tyoff=p->s_tyoff=
+                    obj_l(g_state.level.data+room+2)-PLAYER_HEIGHT;
+                p->angpos=p->s_angpos=0;
+                g_state.infinite_health=true;
+                initial_x=p->xoff;initial_z=p->zoff;
+            }
+        }
         for (int i = 0; i < amiga_benchmark_frames && g_state.running; ++i) {
             unsigned elapsed_ms=(unsigned)((amiga_clock_us()-start)/1000);
             if(amiga_benchmark_route && route_phase<sizeof route_ms/sizeof route_ms[0] && elapsed_ms>=route_ms[route_phase]) {
@@ -358,6 +400,11 @@ int main(int argc, char *argv[])
                 printf("[RTG BENCH] Walked %d frames in %lu ms to (%ld,%ld)\n",ctx.frame_count,
                     (unsigned long)((amiga_clock_us()-start)/1000), (long)g_state.plr1.xoff,(long)g_state.plr1.zoff);
             }
+            if(benchmark_barrel && i==30) {
+                /* Send ordinary lethal damage through objects_update. */
+                int lives=NASTY_LIVES(*benchmark_barrel);
+                benchmark_barrel->raw[19]=(uint8_t)(lives>0?lives:1);
+            }
             if(i%20==0) {
                 uint64_t start_audio=SDL_GetPerformanceCounter();
                 audio_play_sample(21,255);
@@ -372,6 +419,10 @@ int main(int argc, char *argv[])
         printf("[RTG BENCH] %d rendered frames in %lu ms, menu=%d\n", ctx.frame_count,
                (unsigned long)((amiga_clock_us() - start) / 1000), ctx.ingame_menu_open);
         amiga_report_profile();
+        if(benchmark_barrel)
+            printf("[RTG BLAST] target=(%d,%d) zone=%d vect=%d frame=%d\n",
+                barrel_x,barrel_z,barrel_zone,obj_w(benchmark_barrel->raw+8),
+                obj_w(benchmark_barrel->raw+10));
         if(amiga_benchmark_fire)amiga_push_key(SDL_SCANCODE_LCTRL,false);
         if(amiga_benchmark_route)amiga_push_key(route_keys[route_phase],false);
         if(amiga_benchmark_walk || amiga_benchmark_route) {

@@ -12101,7 +12101,7 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
             unsigned visible=0,drawn=0,columns=0;
             RendererPixel *target=cw;
 #ifdef AB3D_AMIGA
-            if(amiga_verify_native_sprites) {
+            if(amiga_verify_native_sprites && !amiga_raster_sprite_batch_active()) {
                 amiga_sprite_verify=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,(size_t)rw*rh*sizeof *cw);
                 if(!amiga_sprite_verify){fprintf(stderr,"Native sprite verification allocation failed\n");exit(1);}
                 for(int row=draw_top;row<=draw_bot;++row)
@@ -12476,7 +12476,7 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
                     continue;
                 }
 #elif defined(AB3D_AMIGA) && !AB3D_CW_COL_MAJOR
-                if(!amiga_verify_native_sprites && !have_pick && !pick_graphic &&
+                if((!amiga_verify_native_sprites || amiga_raster_sprite_batch_active()) && !have_pick && !pick_graphic &&
                    !spill_visualize && !mark_sprite_pick_zone_none) {
                     unsigned drawn=amiga_raster_sprite_column(cw+pix_cw,col_bot-col_top+1,rw,
                         use_col_texel_lut?col_texel_lut:src_base,spr_cw,row_src_lut+row_lut_idx,
@@ -15108,6 +15108,9 @@ static int g_dos_draw_objects_active;
 typedef struct {
     int world_w, world_h;
     int screen_x, estimated_width;
+#ifdef AB3D_AMIGA
+    int draw_y,draw_width,draw_height;
+#endif
 } DosBillboardGeometry;
 enum { DOS_BILLBOARD_SLOTS = 256 + NASTY_SHOT_SLOT_COUNT + PLAYER_SHOT_SLOT_COUNT };
 static DosBillboardGeometry g_dos_billboard_geometry[DOS_BILLBOARD_SLOTS];
@@ -15302,6 +15305,22 @@ static void renderer_prepare_object_rooms(GameState *state)
 }
 
 /* level_filter: -1 = draw all (single-level zone), 0 = lower floor only, 1 = upper floor only (multi-floor). */
+#ifdef AB3D_AMIGA
+static bool amiga_sprite_batch_reference;
+static unsigned amiga_sprite_batches_verified;
+
+static bool renderer_amiga_batch_hidden(int x,int y,int w,int h,int clip_left,int clip_right,
+                                        int32_t clip_top,int32_t clip_bot)
+{
+    int left=x-w/2,top=y-h/2,right=left+w,bottom=top+h;
+    if(left<clip_left)left=clip_left;
+    if(right>clip_right)right=clip_right;
+    if(top<clip_top)top=clip_top;
+    if(bottom-1>clip_bot)bottom=clip_bot+1;
+    return amiga_raster_sprite_batch_rect_hidden(left,top,right,bottom);
+}
+
+#endif
 static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, int16_t zone_id,
                                   int32_t top_of_room, int32_t bot_of_room,
                                   int level_filter,
@@ -15347,13 +15366,15 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
                   MAX_EXPLOSIONS];
     const int max_draw_entries = (int)(sizeof(objs) / sizeof(objs[0]));
     int obj_count = 0;
-#if defined(AB3D_DOS)
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     int batch_candidates = 0, batch_has_polygon = 0;
     unsigned batch_area = 0;
-#ifdef AB3D_DOS_INDEXED
-    enum { DOS_SPRITE_BATCH_HEIGHT=200 };
+#if defined(AB3D_DOS_INDEXED)
+    const unsigned sprite_batch_height=200;
+#elif defined(AB3D_DOS)
+    const unsigned sprite_batch_height=240;
 #else
-    enum { DOS_SPRITE_BATCH_HEIGHT=240 };
+    const unsigned sprite_batch_height=(unsigned)r->height;
 #endif
 #endif
 
@@ -15465,13 +15486,13 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
             int spr_l = scr_x_est - sprite_w_est / 2;
             int spr_r = spr_l + sprite_w_est;
             if (spr_r <= (int)draw_clip_left || spr_l >= (int)draw_clip_right) continue;
-#if defined(AB3D_DOS)
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
             unsigned batch_width = (unsigned)(sprite_w_est > 320 ? 320 : sprite_w_est);
             batch_candidates++;
-            batch_area += batch_width * (batch_width > DOS_SPRITE_BATCH_HEIGHT ? DOS_SPRITE_BATCH_HEIGHT : batch_width);
+            batch_area += batch_width * (batch_width > sprite_batch_height ? sprite_batch_height : batch_width);
 #endif
         }
-#if defined(AB3D_DOS)
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
         else { batch_candidates++; batch_has_polygon = 1; }
 #endif
 
@@ -15571,10 +15592,10 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
                 int spr_l = scr_x_est - sprite_w_est / 2;
                 int spr_r = spr_l + sprite_w_est;
                 if (spr_r <= (int)draw_clip_left || spr_l >= (int)draw_clip_right) continue;
-#if defined(AB3D_DOS)
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
                 unsigned batch_width = (unsigned)(sprite_w_est > 320 ? 320 : sprite_w_est);
                 batch_candidates++;
-                batch_area += batch_width * (batch_width > DOS_SPRITE_BATCH_HEIGHT ? DOS_SPRITE_BATCH_HEIGHT : batch_width);
+                batch_area += batch_width * (batch_width > sprite_batch_height ? sprite_batch_height : batch_width);
                 if ((uint8_t)obj[6] == (uint8_t)OBJ_3D_SPRITE) batch_has_polygon = 1;
 #endif
             }
@@ -15656,10 +15677,10 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
                 int spr_l = scr_x_est - sprite_w_est / 2;
                 int spr_r = spr_l + sprite_w_est;
                 if (spr_r <= (int)draw_clip_left || spr_l >= (int)draw_clip_right) continue;
-#if defined(AB3D_DOS)
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
                 unsigned batch_width = (unsigned)(sprite_w_est > 320 ? 320 : sprite_w_est);
                 batch_candidates++;
-                batch_area += batch_width * (batch_width > DOS_SPRITE_BATCH_HEIGHT ? DOS_SPRITE_BATCH_HEIGHT : batch_width);
+                batch_area += batch_width * (batch_width > sprite_batch_height ? sprite_batch_height : batch_width);
 #endif
             }
 
@@ -15716,19 +15737,42 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
      * original draw traversal. Small lists avoid the mask setup cost. */
     /* Preserve the original batch decision from the unfiltered candidates.
      * Early spill rejection must not turn a dense pass into a slower painter pass. */
-    if(obj_count>0 && batch_candidates>=4 && r->width==320 && r->height==DOS_SPRITE_BATCH_HEIGHT &&
+    if(obj_count>0 && batch_candidates>=4 && r->width==320 && r->height==sprite_batch_height &&
        !g_renderer_rgb_raster_expand && !g_debug_spill_visualize && !g_pick_capture_active &&
        !renderer_active_pick_player() && !renderer_get_graphic_pick_target()) {
         /* A few large explosions can overlap as much as a dense particle
          * list. Short lists need a four-screen area estimate to repay mask
          * setup. Width is already projected by the existing visibility
          * rejection. */
-        unsigned min_area=320u*DOS_SPRITE_BATCH_HEIGHT*(batch_candidates>=16?1u:4u);
+        unsigned min_area=320u*sprite_batch_height*(batch_candidates>=16?1u:4u);
         reverse_billboards=!batch_has_polygon && batch_area>=min_area;
         if(reverse_billboards) {
             dos_raster_sprite_batch_begin(renderer_active_cw(),&batch_scratch);
             dos_raster_sprite_batch_history_begin(&history_scratch);
         }
+    }
+#elif defined(AB3D_AMIGA) && !AB3D_CW_COL_MAJOR
+    RendererPixel *batch_reference=NULL;
+    size_t batch_bytes=(size_t)r->width*r->height*sizeof(RendererPixel);
+    if(!amiga_sprite_batch_reference && obj_count>=2 && batch_candidates>=2 &&
+       !batch_has_polygon && r->width==320 && (r->height==240 || r->height==256) &&
+       batch_area>=320u*sprite_batch_height/2u &&
+       !g_renderer_rgb_raster_expand && !g_debug_spill_visualize && !g_pick_capture_active &&
+       !renderer_active_pick_player() && !renderer_get_graphic_pick_target()) {
+        reverse_billboards=1;
+        if(amiga_verify_native_sprites) {
+            RendererPixel *target=r->cw_buffer;
+            batch_reference=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,batch_bytes);
+            if(!batch_reference){fprintf(stderr,"Native sprite batch verification allocation failed\n");exit(1);}
+            memcpy(batch_reference,target,batch_bytes);
+            RenderSliceContext reference_ctx=*ctx;
+            r->cw_buffer=batch_reference;
+            amiga_sprite_batch_reference=true;
+            draw_zone_objects_impl(&reference_ctx,state,zone_id,top_of_room,bot_of_room,level_filter,ignore_sky_top_clip);
+            amiga_sprite_batch_reference=false;
+            r->cw_buffer=target;
+        }
+        amiga_raster_sprite_batch_begin(renderer_active_cw(),(unsigned)r->height);
     }
 #endif
     for (int step = 0; step < obj_count; step++) {
@@ -15806,6 +15850,10 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
             scr_y = renderer_sprite_param_i16(scr_y);
             sprite_w = renderer_sprite_param_i16(sprite_w);
             sprite_h = renderer_sprite_param_i16(sprite_h);
+#ifdef AB3D_AMIGA
+            if(reverse_billboards && renderer_amiga_batch_hidden(scr_x,scr_y,sprite_w,sprite_h,
+                    draw_clip_left,draw_clip_right,clip_top_y,clip_bot_y))continue;
+#endif
             if (entry_is_spill || state->cfg_billboard_sprite_rendering_enhancement) {
                 if (entry_is_spill && !exact_room_index && !renderer_spill_draw_still_valid(state,
                                                      entry->source_zone,
@@ -15830,7 +15878,7 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
                     billboard_view_right_z,
                     sprite_w, scr_x,
                     &draw_clip_left, &draw_clip_right);
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
                 if (narrowed_spans == 1) raster_clip_level = NULL;
 #else
                 (void)narrowed_spans;
@@ -15926,7 +15974,7 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
         int scr_x;
 #if defined(AB3D_DOS) || defined(AB3D_AMIGA)
         int geometry_slot = entry_src == DRAW_SRC_OBJECT ? entry->idx : 256 + entry->idx;
-        const DosBillboardGeometry *geometry = g_dos_draw_objects_active &&
+        DosBillboardGeometry *geometry = g_dos_draw_objects_active &&
             (g_dos_billboard_geometry_valid[geometry_slot] & 2) ? &g_dos_billboard_geometry[geometry_slot] : NULL;
         if (geometry) scr_x = geometry->screen_x;
         else
@@ -15970,7 +16018,7 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
 
         int world_w = 32;
         int world_h = 32;
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
         if (geometry) {
             world_w = geometry->world_w;
             world_h = geometry->world_h;
@@ -15995,17 +16043,26 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
         if (explosion_billboard) {
             sprite_scale_x = explosion_sprite_scale_x;
         }
-        int anchor_h = renderer_project_billboard_wall_y_size(r, world_h, z_for_size) * SPRITE_SIZE_MULTIPLIER;
-        int sprite_w;
-        sprite_w = renderer_project_billboard_size(world_w, sprite_scale_x, z_for_size) * SPRITE_SIZE_MULTIPLIER;
-        int sprite_h = renderer_project_billboard_size(world_h, sprite_scale_x, z_for_size) * SPRITE_SIZE_MULTIPLIER;
-        if (explosion_billboard) {
-            sprite_w *= EXPLOSION_SIZE_CORRECTION;
-            sprite_h *= EXPLOSION_SIZE_CORRECTION;
-            anchor_h *= EXPLOSION_SIZE_CORRECTION;
+        int anchor_h=0,sprite_w,sprite_h;
+#ifdef AB3D_AMIGA
+        bool projection_cached=geometry && (g_dos_billboard_geometry_valid[geometry_slot]&4);
+        if(projection_cached) {
+            sprite_w=geometry->draw_width;
+            sprite_h=geometry->draw_height;
+        } else
+#endif
+        {
+            anchor_h=renderer_project_billboard_wall_y_size(r, world_h, z_for_size)*SPRITE_SIZE_MULTIPLIER;
+            sprite_w=renderer_project_billboard_size(world_w,sprite_scale_x,z_for_size)*SPRITE_SIZE_MULTIPLIER;
+            sprite_h=renderer_project_billboard_size(world_h,sprite_scale_x,z_for_size)*SPRITE_SIZE_MULTIPLIER;
+            if(explosion_billboard) {
+                sprite_w*=EXPLOSION_SIZE_CORRECTION;
+                sprite_h*=EXPLOSION_SIZE_CORRECTION;
+                anchor_h*=EXPLOSION_SIZE_CORRECTION;
+            }
+            if(sprite_w<1)sprite_w=1;
+            if(sprite_h<1)sprite_h=1;
         }
-        if (sprite_w < 1) sprite_w = 1;
-        if (sprite_h < 1) sprite_h = 1;
 
         /* Source dimensions: columns and rows from object data offsets 14, 15. */
         int src_cols = (int)obj[14];
@@ -16054,14 +16111,27 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
         }
 
         /* ObjDraw3 projects object Y directly from obj[4] (no floor reconstruction). */
-        int16_t obj_y = rd16(obj + 4);
-        int32_t rel_y = (((int32_t)obj_y) << 7) - y_off;
-        int32_t rel_y_8 = rel_y >> WORLD_Y_FRAC_BITS;
-        int center_y = renderer_view_center_y();
-        int scr_y = (int)renderer_divide_i64_i32((int64_t)rel_y_8 * (int64_t)g_renderer.proj_y_scale * (int64_t)RENDER_SCALE << ROT_Z_FRAC_BITS,orp->z) + center_y;
-        /* Keep the BitMapObj bottom edge anchored to the wall/floor projection
-         * after applying Amiga-proportioned billboard height. */
-        scr_y += (anchor_h - sprite_h) / 2;
+        int scr_y;
+#ifdef AB3D_AMIGA
+        if(projection_cached)scr_y=geometry->draw_y;
+        else
+#endif
+        {
+            int16_t obj_y=rd16(obj+4);
+            int32_t rel_y=(((int32_t)obj_y)<<7)-y_off;
+            int32_t rel_y_8=rel_y>>WORLD_Y_FRAC_BITS;
+            int center_y=renderer_view_center_y();
+            scr_y=(int)renderer_divide_i64_i32((int64_t)rel_y_8*g_renderer.proj_y_scale*RENDER_SCALE<<ROT_Z_FRAC_BITS,orp->z)+center_y;
+            /* Keep the BitMapObj bottom edge anchored to the wall/floor projection. */
+            scr_y+=(anchor_h-sprite_h)/2;
+#ifdef AB3D_AMIGA
+            if(geometry) {
+                geometry->draw_width=sprite_w;geometry->draw_height=sprite_h;
+                geometry->draw_y=scr_y;
+                g_dos_billboard_geometry_valid[geometry_slot]|=4;
+            }
+#endif
+        }
 
         const uint8_t *obj_pal = r->sprite_pal_data[vect_num];
         size_t obj_pal_size = r->sprite_pal_size[vect_num];
@@ -16088,6 +16158,10 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
             sprite_w = renderer_sprite_param_i16(sprite_w);
             sprite_h = renderer_sprite_param_i16(sprite_h);
 
+#ifdef AB3D_AMIGA
+            if(reverse_billboards && renderer_amiga_batch_hidden(scr_x,scr_y,sprite_w,sprite_h,
+                    draw_clip_left,draw_clip_right,clip_top_y,clip_bot_y))continue;
+#endif
             if (level->object_points && pt_num >= 0 && pt_num < num_pts) {
                 renderer_object_world_position(state, pt_num,
                                                  &billboard_world_x, &billboard_world_z);
@@ -16117,7 +16191,7 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
                     billboard_view_right_z,
                     sprite_w, scr_x,
                     &draw_clip_left, &draw_clip_right);
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
                 /* Narrowing already applied the complete mask for one span.
                  * Keep spill wall-depth clipping while avoiding a second walk. */
                 if (narrowed_spans == 1) raster_clip_level = NULL;
@@ -16159,6 +16233,16 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
     }
 #if defined(AB3D_DOS) && !AB3D_CW_COL_MAJOR
     if(reverse_billboards)dos_raster_sprite_batch_end();
+#elif defined(AB3D_AMIGA) && !AB3D_CW_COL_MAJOR
+    if(reverse_billboards)amiga_raster_sprite_batch_end();
+    if(batch_reference) {
+        if(memcmp(batch_reference,r->cw_buffer,batch_bytes)) {
+            fprintf(stderr,"Native sprite batch pixel mismatch in zone %d\n",(int)zone_id);
+            exit(1);
+        }
+        ++amiga_sprite_batches_verified;
+        ab3d_aligned_free(batch_reference);
+    }
 #endif
 }
 
@@ -19121,7 +19205,6 @@ static void renderer_draw_world_slice(GameState *state,
 #ifdef AB3D_AMIGA
     renderer_amiga_prepare_motion_zones(&state->level);
     renderer_amiga_scene_frame();
-    if(level_blast_light_active(&state->level))amiga_scene_active=false;
     uint64_t amiga_backdrop_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
     amiga_sky_collect_spans=w==320 && h<=256 && s_sky_pixels && s_sky_mode==0 &&
         !g_pick_capture_active && !g_renderer_rgb_raster_expand && !RENDER_TAGS_ENABLED;

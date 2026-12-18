@@ -19,6 +19,7 @@ extern bool amiga_benchmark_walk;
 extern bool amiga_benchmark_route;
 extern bool amiga_benchmark_hit_flash;
 extern bool amiga_benchmark_fire;
+extern int amiga_benchmark_barrel;
 extern bool amiga_disable_gun_cache;
 extern bool amiga_verify_gun_cache;
 extern bool amiga_verify_water_filter;
@@ -41,6 +42,7 @@ enum {
     AMIGA_STAGE_HISTORY, AMIGA_STAGE_FLASH, AMIGA_STAGE_WATER, AMIGA_STAGE_FLOOR_RASTER,
     AMIGA_STAGE_YIELD, AMIGA_STAGE_BENCH_AUDIO, AMIGA_STAGE_AUDIO_CALL,
     AMIGA_STAGE_BILLBOARD, AMIGA_STAGE_BILLBOARD_CLIP, AMIGA_STAGE_BILLBOARD_INDEX,
+    AMIGA_STAGE_BLAST,
     AMIGA_STAGE_COUNT
 };
 void amiga_profile_stage(unsigned stage,uint64_t start);

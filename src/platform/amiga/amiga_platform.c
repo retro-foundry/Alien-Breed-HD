@@ -53,6 +53,7 @@ bool amiga_benchmark_walk;
 bool amiga_benchmark_route;
 bool amiga_benchmark_hit_flash;
 bool amiga_benchmark_fire;
+int amiga_benchmark_barrel;
 bool amiga_disable_gun_cache;
 bool amiga_verify_gun_cache;
 bool amiga_verify_water_filter;
@@ -93,6 +94,13 @@ static uint64_t steady_stage_ticks[AMIGA_STAGE_COUNT],frame_stage_ticks[AMIGA_ST
 static int steady_zone,steady_angle,steady_hit,steady_water;
 static int32_t steady_x,steady_z;
 
+typedef struct {
+    unsigned frame,lit;
+    uint64_t ticks,stages[AMIGA_STAGE_COUNT];
+} AmigaBlastTrace;
+static AmigaBlastTrace blast_trace[64];
+static unsigned blast_trace_count;
+
 void amiga_parse_args(int argc, char **argv)
 {
     for (int i = 1; i < argc; ++i) {
@@ -115,6 +123,8 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--route") == 0) amiga_benchmark_route = true;
         else if (strcmp(argv[i], "--hit-flash") == 0) amiga_benchmark_hit_flash = true;
         else if (strcmp(argv[i], "--fire") == 0) amiga_benchmark_fire = true;
+        else if (strcmp(argv[i], "--barrel-blast") == 0) amiga_benchmark_barrel = 1;
+        else if (strcmp(argv[i], "--barrel-close") == 0) amiga_benchmark_barrel = 2;
         else if (strcmp(argv[i], "--no-gun-cache") == 0) amiga_disable_gun_cache = true;
         else if (strcmp(argv[i], "--verify-gun-cache") == 0) amiga_verify_gun_cache = true;
         else if (strcmp(argv[i], "--verify-water-filter") == 0) amiga_verify_water_filter = true;
@@ -285,6 +295,14 @@ void amiga_record_frame_time(const GameState *state,uint64_t ticks)
         for(unsigned i=0;i<AMIGA_STAGE_COUNT;++i)
             steady_stage_ticks[i]=coarse_ticks[i]-frame_stage_ticks[i];
     }
+    if(amiga_benchmark_barrel && frame_time_count>=25 && blast_trace_count<64) {
+        AmigaBlastTrace *trace=&blast_trace[blast_trace_count++];
+        trace->frame=frame_time_count;
+        trace->lit=state->level.blast_light[0].active || state->level.blast_light[1].active;
+        trace->ticks=ticks;
+        for(unsigned i=0;i<AMIGA_STAGE_COUNT;++i)
+            trace->stages[i]=coarse_ticks[i]-frame_stage_ticks[i];
+    }
     memcpy(frame_stage_ticks,coarse_ticks,sizeof frame_stage_ticks);
     if(ticks>worst_frame_ticks) {
         worst_frame_ticks=ticks;
@@ -338,6 +356,7 @@ void amiga_reset_profile(void)
     sample_render_count=sample_direct_count=0;
     memset(frame_time_histogram,0,sizeof frame_time_histogram);
     frame_time_count=frames_over_33ms=0;
+    blast_trace_count=0;
     frames_over_50ms=frames_over_66ms=0;
     max_logic_ticks=max_yield_ticks=max_audio_ticks=0;
     max_object_ticks=max_billboard_ticks=max_billboard_index_ticks=0;
@@ -420,7 +439,7 @@ void amiga_report_profile(void)
         printf("[RTG HUD FPS] minimum=%u samples=%u below30=%u (excluding first sample)\n",
             hud_min_fps,hud_samples-1,hud_below_30);
     if(amiga_coarse_profile && render_count && clock_frequency) {
-        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI","history","flash","water","floor raster","yield","benchmark audio","audio calls","billboard draw","billboard clip","billboard index"};
+        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI","history","flash","water","floor raster","yield","benchmark audio","audio calls","billboard draw","billboard clip","billboard index","blast"};
         for(unsigned i=0;i<AMIGA_STAGE_COUNT;i++)
             printf("[RTG STAGE] %s=%lu us/frame\n",names[i],
                 (unsigned long)(coarse_ticks[i]*1000000/((uint64_t)render_count*clock_frequency)));
@@ -431,6 +450,18 @@ void amiga_report_profile(void)
         if(worst_steady_ticks)printf("[RTG SLOW] hit=%d water=%d\n",steady_hit,steady_water);
         if(worst_steady_ticks)for(unsigned i=0;i<AMIGA_STAGE_COUNT;++i)
             printf("[RTG SLOW] %s=%lu us\n",names[i],(unsigned long)(steady_stage_ticks[i]*1000000/clock_frequency));
+    }
+    if(amiga_benchmark_barrel)for(unsigned i=0;i<blast_trace_count;++i) {
+        const AmigaBlastTrace *trace=&blast_trace[i];
+        printf("[RTG BLAST] frame=%u lit=%u total=%lu logic=%lu blast=%lu wall=%lu floor=%lu sprite=%lu flash=%lu audio=%lu us\n",
+            trace->frame,trace->lit,(unsigned long)(trace->ticks*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_LOGIC]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_BLAST]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_WALL]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_FLOOR]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_BILLBOARD]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_FLASH]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_AUDIO_CALL]*1000000/clock_frequency));
     }
     printf("[RTG ORDER] moved-position reuses=%u verified=%u\n",
         amiga_order_side_reuses,amiga_order_reuses_verified);

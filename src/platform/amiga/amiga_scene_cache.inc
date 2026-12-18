@@ -103,6 +103,7 @@ void renderer_amiga_scene_report(void)
     printf("[RTG] Static terrain groups: hits=%u captured=%u verified=%u pixels=%u bytes=%u\n",
         amiga_scene_hits,amiga_scene_captures,amiga_scene_verified,amiga_scene_pixels,amiga_scene_bytes);
     if(amiga_verify_native_walls)printf("[RTG] Native wall strips verified=%u\n",amiga_wall_verified);
+    if(amiga_verify_native_sprites)printf("[RTG] Native sprite batches verified=%u\n",amiga_sprite_batches_verified);
     printf("[RTG] Native geometry queries=%u verified=%u\n",amiga_geometry_fast_queries,amiga_geometry_verified);
     printf("[RTG] Billboard room cache hits=%u misses=%u verified=%u\n",
         amiga_billboard_room_hits,amiga_billboard_room_misses,amiga_billboard_room_verified);
@@ -270,6 +271,36 @@ static unsigned amiga_scene_scan(AmigaSceneGroup *entry,const LevelState *level,
     return records;
 }
 
+/* The transient blast modifies only the zone and authored point brightness
+ * words. Check the exact point indices used by the cached terrain records;
+ * leave unaffected groups eligible and preserve unlit entries for later. */
+static bool amiga_scene_flash_point(const LevelState *level,int point)
+{
+    if((unsigned)point>=BLAST_LIGHT_POINTS)return false;
+    return (level->blast_light[0].active && level->blast_light[0].points[point]) ||
+           (level->blast_light[1].active && level->blast_light[1].points[point]);
+}
+
+static bool amiga_scene_flash_points(const LevelState *level,const AmigaSceneGroup *entry)
+{
+    if(!level->point_brights)return false;
+    const uint8_t *p=entry->stream;
+    for(unsigned record=0;record<entry->records;++record) {
+        int type=rd16(p);
+        unsigned bytes=2+zone_gfx_entry_data_skip(type,p+2);
+        if(type==0 || type==13) {
+            if(amiga_scene_flash_point(level,rd16(p+2)) ||
+               amiga_scene_flash_point(level,rd16(p+4)))return true;
+        } else if(type==1 || type==2) {
+            unsigned sides=(bytes-14)/2;
+            for(unsigned i=0;i<sides;++i)
+                if(amiga_scene_flash_point(level,rd16(p+6+i*2)))return true;
+        }
+        p+=bytes;
+    }
+    return false;
+}
+
 static void amiga_scene_replay_clip(AmigaSceneGroup *entry,RenderSliceContext *ctx,bool clip_matches)
 {
     const AmigaSceneKey *key=&entry->key;
@@ -337,7 +368,9 @@ static unsigned amiga_scene_begin(RenderSliceContext *ctx,const LevelState *leve
     bool same=entry->generation==amiga_scene_generation && entry->key.start==start &&
        entry->key.zone==zone && entry->key.upper==upper && entry->records &&
        offset+entry->bytes<=level->graphics_byte_count && amiga_scene_memeq(entry->stream,start,entry->bytes);
+    bool flashing=level_blast_light_active(level);
     if(!same) {
+        if(flashing)return 0;
         entry->generation=amiga_scene_generation;
         entry->observed=entry->ready=entry->rejected=false;
         entry->key.start=start;entry->key.zone=zone;entry->key.upper=upper;
@@ -345,6 +378,8 @@ static unsigned amiga_scene_begin(RenderSliceContext *ctx,const LevelState *leve
     }
     *skip_until=start+entry->bytes;
     if(entry->rejected)return 0;
+    if(flashing && (!entry->ready || entry->key.brightness!=brightness ||
+                    amiga_scene_flash_points(level,entry)))return 0;
     AmigaSceneKey key;
     memset(&key,0,sizeof key);
     key.start=start;key.zone=zone;key.upper=upper;
@@ -369,6 +404,7 @@ static unsigned amiga_scene_begin(RenderSliceContext *ctx,const LevelState *leve
         amiga_scene_replay(entry,ctx,clip_matches);
         return entry->records;
     }
+    if(flashing && !hit)return 0;
     if(!matches || (entry->ready && !hit)) {
         ++amiga_scene_key_misses;
         entry->observed=true;
