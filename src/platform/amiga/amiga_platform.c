@@ -54,6 +54,7 @@ bool amiga_benchmark_route;
 bool amiga_benchmark_hit_flash;
 bool amiga_benchmark_fire;
 int amiga_benchmark_barrel;
+int amiga_benchmark_barrel_distance=128;
 bool amiga_disable_gun_cache;
 bool amiga_verify_gun_cache;
 bool amiga_verify_water_filter;
@@ -65,6 +66,7 @@ bool amiga_static_scene_cache=true;
 bool amiga_verify_scene_cache;
 bool amiga_verify_native_walls;
 bool amiga_verify_native_sprites;
+bool amiga_verify_native_polygons;
 unsigned amiga_native_sprites_verified;
 bool amiga_verify_floor_math;
 bool amiga_verify_zone_order;
@@ -116,6 +118,7 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--verify-static-scene-cache") == 0) amiga_verify_scene_cache = true;
         else if (strcmp(argv[i], "--verify-native-walls") == 0) amiga_verify_native_walls = true;
         else if (strcmp(argv[i], "--verify-native-sprites") == 0) amiga_verify_native_sprites = true;
+        else if (strcmp(argv[i], "--verify-native-polygons") == 0) amiga_verify_native_polygons = true;
         else if (strcmp(argv[i], "--verify-floor-math") == 0) amiga_verify_floor_math = true;
         else if (strcmp(argv[i], "--verify-zone-order") == 0) amiga_verify_zone_order = true;
         else if (strcmp(argv[i], "--turn") == 0) amiga_benchmark_turn = true;
@@ -125,6 +128,10 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--fire") == 0) amiga_benchmark_fire = true;
         else if (strcmp(argv[i], "--barrel-blast") == 0) amiga_benchmark_barrel = 1;
         else if (strcmp(argv[i], "--barrel-close") == 0) amiga_benchmark_barrel = 2;
+        else if (strcmp(argv[i], "--barrel-distance") == 0 && i+1<argc) {
+            int distance=atoi(argv[++i]);
+            if(distance>=32 && distance<=512)amiga_benchmark_barrel_distance=distance;
+        }
         else if (strcmp(argv[i], "--no-gun-cache") == 0) amiga_disable_gun_cache = true;
         else if (strcmp(argv[i], "--verify-gun-cache") == 0) amiga_verify_gun_cache = true;
         else if (strcmp(argv[i], "--verify-water-filter") == 0) amiga_verify_water_filter = true;
@@ -357,6 +364,7 @@ void amiga_reset_profile(void)
     memset(frame_time_histogram,0,sizeof frame_time_histogram);
     frame_time_count=frames_over_33ms=0;
     blast_trace_count=0;
+    amiga_native_poly_fast=amiga_native_poly_verified=0;
     frames_over_50ms=frames_over_66ms=0;
     max_logic_ticks=max_yield_ticks=max_audio_ticks=0;
     max_object_ticks=max_billboard_ticks=max_billboard_index_ticks=0;
@@ -439,7 +447,7 @@ void amiga_report_profile(void)
         printf("[RTG HUD FPS] minimum=%u samples=%u below30=%u (excluding first sample)\n",
             hud_min_fps,hud_samples-1,hud_below_30);
     if(amiga_coarse_profile && render_count && clock_frequency) {
-        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI","history","flash","water","floor raster","yield","benchmark audio","audio calls","billboard draw","billboard clip","billboard index","blast"};
+        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI","history","flash","water","floor raster","yield","benchmark audio","audio calls","billboard draw","billboard clip","billboard index","blast","object select","billboard narrowing","sprite groups","sprite rows","sprite columns","polygon"};
         for(unsigned i=0;i<AMIGA_STAGE_COUNT;i++)
             printf("[RTG STAGE] %s=%lu us/frame\n",names[i],
                 (unsigned long)(coarse_ticks[i]*1000000/((uint64_t)render_count*clock_frequency)));
@@ -462,9 +470,18 @@ void amiga_report_profile(void)
             (unsigned long)(trace->stages[AMIGA_STAGE_BILLBOARD]*1000000/clock_frequency),
             (unsigned long)(trace->stages[AMIGA_STAGE_FLASH]*1000000/clock_frequency),
             (unsigned long)(trace->stages[AMIGA_STAGE_AUDIO_CALL]*1000000/clock_frequency));
+        if(amiga_coarse_profile)printf("[RTG BLAST RASTER] frame=%u object=%lu select=%lu narrow=%lu index=%lu groups=%lu rows=%lu columns=%lu us\n",
+            trace->frame,(unsigned long)(trace->stages[AMIGA_STAGE_OBJECT]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_OBJECT_SELECT]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_BILLBOARD_NARROW]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_BILLBOARD_INDEX]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_SPRITE_GROUPS]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_SPRITE_ROWS]*1000000/clock_frequency),
+            (unsigned long)(trace->stages[AMIGA_STAGE_SPRITE_COLUMNS]*1000000/clock_frequency));
     }
     printf("[RTG ORDER] moved-position reuses=%u verified=%u\n",
         amiga_order_side_reuses,amiga_order_reuses_verified);
+    printf("[RTG] Native polygon triangles=%u verified=%u\n",amiga_native_poly_fast,amiga_native_poly_verified);
     amiga_raster_report_cache();
     renderer_amiga_scene_report();
     amiga_audio_report();

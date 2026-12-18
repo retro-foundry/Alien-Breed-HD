@@ -20,6 +20,7 @@ extern bool amiga_benchmark_route;
 extern bool amiga_benchmark_hit_flash;
 extern bool amiga_benchmark_fire;
 extern int amiga_benchmark_barrel;
+extern int amiga_benchmark_barrel_distance;
 extern bool amiga_disable_gun_cache;
 extern bool amiga_verify_gun_cache;
 extern bool amiga_verify_water_filter;
@@ -31,6 +32,8 @@ extern bool amiga_static_scene_cache;
 extern bool amiga_verify_scene_cache;
 extern bool amiga_verify_native_walls;
 extern bool amiga_verify_native_sprites;
+extern bool amiga_verify_native_polygons;
+extern unsigned amiga_native_poly_fast,amiga_native_poly_verified;
 extern unsigned amiga_native_sprites_verified;
 extern bool amiga_verify_floor_math;
 extern bool amiga_verify_zone_order;
@@ -42,7 +45,9 @@ enum {
     AMIGA_STAGE_HISTORY, AMIGA_STAGE_FLASH, AMIGA_STAGE_WATER, AMIGA_STAGE_FLOOR_RASTER,
     AMIGA_STAGE_YIELD, AMIGA_STAGE_BENCH_AUDIO, AMIGA_STAGE_AUDIO_CALL,
     AMIGA_STAGE_BILLBOARD, AMIGA_STAGE_BILLBOARD_CLIP, AMIGA_STAGE_BILLBOARD_INDEX,
-    AMIGA_STAGE_BLAST,
+    AMIGA_STAGE_BLAST, AMIGA_STAGE_OBJECT_SELECT, AMIGA_STAGE_BILLBOARD_NARROW,
+    AMIGA_STAGE_SPRITE_GROUPS, AMIGA_STAGE_SPRITE_ROWS, AMIGA_STAGE_SPRITE_COLUMNS,
+    AMIGA_STAGE_POLYGON,
     AMIGA_STAGE_COUNT
 };
 void amiga_profile_stage(unsigned stage,uint64_t start);

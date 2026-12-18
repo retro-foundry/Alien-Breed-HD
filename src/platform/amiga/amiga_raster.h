@@ -51,6 +51,10 @@ typedef struct {
     unsigned columns,rows,down_strip;
 } AmigaSpriteRows;
 typedef struct { unsigned visible,drawn; } AmigaSpriteCoverage;
+void amiga_raster_clear_prepared_sprites(void);
+void amiga_raster_prepare_sprite_frame(unsigned slot,const AmigaSpriteRows *sprite);
+const uint8_t *amiga_raster_prepared_sprite_columns(const AmigaSpriteRows *sprite);
+
 void amiga_raster_sprite_batch_begin(uint16_t *surface,unsigned height);
 void amiga_raster_sprite_batch_end(void);
 bool amiga_raster_sprite_batch_active(void);

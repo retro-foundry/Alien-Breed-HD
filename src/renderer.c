@@ -5653,9 +5653,12 @@ static void renderer_amiga_prepare_sprite_palettes(void)
     }
 }
 
+static void renderer_amiga_prepare_explosion_frames(void);
+
 void renderer_amiga_prepare_gameplay(void)
 {
     renderer_amiga_prepare_sprite_palettes();
+    renderer_amiga_prepare_explosion_frames();
     renderer_amiga_prepare_wall_depth();
     renderer_amiga_prepare_floor_rows(g_renderer.height);
     amiga_raster_prepare_gameplay_caches();
@@ -5663,6 +5666,7 @@ void renderer_amiga_prepare_gameplay(void)
 }
 void renderer_amiga_release_gameplay(void)
 {
+    amiga_raster_clear_prepared_sprites();
     renderer_amiga_scene_reset();
     renderer_amiga_release_floor_rows();
     amiga_raster_release_gameplay_caches();
@@ -12161,6 +12165,15 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
     }
 
 #if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+#ifdef AB3D_AMIGA
+    uint64_t amiga_sprite_columns_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+    const uint8_t *prepared_columns=NULL;
+    if(!amiga_verify_native_sprites || amiga_raster_sprite_batch_active()) {
+        AmigaSpriteRows source={.wad=wad,.ptr=ptr_data,.wad_bytes=wad_size,.ptr_bytes=ptr_size,
+            .ptr_offset=ptr_offset,.down_strip=down_strip,.columns=(unsigned)eff_cols,.rows=(unsigned)eff_rows};
+        prepared_columns=amiga_raster_prepared_sprite_columns(&source);
+    }
+#endif
     int decoded_column=-1;
 #endif
     /* --- Column loop ---
@@ -12212,8 +12225,14 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
         const uint8_t *src_base = src + (size_t)down_strip_i * 2u;
         const int max_src_row_col = max_row_idx - down_strip_i;
         const int need_src_row_bounds = (max_src_row_col < (eff_rows - 1));
-        uint8_t *col_texel_lut = g_sprite_col_texel_lut;
+        const uint8_t *col_texel_lut = g_sprite_col_texel_lut;
         int use_col_texel_lut = 0;
+#ifdef AB3D_AMIGA
+        if(prepared_columns) {
+            col_texel_lut=prepared_columns+(unsigned)src_col*(unsigned)eff_rows;
+            use_col_texel_lut=1;
+        } else
+#endif
         if (prefer_col_texel_lut) {
             int decode_rows = max_src_row_col + 1;
             if (decode_rows > eff_rows) decode_rows = eff_rows;
@@ -12227,7 +12246,7 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
                 if (decode_column) for (int rr = 0; rr < decode_rows; rr++) {
                     const int src_byte = rr << 1;
                     const uint16_t w = sprite_word_read(src_base+src_byte);
-                    col_texel_lut[rr] = (uint8_t)((w >> texel_shift) & 0x1F);
+                    g_sprite_col_texel_lut[rr] = (uint8_t)((w >> texel_shift) & 0x1F);
                 }
                 use_col_texel_lut = 1;
             }
@@ -12577,6 +12596,7 @@ static void renderer_draw_sprite_ctx(RenderSliceContext *ctx,
     }
 
 #ifdef AB3D_AMIGA
+    if(amiga_sprite_columns_start)amiga_profile_stage(AMIGA_STAGE_SPRITE_COLUMNS,amiga_sprite_columns_start);
     if(amiga_sprite_verify) {
         for(int row=draw_top;row<=draw_bot;++row)
             if(memcmp(amiga_sprite_verify+(size_t)row*rw+sx+dx_start,
@@ -13435,6 +13455,27 @@ static const SpriteFrame frames_barrel[] = { {0,0} };
 static const SpriteFrame frames_explosion[] = {
     {0,0},{64*4,0},{64*4*2,0},{64*4*3,0},{64*4*4,0},{64*4*5,0},{64*4*6,0},{64*4*7,0},{64*4*8,0}
 };
+
+#ifdef AB3D_AMIGA
+static void renderer_amiga_prepare_explosion_frames(void)
+{
+    amiga_raster_clear_prepared_sprites();
+    unsigned slot=0;
+    for(unsigned i=0;i<sizeof frames_explosion/sizeof *frames_explosion;++i) {
+        AmigaSpriteRows source={.wad=g_renderer.sprite_wad[8],.ptr=g_renderer.sprite_ptr[8],
+            .wad_bytes=g_renderer.sprite_wad_size[8],.ptr_bytes=g_renderer.sprite_ptr_size[8],
+            .ptr_offset=frames_explosion[i].ptr_off,.down_strip=frames_explosion[i].down_strip,
+            .columns=64,.rows=64};
+        amiga_raster_prepare_sprite_frame(slot++,&source);
+    }
+    AmigaSpriteRows barrel={.wad=g_renderer.sprite_wad[7],.ptr=g_renderer.sprite_ptr[7],
+        .wad_bytes=g_renderer.sprite_wad_size[7],.ptr_bytes=g_renderer.sprite_ptr_size[7],
+        .ptr_offset=frames_barrel[0].ptr_off,.down_strip=frames_barrel[0].down_strip,
+        .columns=64,.rows=64};
+    amiga_raster_prepare_sprite_frame(slot,&barrel);
+}
+#endif
+
 
 /* Type 9 - GUNS (in-hand): handled by gun renderer, but provide frames */
 static const SpriteFrame frames_guns[] = {
@@ -15382,6 +15423,9 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
     if (num_pts > MAX_OBJ_POINTS) num_pts = MAX_OBJ_POINTS;
 
     uint64_t select_start = ctx->profile_collect_stats ? SDL_GetPerformanceCounter() : 0;
+#ifdef AB3D_AMIGA
+    uint64_t amiga_object_select_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
     /* Clip ownership is constant for this room/section pass. Resolve it once
      * before considering any of its objects, shots or explosions. */
     int16_t room_clip_left, room_clip_right;
@@ -15728,6 +15772,9 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
     const int64_t explosion_sprite_scale_x = sprite_scale_x_for_estimate;
     if (ctx->profile_collect_stats)
         ctx->workload_stats.ticks_object_select += SDL_GetPerformanceCounter() - select_start;
+#ifdef AB3D_AMIGA
+    if(amiga_object_select_start)amiga_profile_stage(AMIGA_STAGE_OBJECT_SELECT,amiga_object_select_start);
+#endif
     int reverse_billboards=0;
 #if defined(AB3D_DOS) && !AB3D_CW_COL_MAJOR
     DosSpriteBatch batch_scratch; /* Reuses the already reserved DOS stack. */
@@ -15869,6 +15916,9 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
                                                      sprite_w)) {
                     continue;
                 }
+#ifdef AB3D_AMIGA
+                uint64_t narrow_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
                 int narrowed_spans = renderer_spill_narrow_clip_to_zone_geometry(
                     level, zone_id,
                     (int32_t)state->explosions[ei].x,
@@ -15878,6 +15928,9 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
                     billboard_view_right_z,
                     sprite_w, scr_x,
                     &draw_clip_left, &draw_clip_right);
+#ifdef AB3D_AMIGA
+                if(narrow_start)amiga_profile_stage(AMIGA_STAGE_BILLBOARD_NARROW,narrow_start);
+#endif
 #if defined(AB3D_DOS) || defined(AB3D_AMIGA)
                 if (narrowed_spans == 1) raster_clip_level = NULL;
 #else
@@ -15942,9 +15995,15 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
          * the PolygonObj pipeline (renderer_3dobj.c). */
         if ((uint8_t)obj[6] == (uint8_t)OBJ_3D_SPRITE) {
             ObjRotatedPoint *orp3d = &r->obj_rotated[rd16(obj)];
+#ifdef AB3D_AMIGA
+            uint64_t polygon_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
             draw_3d_vector_object(obj, orp3d, state,
                                   (int)draw_clip_left, (int)draw_clip_right - 1,
                                   (int)ctx->top_clip, (int)ctx->bot_clip, ctx->pick_object);
+#ifdef AB3D_AMIGA
+            if(polygon_start)amiga_profile_stage(AMIGA_STAGE_POLYGON,polygon_start);
+#endif
             continue;
         }
 
@@ -16182,6 +16241,9 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
                                                      sprite_w)) {
                     continue;
                 }
+#ifdef AB3D_AMIGA
+                uint64_t narrow_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
                 int narrowed_spans = renderer_spill_narrow_clip_to_zone_geometry(
                     level, zone_id,
                     billboard_world_x,
@@ -16191,6 +16253,9 @@ static void draw_zone_objects_impl(RenderSliceContext *ctx, GameState *state, in
                     billboard_view_right_z,
                     sprite_w, scr_x,
                     &draw_clip_left, &draw_clip_right);
+#ifdef AB3D_AMIGA
+                if(narrow_start)amiga_profile_stage(AMIGA_STAGE_BILLBOARD_NARROW,narrow_start);
+#endif
 #if defined(AB3D_DOS) || defined(AB3D_AMIGA)
                 /* Narrowing already applied the complete mask for one span.
                  * Keep spill wall-depth clipping while avoiding a second walk. */

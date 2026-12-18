@@ -372,7 +372,7 @@ int main(int argc, char *argv[])
                 PlayerState *p=&g_state.plr1;
                 int32_t room=obj_l(g_state.level.zone_adds+index*4);
                 p->xoff=p->s_xoff=p->oldxoff=p->p_xoff=barrel_x*65536;
-                p->zoff=p->s_zoff=p->oldzoff=p->p_zoff=(barrel_z-128)*65536;
+                p->zoff=p->s_zoff=p->oldzoff=p->p_zoff=(barrel_z-amiga_benchmark_barrel_distance)*65536;
                 p->zone=p->s_zone=(int16_t)index;
                 p->roompt=p->s_roompt=p->old_roompt=p->s_old_roompt=room;
                 p->yoff=p->s_yoff=p->oldyoff=p->p_yoff=p->tyoff=p->s_tyoff=

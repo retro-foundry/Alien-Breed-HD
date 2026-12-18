@@ -19,6 +19,9 @@
 #include "renderer_3dobj.h"
 #include "renderer.h"
 #include "renderer_fixed.h"
+#ifdef AB3D_AMIGA
+#include "amiga_platform.h"
+#endif
 #ifdef AB3D_DOS
 #include "triangle_dos.h"
 #endif
@@ -48,6 +51,12 @@ static uint16_t *g_poly_native_palette;
 #endif
 /* Default in PC port: animated object frame enabled (can be forced static via CLI). */
 static int            g_poly_use_object_frame = 1;
+#ifdef AB3D_AMIGA
+unsigned amiga_native_poly_fast,amiga_native_poly_verified;
+static RendererPixel *amiga_poly_verify_buffer;
+static size_t amiga_poly_verify_capacity;
+#endif
+
 
 void poly_obj_set_texture_assets(const uint8_t *texture_maps, size_t texture_maps_size,
                                  const uint8_t *texture_pal, size_t texture_pal_size)
@@ -56,6 +65,12 @@ void poly_obj_set_texture_assets(const uint8_t *texture_maps, size_t texture_map
     g_poly_tex_maps_size = texture_maps_size;
     g_poly_tex_pal = texture_pal;
     g_poly_tex_pal_size = texture_pal_size;
+#ifdef AB3D_AMIGA
+    if(!texture_maps) {
+        ab3d_aligned_free(amiga_poly_verify_buffer);
+        amiga_poly_verify_buffer=NULL;amiga_poly_verify_capacity=0;
+    }
+#endif
 #if defined(AB3D_NATIVE_RGB565) && !defined(AB3D_DOS) && !defined(AB3D_AMIGA)
     free(g_poly_native_palette);g_poly_native_palette=NULL;
     if(texture_pal && texture_pal_size) {
@@ -797,6 +812,200 @@ static inline int poly_pixel_behind_wall(int x, int y, int32_t z_view)
     return 0;
 }
 
+
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+/* At pixel centres the two-dimensional edge equations are integer
+ * numerators over twice the triangle area. Step each affine attribute
+ * as a quotient plus a positive remainder, avoiding per-pixel divides
+ * and soft-float barycentric products. Wide or unusual triangles keep
+ * the full existing sampler. */
+typedef struct {
+    int32_t value;
+    uint32_t remainder;
+} PolyRationalValue;
+
+typedef struct {
+    int64_t row,dx,dy;
+    PolyRationalValue step;
+} PolyRationalAxis;
+
+static inline PolyRationalValue poly_floor_quotient(int64_t numerator,int32_t denominator)
+{
+    int64_t quotient=renderer_divide_i64_i32(numerator,denominator);
+    int32_t remainder=(int32_t)(numerator-quotient*denominator);
+    if(remainder<0){--quotient;remainder+=denominator;}
+    return (PolyRationalValue){(int32_t)quotient,(uint32_t)remainder};
+}
+
+static inline int32_t poly_truncate_value(PolyRationalValue value)
+{
+    return value.value+(value.value<0 && value.remainder!=0);
+}
+
+static inline void poly_advance_value(PolyRationalValue *value,PolyRationalValue step,uint32_t denominator)
+{
+    value->value+=step.value;
+    value->remainder+=step.remainder;
+    if(value->remainder>=denominator){value->remainder-=denominator;++value->value;}
+}
+
+static bool draw_textured_triangle_fixed(RendererPixel *cw,const int *sx,const int *sy,
+    const int32_t *sz,const int32_t *u,const int32_t *v,const int16_t *shades,
+    int gouraud,int holes,uint16_t tex_map,int shade_level,
+    int min_x,int max_x,int min_y,int max_y)
+{
+    for(unsigned i=0;i<3;++i)
+        if(sx[i]<-32768 || sx[i]>32767 || sy[i]<-32768 || sy[i]>32767 ||
+           u[i]<-0x1000000 || u[i]>0x1000000 || v[i]<-0x1000000 || v[i]>0x1000000 ||
+           sz[i]<0 || sz[i]>32767)return false;
+    int32_t dx0=sx[2]-sx[1],dy0=sy[2]-sy[1];
+    int32_t dx1=sx[0]-sx[2],dy1=sy[0]-sy[2];
+    int64_t area=(int64_t)(sx[1]-sx[0])*(sy[2]-sy[0])-(int64_t)(sx[2]-sx[0])*(sy[1]-sy[0]);
+    if(!area)return true;
+    int direction=area<0?-1:1;
+    int64_t wide_denominator=(area<0?-area:area)*2;
+    /* In this range a nonzero edge numerator is outside the old 1e-6
+     * coverage tolerance, and exact texture boundaries are the only
+     * samples that may depend on double rounding. */
+    if(wide_denominator>=1000000)return false;
+    int32_t denominator=(int32_t)wide_denominator;
+    int32_t step_x[3]={-2*dy0*direction,-2*dy1*direction,0};
+    int32_t step_y[3]={2*dx0*direction,2*dx1*direction,0};
+    step_x[2]=-step_x[0]-step_x[1];step_y[2]=-step_y[0]-step_y[1];
+    int64_t initial[3];
+    int px=min_x*2+1,py=min_y*2+1;
+    initial[0]=((int64_t)(sx[1]*2-px)*dy0-(int64_t)(sy[1]*2-py)*dx0)*direction;
+    initial[1]=((int64_t)(sx[2]*2-px)*dy1-(int64_t)(sy[2]*2-py)*dx1)*direction;
+    initial[2]=denominator-initial[0]-initial[1];
+    int32_t weights[3];
+    unsigned width=(unsigned)(max_x-min_x),height=(unsigned)(max_y-min_y);
+    for(unsigned i=0;i<3;++i) {
+        for(unsigned corner=0;corner<4;++corner) {
+            int64_t at=initial[i]+(corner&1?(int64_t)step_x[i]*width:0)+
+                (corner&2?(int64_t)step_y[i]*height:0);
+            if(at<INT32_MIN/2 || at>INT32_MAX/2)return false;
+        }
+        weights[i]=(int32_t)initial[i];
+    }
+    int32_t shade_values[3]={0,0,0};
+    if(gouraud && shades)for(unsigned i=0;i<3;++i)shade_values[i]=shades[i];
+    const int32_t *attributes[4]={sz,u,v,shade_values};
+    PolyRationalAxis axes[4]={0};
+    unsigned axis_count=gouraud && shades?4:3;
+    if(axis_count==4 && shades[0]==shades[1] && shades[1]==shades[2]) {
+        shade_level=shades[0];axis_count=3;
+    }
+    for(unsigned a=0;a<axis_count;++a) {
+        PolyRationalAxis *axis=&axes[a];
+        for(unsigned i=0;i<3;++i) {
+            axis->row+=(int64_t)weights[i]*attributes[a][i];
+            axis->dx+=(int64_t)step_x[i]*attributes[a][i];
+            axis->dy+=(int64_t)step_y[i]*attributes[a][i];
+        }
+        if(a==3)axis->row+=denominator/2;
+        int64_t step=renderer_divide_i64_i32(axis->dx,denominator);
+        if(step<INT32_MIN/2 || step>INT32_MAX/2)return false;
+        axis->step=poly_floor_quotient(axis->dx,denominator);
+    }
+    int W=g_renderer.width;
+#ifdef AB3D_NATIVE_RGB565
+    const uint16_t *palette=(const uint16_t *)(const void *)g_poly_tex_pal;
+#endif
+    const ColumnClip *clip=&g_renderer.clip;
+    bool has_wall_clip=clip->top && clip->bot && clip->z && clip->top2 && clip->bot2 && clip->z2;
+    const uint8_t *texture=g_poly_tex_maps;
+    size_t tex_bytes=g_poly_tex_maps_size;
+#ifdef AB3D_AMIGA
+    bool legacy_ready=false;
+    double legacy_x0=0,legacy_y0=0,legacy_x1=0,legacy_y1=0,legacy_x2=0,legacy_y2=0,legacy_inv=0;
+#endif
+    for(int y=min_y;y<=max_y;++y) {
+        int first=0,last=(int)width;
+        /* Intersect just three half-planes to find the exact horizontal
+         * span. No edge tests or attribute setup are needed outside it. */
+        for(unsigned i=0;i<3;++i) {
+            int32_t w=weights[i],step=step_x[i];
+            if(step>0 && w<0) {
+                int left=(-w+step-1)/step;
+                if(left>first)first=left;
+            } else if(step<0) {
+                if(w<0){last=-1;break;}
+                int right=w/-step;
+                if(right<last)last=right;
+            } else if(!step && w<0){last=-1;break;}
+        }
+        if(first<=last) {
+            PolyRationalValue values[4];
+            for(unsigned a=0;a<axis_count;++a)
+                values[a]=poly_floor_quotient(axes[a].row+axes[a].dx*first,denominator);
+            RendererPixel *out=cw+(size_t)y*W+min_x+first;
+            for(int x=min_x+first;x<=min_x+last;++x,++out) {
+                int32_t depth=poly_truncate_value(values[0]);
+                int32_t u_fixed=poly_truncate_value(values[1]),v_fixed=poly_truncate_value(values[2]);
+                int shading=axis_count==4?poly_truncate_value(values[3]):shade_level;
+                int32_t wall=0;
+                if(has_wall_clip) {
+                    int32_t z=clip->z[x],z2=clip->z2[x];
+                    if(z>0 && y>=clip->top[x] && y<=clip->bot[x])wall=z;
+                    if(z2>0 && y>=clip->top2[x] && y<=clip->bot2[x] && (!wall || z2<wall))wall=z2;
+                }
+#ifdef AB3D_AMIGA
+                /* Preserve the legacy double evaluation only for attributes
+                 * at an exact boundary where rounding can change the pixel. */
+                bool depth_boundary=wall>0 && depth==wall && !values[0].remainder;
+                bool u_boundary=u_fixed>0 && !(u_fixed&65535) && !values[1].remainder;
+                bool v_boundary=v_fixed>0 && !(v_fixed&65535) && !values[2].remainder;
+                bool shade_boundary=axis_count==4 && shading>0 && shading<=14 && !values[3].remainder;
+                if(depth_boundary || u_boundary || v_boundary || shade_boundary) {
+                    if(!legacy_ready) {
+                        legacy_x0=sx[0];legacy_y0=sy[0];
+                        legacy_x1=sx[1];legacy_y1=sy[1];
+                        legacy_x2=sx[2];legacy_y2=sy[2];
+                        double old_area=(legacy_x1-legacy_x0)*(legacy_y2-legacy_y0)-
+                            (legacy_x2-legacy_x0)*(legacy_y1-legacy_y0);
+                        legacy_inv=1.0/old_area;legacy_ready=true;
+                    }
+                    double old_x=(double)x+0.5,old_y=(double)y+0.5;
+                    double w0=((legacy_x1-old_x)*(legacy_y2-old_y)-(legacy_x2-old_x)*(legacy_y1-old_y))*legacy_inv;
+                    double w1=((legacy_x2-old_x)*(legacy_y0-old_y)-(legacy_x0-old_x)*(legacy_y2-old_y))*legacy_inv;
+                    double w2=1.0-w0-w1;
+                    if(depth_boundary)depth=(int32_t)(w0*(double)sz[0]+w1*(double)sz[1]+w2*(double)sz[2]);
+                    if(u_boundary)u_fixed=(int32_t)(w0*(double)u[0]+w1*(double)u[1]+w2*(double)u[2]);
+                    if(v_boundary)v_fixed=(int32_t)(w0*(double)v[0]+w1*(double)v[1]+w2*(double)v[2]);
+                    if(shade_boundary) {
+                        double shade=w0*(double)shades[0]+w1*(double)shades[1]+w2*(double)shades[2];
+                        shading=(int)(shade+0.5);
+                    }
+                }
+#endif
+                if(wall<=0 || depth<wall) {
+                    unsigned ui=(unsigned)(u_fixed>>16)&63,vi=(unsigned)(v_fixed>>16)&63;
+                    size_t tex_off=(((size_t)vi<<8)|ui)*4+tex_map;
+                    if(tex_off>=tex_bytes)tex_off%=tex_bytes;
+                    unsigned texel=texture[tex_off];
+                    if(!holes || texel) {
+                        if(shading<0)shading=0;
+                        if(shading>14)shading=14;
+#ifdef AB3D_NATIVE_RGB565
+                        *out=palette[shading*256+texel];
+#else
+                        *out=(RendererPixel)sample_poly_palette_cw((uint8_t)texel,shading);
+#endif
+                    }
+                }
+                poly_advance_value(&values[0],axes[0].step,(unsigned)denominator);
+                poly_advance_value(&values[1],axes[1].step,(unsigned)denominator);
+                poly_advance_value(&values[2],axes[2].step,(unsigned)denominator);
+                if(axis_count==4)poly_advance_value(&values[3],axes[3].step,(unsigned)denominator);
+            }
+        }
+        for(unsigned i=0;i<3;++i)weights[i]+=step_y[i];
+        for(unsigned a=0;a<axis_count;++a)axes[a].row+=axes[a].dy;
+    }
+    return true;
+}
+#endif
+
 static void draw_textured_triangle(const int *sx, const int *sy,
                                    const int32_t *sz, const int32_t *u, const int32_t *v,
                                    const int16_t *shade_values,
@@ -823,6 +1032,37 @@ static void draw_textured_triangle(const int *sx, const int *sy,
     if (min_y < clip_top) min_y = clip_top;
     if (max_y > clip_bot) max_y = clip_bot;
     if (min_x > max_x || min_y > max_y) return;
+
+#ifdef AB3D_AMIGA
+    RendererPixel *amiga_reference=NULL,*amiga_target=cw;
+    if(!renderer_get_rgb_raster_expand() && !pick_graphic && !AB3D_CW_COL_MAJOR &&
+       min_x>=0 && min_y>=0 && max_x<g_renderer.width && max_y<g_renderer.height) {
+        if(amiga_verify_native_polygons) {
+            size_t bytes=(size_t)g_renderer.width*g_renderer.height*sizeof *cw;
+            if(bytes>amiga_poly_verify_capacity) {
+                ab3d_aligned_free(amiga_poly_verify_buffer);
+                amiga_poly_verify_buffer=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,bytes);
+                if(!amiga_poly_verify_buffer){fprintf(stderr,"Native polygon verification allocation failed\n");exit(1);}
+                amiga_poly_verify_capacity=bytes;
+            }
+            for(int y=min_y;y<=max_y;++y)
+                memcpy(amiga_poly_verify_buffer+(size_t)y*g_renderer.width+min_x,
+                       cw+(size_t)y*g_renderer.width+min_x,(max_x-min_x+1)*sizeof *cw);
+            amiga_reference=amiga_poly_verify_buffer;
+        }
+        if(draw_textured_triangle_fixed(cw,sx,sy,sz,u,v,shade_values,use_gouraud,use_holes,
+                                      tex_map_word,shade_level,min_x,max_x,min_y,max_y)) {
+            ++amiga_native_poly_fast;
+            if(!amiga_reference)return;
+            cw=amiga_reference;
+        } else amiga_reference=NULL;
+    }
+#elif defined(AB3D_DOS)
+    if(!renderer_get_rgb_raster_expand() && !pick_graphic && !AB3D_CW_COL_MAJOR &&
+       min_x>=0 && min_y>=0 && max_x<g_renderer.width && max_y<g_renderer.height &&
+       draw_textured_triangle_fixed(cw,sx,sy,sz,u,v,shade_values,use_gouraud,use_holes,
+                                  tex_map_word,shade_level,min_x,max_x,min_y,max_y))return;
+#endif
 
 #ifdef AB3D_DOS
     DosTriangle triangle;
@@ -891,6 +1131,17 @@ static void draw_textured_triangle(const int *sx, const int *sy,
             if (pick_graphic) pick_graphic[(size_t)y * W + x] = pick_value;
         }
     }
+#ifdef AB3D_AMIGA
+    if(amiga_reference) {
+        for(int y=min_y;y<=max_y;++y)
+            if(memcmp(amiga_reference+(size_t)y*W+min_x,
+                      amiga_target+(size_t)y*W+min_x,(max_x-min_x+1)*sizeof *cw)) {
+                fprintf(stderr,"Native polygon pixel mismatch at row %d, columns %d-%d\n",y,min_x,max_x);
+                exit(1);
+            }
+        ++amiga_native_poly_verified;
+    }
+#endif
 }
 
 static void draw_textured_polygon(const int *sx, const int *sy,
