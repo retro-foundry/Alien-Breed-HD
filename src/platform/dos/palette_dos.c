@@ -1,3 +1,4 @@
+#include "logging.h"
 #include "palette_dos.h"
 #include "io.h"
 #include "renderer.h"
@@ -12,7 +13,7 @@ static SDL_Window *palette_window;
 static int current = -2;
 
 static void fail(const char *operation)
-{fprintf(stderr,"fatal: DOS indexed palette %s: %s\n",operation,SDL_GetError());exit(1);}
+{ab3d_fatal("fatal: DOS indexed palette %s: %s",operation,SDL_GetError());}
 
 void dos_palette_attach(SDL_Surface *surface)
 {if(!surface || !palette || !SDL_SetSurfacePalette(surface,palette))fail("attach");}
@@ -29,7 +30,7 @@ void dos_palette_load(int level)
     FILE *f=fopen(path,"rb");
     if(!f || fread(header,1,sizeof(header),f)!=sizeof(header) || memcmp(header,"ABP8",4) ||
        fread(dos_c12_to_index,1,4096,f)!=4096 || fgetc(f)!=EOF) {
-        fprintf(stderr,"fatal: invalid/missing DOS palette %s\n",path);exit(1);
+        ab3d_fatal("fatal: invalid/missing DOS palette %s",path);
     }
     fclose(f);
     SDL_Color colors[256];

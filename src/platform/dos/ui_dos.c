@@ -1,5 +1,6 @@
 /* UI pixels are converted once at upload, then copied as native opaque RGB565
  * runs. Alpha is only an on/off cutout mask; disabled items use cached grey. */
+#include "logging.h"
 #include <SDL3/SDL.h>
 #include "ui_dos.h"
 #include "video_dos.h"
@@ -41,8 +42,7 @@ typedef struct DosHudBlit {
 
 static void ui_fail(const char *operation)
 {
-    fprintf(stderr, "fatal: DOS UI %s: %s\n", operation, SDL_GetError());
-    exit(1);
+    ab3d_fatal("fatal: DOS UI %s: %s", operation, SDL_GetError());
 }
 
 static Uint16 rgb565(Uint8 r, Uint8 g, Uint8 b)
@@ -53,7 +53,7 @@ static Uint16 rgb565(Uint8 r, Uint8 g, Uint8 b)
 DosUiImage *dos_ui_create_image(int width,int height,SDL_TextureAccess access)
 {
     DosUiImage *i=calloc(1,sizeof(*i));
-    if(!i)return NULL;
+    if(!i){SDL_OutOfMemory();return NULL;}
     i->normal=SDL_CreateSurface(width,height,SDL_PIXELFORMAT_RGB565);
     if(!i->normal){free(i);return NULL;}
     i->width=width;i->height=height;
@@ -65,12 +65,12 @@ DosUiImage *dos_ui_create_image(int width,int height,SDL_TextureAccess access)
  * must not require a contiguous 160 KiB hole in the level-loading heap. */
 DosUiImage *dos_ui_create_striped_image(int width,int height)
 {
-    DosUiImage *i=calloc(1,sizeof(*i));if(!i)return NULL;
+    DosUiImage *i=calloc(1,sizeof(*i));if(!i){SDL_OutOfMemory();return NULL;}
     i->width=width;i->height=height;i->strip_count=(height+15)/16;
     i->alpha=i->red=i->green=i->blue=255;i->access=SDL_TEXTUREACCESS_STATIC;
     i->next=images;images=i;
     i->strips=calloc((size_t)i->strip_count,sizeof(*i->strips));
-    if(!i->strips){dos_ui_texture_destroy(i);return NULL;}
+    if(!i->strips){dos_ui_texture_destroy(i);SDL_OutOfMemory();return NULL;}
     for(int n=0;n<i->strip_count;n++) {
         int rows=SDL_min(16,height-n*16);
         i->strips[n]=SDL_CreateSurface(width,rows,SDL_PIXELFORMAT_RGB565);

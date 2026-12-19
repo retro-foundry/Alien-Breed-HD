@@ -48,4 +48,12 @@ size_t sb_decompress(const uint8_t *src, size_t src_len,
  */
 int sb_load_file(const char *path, uint8_t **out_data, size_t *out_size);
 
+/* Detailed result for required game assets. memory_bytes receives the
+ * allocation size when the loader ran out of memory. */
+typedef enum {
+    SB_LOAD_OK, SB_LOAD_MISSING, SB_LOAD_READ_ERROR, SB_LOAD_INVALID, SB_LOAD_MEMORY
+} SbLoadResult;
+SbLoadResult sb_load_file_info(const char *path, uint8_t **out_data, size_t *out_size,
+                               size_t *memory_bytes);
+
 #endif /* SB_DECOMPRESS_H */

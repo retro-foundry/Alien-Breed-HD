@@ -28,6 +28,7 @@
  */
 
 #include "renderer.h"
+#include "logging.h"
 #include "renderer_limits.h"
 #include "renderer_fixed.h"
 #include "sprite_format.h"
@@ -5612,11 +5613,7 @@ static void allocate_buffers(int w, int h)
     size_t scratch_bytes=(size_t)w*(sizeof(*g_dos_wall_columns)+sizeof(uint32_t)+1u)
         +(size_t)h*(sizeof(int)+sizeof(uint32_t))+sizeof(uint32_t);
     g_dos_wall_columns=malloc(scratch_bytes);
-    if(!g_dos_wall_columns) {
-        fprintf(stderr,"[RENDERER] Cannot allocate %lu bytes of %dx%d DOS raster scratch\n",
-                (unsigned long)scratch_bytes,w,h);
-        exit(1);
-    }
+    if(!g_dos_wall_columns)ab3d_out_of_memory("DOS raster scratch",scratch_bytes);
     g_sprite_src_row_lut=(int *)(void *)(g_dos_wall_columns+w);
     g_dos_sky_offsets=(uint32_t *)(void *)(g_sprite_src_row_lut+h);
     g_floor_row_abs_recip_fp=g_dos_sky_offsets+w;
@@ -5624,7 +5621,7 @@ static void allocate_buffers(int w, int h)
     g_floor_row_abs_recip_limit=0;g_dos_sky_offsets_valid=0;
 #elif defined(AB3D_DOS_INDEXED)
     g_dos_wall_columns=malloc((size_t)w*sizeof(*g_dos_wall_columns));
-    if(!g_dos_wall_columns){fprintf(stderr,"Cannot allocate indexed wall columns\n");exit(1);}
+    if(!g_dos_wall_columns)ab3d_out_of_memory("indexed wall columns",(size_t)w*sizeof(*g_dos_wall_columns));
 #endif
 
     size_t buf_size = (size_t)w * h;
@@ -5677,13 +5674,13 @@ static void allocate_buffers(int w, int h)
 #endif
         !g_renderer.clip.top || !g_renderer.clip.bot ||
         !g_renderer.clip.z || !g_renderer.clip.top2 || !g_renderer.clip.bot2 || !g_renderer.clip.z2) {
-#ifdef AB3D_AMIGA
-        amiga_report_fast_memory_failure("world framebuffer and clip tables",
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+        ab3d_out_of_memory("world framebuffer and clip tables",
             !g_renderer.cw_buffer?cw_size:(size_t)w*sizeof(int32_t));
 #else
         fprintf(stderr,"[RENDERER] Cannot allocate %dx%d framebuffers and clip tables\n",w,h);
-#endif
         exit(1);
+#endif
     }
 #ifdef AB3D_AMIGA
     printf("[RTG] World framebuffer: %lu bytes, memory attributes $%lx\n",
@@ -5805,7 +5802,7 @@ void renderer_init(int width, int height)
     allocate_buffers(width, height);
 #if defined(AB3D_DOS) && defined(AB3D_NATIVE_RGB565)
     if(!g_wall_pair_lookup)g_wall_pair_lookup=malloc(sizeof(*g_wall_pair_lookup));
-    if(!g_wall_pair_lookup){fprintf(stderr,"[RENDERER] Cannot allocate native wall-pair workspace\n");exit(1);}
+    if(!g_wall_pair_lookup)ab3d_out_of_memory("native wall-pair workspace",sizeof(*g_wall_pair_lookup));
     dos_raster_prepare_wall_pairs(g_wall_pair_lookup);
 #endif
     renderer_reset_view_projection();
@@ -5834,8 +5831,8 @@ __attribute__((cold)) void renderer_dos_set_view_size(int w, int h)
 {
     if (w < 96 || h < 80 || w > g_dos_buffer_width || h > g_dos_buffer_height ||
         !g_renderer.cw_buffer) {
-        fprintf(stderr,"DOS view %dx%d exceeds its reserved %dx%d canvas\n",
-                w,h,g_dos_buffer_width,g_dos_buffer_height);exit(1);
+        ab3d_fatal("DOS view %dx%d exceeds its reserved %dx%d canvas",
+                   w,h,g_dos_buffer_width,g_dos_buffer_height);
     }
     if (w == g_renderer.width && h == g_renderer.height) return;
     /* Compact rows reuse the full-size reservation. Keep every clip/scratch
@@ -7756,7 +7753,7 @@ void renderer_indexed_wall_palettes_changed(void)
         }
         if(!indexed_wall_palettes[slot]) {
             indexed_wall_palettes[slot]=malloc(1024*sizeof(RendererPixel));
-            if(!indexed_wall_palettes[slot]){fprintf(stderr,"Cannot allocate indexed wall palette\n");exit(1);}
+            if(!indexed_wall_palettes[slot])ab3d_out_of_memory("indexed wall palette",1024*sizeof(RendererPixel));
         }
         for(unsigned c=0;c<1024;c++)indexed_wall_palettes[slot][c]=renderer_pixel_from_be(source+c*2);
     }
@@ -13074,7 +13071,7 @@ void renderer_dos_prepare_gun_cache(void)
     size_t needed=capacity?capacity:1;
     if(needed>g_dos_gun_capacity) {
         uint8_t *pixels=realloc(g_dos_gun_pixels,needed);
-        if(!pixels){fprintf(stderr,"DOS weapon cache %lu-byte reservation failed\n",(unsigned long)needed);exit(1);}
+        if(!pixels)ab3d_out_of_memory("DOS weapon cache",needed);
         g_dos_gun_pixels=pixels;g_dos_gun_capacity=needed;
     }
 #ifdef AB3D_NATIVE_RGB565
@@ -13097,7 +13094,7 @@ static void renderer_dos_draw_gun_cached(GameState *state)
     if(slot!=g_dos_gun_cached_slot) {
         const int sw=GUN_COLS,sh=GUN_LINES;
         if(!g_renderer.gun_ptr || !g_renderer.gun_pal || !g_renderer.gun_wad) {
-            fprintf(stderr,"DOS weapon frame %d allocation/decode failed\n",slot);exit(1);
+            ab3d_fatal("Cannot decode DOS weapon frame %d: weapon assets missing",slot);
         }
         int edge_x[GUN_COLS+1],edge_y[GUN_LINES+1];
         for(int i=0;i<=sw;i++)edge_x[i]=(i*w+sw-1)/sw;
@@ -13165,9 +13162,8 @@ static bool renderer_amiga_prepare_gun_slot(int slot,int w,int h)
         amiga_gun_runs = ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,
                                             (size_t)h * ((GUN_COLS + 1) / 2) * sizeof *amiga_gun_runs);
         if (!amiga_gun_pixels || !amiga_gun_runs) {
-            amiga_report_fast_memory_failure("weapon overlay",!amiga_gun_pixels?(size_t)w*h*2:
+            ab3d_out_of_memory("weapon overlay",!amiga_gun_pixels?(size_t)w*h*2:
                 (size_t)h*((GUN_COLS+1)/2)*sizeof *amiga_gun_runs);
-            exit(1);
         }
     }
     if (slot != amiga_gun_slot) {

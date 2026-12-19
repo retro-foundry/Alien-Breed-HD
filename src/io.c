@@ -71,14 +71,12 @@ static const char *exe_base_path(void)
 
     char *base = SDL_GetBasePath();
     if (!base) {
-        fprintf(stderr, "[IO] FATAL: SDL_GetBasePath failed; cannot resolve executable base path\n");
-        exit(1);
+        ab3d_fatal("[IO] Cannot resolve the game directory: %s", SDL_GetError());
     }
 
     if (snprintf(g_exe_base, sizeof(g_exe_base), "%s", base) >= (int)sizeof(g_exe_base)) {
         SDL_free(base);
-        fprintf(stderr, "[IO] FATAL: executable base path too long\n");
-        exit(1);
+        ab3d_fatal("[IO] FATAL: executable base path too long");
     }
     SDL_free(base);
     return g_exe_base;
@@ -88,8 +86,7 @@ static const char *data_base_path(void)
 {
     if (g_data_base[0]) return g_data_base;
     if (snprintf(g_data_base, sizeof(g_data_base), "%sdata/", exe_base_path()) >= (int)sizeof(g_data_base)) {
-        fprintf(stderr, "[IO] FATAL: executable-local data path too long\n");
-        exit(1);
+        ab3d_fatal("[IO] FATAL: executable-local data path too long");
     }
     return g_data_base;
 }
@@ -120,12 +117,42 @@ void io_make_exe_path(char *buf, size_t bufsize, const char *subpath)
 
 _Noreturn static void io_fatal_missing(const char *what, const char *path)
 {
-    if (path && path[0]) {
-        fprintf(stderr, "[IO] FATAL: missing required %s: %s\n", what, path);
-    } else {
-        fprintf(stderr, "[IO] FATAL: missing required %s\n", what);
+    ab3d_fatal("[IO] Cannot load required %s%s%s.\nCheck the complete game package.",
+               what, path && path[0] ? ": " : "", path ? path : "");
+}
+
+static SbLoadResult io_load_sb_asset(const char *path, uint8_t **data, size_t *size,
+                                    bool required)
+{
+    size_t memory_bytes = 0;
+    SbLoadResult result = sb_load_file_info(path, data, size, &memory_bytes);
+    if (result == SB_LOAD_MEMORY) {
+        if (required) ab3d_out_of_memory(path, memory_bytes);
+        fprintf(stderr, "[SB] Out of memory loading optional asset %s (%lu bytes)\n",
+                path, (unsigned long)memory_bytes);
     }
-    exit(1);
+    return result;
+}
+
+_Noreturn static void io_fatal_sb(const char *what, const char *path, SbLoadResult result)
+{
+    const char *reason = result == SB_LOAD_MISSING ? "File missing" :
+        result == SB_LOAD_READ_ERROR ? "Cannot read file" : "Invalid or truncated file";
+    ab3d_fatal("[IO] %s for %s:\n%s\nCheck the complete game package.", reason, what, path);
+}
+
+static void io_require_size(const char *path, long size, size_t minimum)
+{
+    if (size < 0 || (size_t)size < minimum)
+        ab3d_fatal("[IO] Invalid or truncated file: %s\nExpected at least %lu bytes, got %ld.",
+                   path, (unsigned long)minimum, size);
+}
+
+static void io_read_required(FILE *file, void *data, size_t size, const char *path)
+{
+    if (!data) ab3d_out_of_memory(path, size);
+    if (fread(data, 1, size, file) != size)
+        ab3d_fatal("[IO] Cannot read complete game file: %s", path);
 }
 
 /* -----------------------------------------------------------------------
@@ -794,8 +821,7 @@ int16_t io_load_level_exit_zone(LevelState *level, int level_num, int16_t origin
     FILE *file = fopen(path, "rb");
     if (!file && errno == ENOENT) return original_exit;
     if (!file) {
-        fprintf(stderr, "[IO] FATAL: cannot read level setup: %s (%s)\n", path, strerror(errno));
-        exit(1);
+        ab3d_fatal("[IO] FATAL: cannot read level setup: %s (%s)", path, strerror(errno));
     }
     uint8_t bytes[523]; /* maximum v2 body plus one byte to reject trailing data */
     size_t length = fread(bytes, 1, sizeof(bytes), file);
@@ -803,8 +829,7 @@ int16_t io_load_level_exit_zone(LevelState *level, int level_num, int16_t origin
     fclose(file);
     int16_t zone;
     if (failed || level_apply_setup(level, bytes, length, original_exit, &zone)) {
-        fprintf(stderr, "[IO] FATAL: invalid level setup header/size: %s\n", path);
-        exit(1);
+        ab3d_fatal("[IO] FATAL: invalid level setup header/size: %s", path);
     }
     return zone;
 }
@@ -818,14 +843,15 @@ int io_load_level_data(LevelState *level, int level_num)
 
     uint8_t *data = NULL;
     size_t size = 0;
-    if (sb_load_file(path, &data, &size) == 0 && data) {
+    SbLoadResult result = io_load_sb_asset(path, &data, &size, true);
+    if (result == SB_LOAD_OK && data) {
         level->data = data;
         level->data_byte_count = size;
         printf("[IO] Loaded level data: %s (%zu bytes)\n", path, size);
         return 0;
     }
 
-    io_fatal_missing("level data", path);
+    io_fatal_sb("level data", path, result);
 }
 
 int io_load_level_graphics(LevelState *level, int level_num)
@@ -837,14 +863,15 @@ int io_load_level_graphics(LevelState *level, int level_num)
 
     uint8_t *data = NULL;
     size_t size = 0;
-    if (sb_load_file(path, &data, &size) == 0 && data) {
+    SbLoadResult result = io_load_sb_asset(path, &data, &size, true);
+    if (result == SB_LOAD_OK && data) {
         level->graphics = data;
         level->graphics_byte_count = size;
         printf("[IO] Loaded level graphics: %s (%zu bytes)\n", path, size);
         return 0;
     }
 
-    io_fatal_missing("level graphics", path);
+    io_fatal_sb("level graphics", path, result);
 }
 
 int io_load_level_clips(LevelState *level, int level_num)
@@ -856,14 +883,15 @@ int io_load_level_clips(LevelState *level, int level_num)
 
     uint8_t *data = NULL;
     size_t size = 0;
-    if (sb_load_file(path, &data, &size) == 0 && data) {
+    SbLoadResult result = io_load_sb_asset(path, &data, &size, true);
+    if (result == SB_LOAD_OK && data) {
         level->clips = data;
         level->clips_byte_count = size;
         printf("[IO] Loaded level clips: %s (%zu bytes)\n", path, size);
         return 0;
     }
 
-    io_fatal_missing("level clips", path);
+    io_fatal_sb("level clips", path, result);
 }
 
 static int io_pointer_in_level_data(const LevelState *level,const void *pointer)
@@ -1043,11 +1071,13 @@ void io_load_walls(void)
 
         uint8_t *data = NULL;
         size_t size = 0;
-        if (sb_load_file(path, &data, &size) == 0 && data) {
+        SbLoadResult result = io_load_sb_asset(path, &data, &size, true);
+        if (result == SB_LOAD_OK && data) {
             uint8_t *palette=data;
 #if defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED))
             palette = dos_load_wall(data, size, &size);
 #elif defined(AB3D_AMIGA)
+            io_require_size(path, (long)size, 2050);
             renderer_pixel_prepare_palette(data, size < 2048 ? size : 2048);
 #endif
             g_wall_data[i] = data;
@@ -1075,7 +1105,7 @@ void io_load_walls(void)
             printf("[IO] Wall %2d: %s (%zu bytes)\n", i,
                    wall_texture_table[i].name, size);
         } else {
-            io_fatal_missing("wall texture", path);
+            io_fatal_sb("wall texture", path, result);
         }
     }
 #ifdef AB3D_DOS_INDEXED
@@ -1125,19 +1155,14 @@ void io_load_floor(void)
         long len = ftell(f);
         fseek(f, 0, SEEK_SET);
 
+        io_require_size(path, len, 65536);
         g_floor_tile_data = (uint8_t *)shared_texture_alloc((size_t)len);
+        io_read_required(f, g_floor_tile_data, (size_t)len, path);
 #ifdef AB3D_AMIGA
-                if(!g_floor_tile_data)amiga_report_fast_memory_failure("floor texture",(size_t)len);
+        floor_bytes=len;
 #endif
-        if (g_floor_tile_data) {
-#ifdef AB3D_AMIGA
-            floor_bytes=fread(g_floor_tile_data, 1, (size_t)len, f);
-#else
-            fread(g_floor_tile_data, 1, (size_t)len, f);
-#endif
-            printf("[IO] Floor tile: %ld bytes from %s\n", len, path);
-            g_renderer.floor_tile = g_floor_tile_data;
-        }
+        printf("[IO] Floor tile: %ld bytes from %s\n", len, path);
+        g_renderer.floor_tile = g_floor_tile_data;
         fclose(f);
     } else {
         io_fatal_missing("floor tile", path);
@@ -1159,57 +1184,48 @@ void io_load_floor(void)
         long len = ftell(f);
         fseek(f, 0, SEEK_SET);
 
+        io_require_size(path, len, 7680);
         char *src = (char *)malloc((size_t)len + 1);
-        if (src) {
-            fread(src, 1, (size_t)len, f);
-            src[len] = '\0';
+        if (!src) ab3d_out_of_memory(path, (size_t)len + 1);
+        io_read_required(f, src, (size_t)len, path);
+        src[len] = '\0';
 
-            /* Check if it's assembly source (contains "dc.b") */
-            if (strstr(src, "dc.b")) {
-                /* Parse assembly: each line is " dc.b $XX,$YY" = 2 bytes */
-                int capacity = 8192;
-                g_floor_pal_data = (uint8_t *)malloc((size_t)capacity);
-#ifdef AB3D_AMIGA
-                if(!g_floor_pal_data)amiga_report_fast_memory_failure("floor palette",(size_t)capacity);
-#endif
-                if (g_floor_pal_data) {
-                    int idx = 0;
-                    char *p = src;
-                    while ((p = strstr(p, "dc.b")) != NULL) {
-                        p += 4; /* skip "dc.b" */
-                        unsigned int b1 = 0, b2 = 0;
-                        if (sscanf(p, " $%x,$%x", &b1, &b2) == 2) {
-                            if (idx + 2 <= capacity) {
-                                g_floor_pal_data[idx++] = (uint8_t)b1;
-                                g_floor_pal_data[idx++] = (uint8_t)b2;
-                            }
-                        }
-                    }
-                    printf("[IO] FloorPalScaled: parsed %d bytes from %s\n", idx, path);
-                    renderer_pixel_prepare_palette(g_floor_pal_data, idx);
-                    g_renderer.floor_pal = g_floor_pal_data;
-#ifdef AB3D_AMIGA
-                    floor_pal_bytes=idx;
-#endif
-                }
-            } else {
-                /* Binary file - use directly */
-                g_floor_pal_data = (uint8_t *)malloc((size_t)len);
-#ifdef AB3D_AMIGA
-                if(!g_floor_pal_data)amiga_report_fast_memory_failure("floor palette",(size_t)len);
-#endif
-                if (g_floor_pal_data) {
-                    memcpy(g_floor_pal_data, src, (size_t)len);
-                    renderer_pixel_prepare_palette(g_floor_pal_data, (size_t)len);
-                    printf("[IO] FloorPalScaled: %ld bytes from %s\n", len, path);
-                    g_renderer.floor_pal = g_floor_pal_data;
-#ifdef AB3D_AMIGA
-                    floor_pal_bytes=len;
-#endif
+        /* Check if it's assembly source (contains "dc.b") */
+        if (strstr(src, "dc.b")) {
+            /* Parse assembly: each line is " dc.b $XX,$YY" = 2 bytes */
+            int capacity = 8192;
+            g_floor_pal_data = (uint8_t *)malloc((size_t)capacity);
+            if (!g_floor_pal_data) ab3d_out_of_memory(path, (size_t)capacity);
+            int idx = 0;
+            char *p = src;
+            while ((p = strstr(p, "dc.b")) != NULL) {
+                p += 4; /* skip "dc.b" */
+                unsigned int b1 = 0, b2 = 0;
+                if (sscanf(p, " $%x,$%x", &b1, &b2) == 2 && idx + 2 <= capacity) {
+                    g_floor_pal_data[idx++] = (uint8_t)b1;
+                    g_floor_pal_data[idx++] = (uint8_t)b2;
                 }
             }
-            free(src);
+            io_require_size(path, idx, 7680);
+            printf("[IO] FloorPalScaled: parsed %d bytes from %s\n", idx, path);
+            renderer_pixel_prepare_palette(g_floor_pal_data, idx);
+            g_renderer.floor_pal = g_floor_pal_data;
+#ifdef AB3D_AMIGA
+            floor_pal_bytes=idx;
+#endif
+        } else {
+            /* Binary file - use directly */
+            g_floor_pal_data = (uint8_t *)malloc((size_t)len);
+            if (!g_floor_pal_data) ab3d_out_of_memory(path, (size_t)len);
+            memcpy(g_floor_pal_data, src, (size_t)len);
+            renderer_pixel_prepare_palette(g_floor_pal_data, (size_t)len);
+            printf("[IO] FloorPalScaled: %ld bytes from %s\n", len, path);
+            g_renderer.floor_pal = g_floor_pal_data;
+#ifdef AB3D_AMIGA
+            floor_pal_bytes=len;
+#endif
         }
+        free(src);
         fclose(f);
     } else {
         io_fatal_missing("floor palette (FloorPalScaled)", path);
@@ -1223,22 +1239,14 @@ void io_load_floor(void)
             fseek(f, 0, SEEK_END);
             long len = ftell(f);
             fseek(f, 0, SEEK_SET);
-            if (len > 0) {
-                g_bump_tile_data = (uint8_t *)shared_texture_alloc((size_t)len);
+            io_require_size(path, len, 65536);
+            g_bump_tile_data = (uint8_t *)shared_texture_alloc((size_t)len);
+            io_read_required(f, g_bump_tile_data, (size_t)len, path);
+            g_renderer.bump_tile = g_bump_tile_data;
 #ifdef AB3D_AMIGA
-                if(!g_bump_tile_data)amiga_report_fast_memory_failure("bump texture",(size_t)len);
+            bump_bytes=len;
 #endif
-                if (g_bump_tile_data && fread(g_bump_tile_data, 1, (size_t)len, f) == (size_t)len) {
-                    g_renderer.bump_tile = g_bump_tile_data;
-#ifdef AB3D_AMIGA
-                    bump_bytes=len;
-#endif
-                    printf("[IO] BumpTile: %ld bytes from %s\n", len, path);
-                } else {
-                    shared_texture_free(g_bump_tile_data);
-                    g_bump_tile_data = NULL;
-                }
-            }
+            printf("[IO] BumpTile: %ld bytes from %s\n", len, path);
             fclose(f);
         } else {
             io_fatal_missing("BumpTile", path);
@@ -1253,23 +1261,14 @@ void io_load_floor(void)
             fseek(f, 0, SEEK_END);
             long len = ftell(f);
             fseek(f, 0, SEEK_SET);
-            if (len > 0) {
-                g_smooth_bump_tile_data = (uint8_t *)shared_texture_alloc((size_t)len);
+            io_require_size(path, len, 65536);
+            g_smooth_bump_tile_data = (uint8_t *)shared_texture_alloc((size_t)len);
+            io_read_required(f, g_smooth_bump_tile_data, (size_t)len, path);
+            g_renderer.smooth_bump_tile = g_smooth_bump_tile_data;
 #ifdef AB3D_AMIGA
-                if(!g_smooth_bump_tile_data)amiga_report_fast_memory_failure("smooth bump texture",(size_t)len);
+            smooth_bytes=len;
 #endif
-                if (g_smooth_bump_tile_data &&
-                    fread(g_smooth_bump_tile_data, 1, (size_t)len, f) == (size_t)len) {
-                    g_renderer.smooth_bump_tile = g_smooth_bump_tile_data;
-#ifdef AB3D_AMIGA
-                    smooth_bytes=len;
-#endif
-                    printf("[IO] SmoothBumpTile: %ld bytes from %s\n", len, path);
-                } else {
-                    shared_texture_free(g_smooth_bump_tile_data);
-                    g_smooth_bump_tile_data = NULL;
-                }
-            }
+            printf("[IO] SmoothBumpTile: %ld bytes from %s\n", len, path);
             fclose(f);
         } else {
             io_fatal_missing("SmoothBumpTile", path);
@@ -1284,23 +1283,15 @@ void io_load_floor(void)
             fseek(f, 0, SEEK_END);
             long len = ftell(f);
             fseek(f, 0, SEEK_SET);
-            if (len > 0) {
-                g_bump_pal_data = (uint8_t *)malloc((size_t)len);
+            io_require_size(path, len, 7680);
+            g_bump_pal_data = (uint8_t *)malloc((size_t)len);
+            io_read_required(f, g_bump_pal_data, (size_t)len, path);
+            g_renderer.bump_pal = g_bump_pal_data;
 #ifdef AB3D_AMIGA
-                if(!g_bump_pal_data)amiga_report_fast_memory_failure("bump palette",(size_t)len);
+            bump_pal_bytes=len;
 #endif
-                if (g_bump_pal_data && fread(g_bump_pal_data, 1, (size_t)len, f) == (size_t)len) {
-                    g_renderer.bump_pal = g_bump_pal_data;
-#ifdef AB3D_AMIGA
-                    bump_pal_bytes=len;
-#endif
-                    renderer_pixel_prepare_palette(g_bump_pal_data, (size_t)len);
-                    printf("[IO] BumpPalScaled: %ld bytes from %s\n", len, path);
-                } else {
-                    free(g_bump_pal_data);
-                    g_bump_pal_data = NULL;
-                }
-            }
+            renderer_pixel_prepare_palette(g_bump_pal_data, (size_t)len);
+            printf("[IO] BumpPalScaled: %ld bytes from %s\n", len, path);
             fclose(f);
         } else {
             io_fatal_missing("BumpPalScaled", path);
@@ -1315,24 +1306,15 @@ void io_load_floor(void)
             fseek(f, 0, SEEK_END);
             long len = ftell(f);
             fseek(f, 0, SEEK_SET);
-            if (len > 0) {
-                g_smooth_bump_pal_data = (uint8_t *)malloc((size_t)len);
+            io_require_size(path, len, 7680);
+            g_smooth_bump_pal_data = (uint8_t *)malloc((size_t)len);
+            io_read_required(f, g_smooth_bump_pal_data, (size_t)len, path);
+            g_renderer.smooth_bump_pal = g_smooth_bump_pal_data;
 #ifdef AB3D_AMIGA
-                if(!g_smooth_bump_pal_data)amiga_report_fast_memory_failure("smooth bump palette",(size_t)len);
+            smooth_pal_bytes=len;
 #endif
-                if (g_smooth_bump_pal_data &&
-                    fread(g_smooth_bump_pal_data, 1, (size_t)len, f) == (size_t)len) {
-                    g_renderer.smooth_bump_pal = g_smooth_bump_pal_data;
-#ifdef AB3D_AMIGA
-                    smooth_pal_bytes=len;
-#endif
-                    renderer_pixel_prepare_palette(g_smooth_bump_pal_data, (size_t)len);
-                    printf("[IO] SmoothBumpPalScaled: %ld bytes from %s\n", len, path);
-                } else {
-                    free(g_smooth_bump_pal_data);
-                    g_smooth_bump_pal_data = NULL;
-                }
-            }
+            renderer_pixel_prepare_palette(g_smooth_bump_pal_data, (size_t)len);
+            printf("[IO] SmoothBumpPalScaled: %ld bytes from %s\n", len, path);
             fclose(f);
         } else {
             io_fatal_missing("SmoothBumpPalScaled", path);
@@ -1387,27 +1369,15 @@ void io_load_floor(void)
             uint8_t header[WATER_NATIVE_HEADER_BYTES];
             if(len<0 || fread(header,1,sizeof(header),f)!=sizeof(header) ||
                !water_native_payload_size(header,(size_t)len)) {
-                fprintf(stderr,"[IO] Invalid ABW1 water header/length: %s; rebuild the DOS asset package\n",path);exit(1);
+                ab3d_fatal("[IO] Invalid ABW1 water header/length: %s; rebuild the DOS asset package",path);
             }
             len=WATER_FILE_BYTES;
 #endif
-            if (len > 0) {
-                g_water_file_data = (uint8_t *)shared_texture_alloc((size_t)len);
-#ifdef AB3D_AMIGA
-                if(!g_water_file_data)amiga_report_fast_memory_failure("water texture",(size_t)len);
-#endif
-                if (g_water_file_data && fread(g_water_file_data, 1, (size_t)len, f) == (size_t)len) {
-                    g_water_file_size = (size_t)len;
-                    printf("[IO] WaterFile: %ld bytes from %s\n", len, path);
-                } else {
-                    shared_texture_free(g_water_file_data);
-                    g_water_file_data = NULL;
-                    g_water_file_size = 0;
-#if defined(AB3D_DOS) && defined(AB3D_NATIVE_RGB565)
-                    g_water_source_view=(WaterSourceView){0};
-#endif
-                }
-            }
+            io_require_size(path, len, WATER_FILE_BYTES);
+            g_water_file_data = (uint8_t *)shared_texture_alloc((size_t)len);
+            io_read_required(f, g_water_file_data, (size_t)len, path);
+            g_water_file_size = (size_t)len;
+            printf("[IO] WaterFile: %ld bytes from %s\n", len, path);
             fclose(f);
         } else {
             io_fatal_missing("WaterFile", path);
@@ -1425,21 +1395,11 @@ void io_load_floor(void)
             fseek(f, 0, SEEK_END);
             long len = ftell(f);
             fseek(f, 0, SEEK_SET);
-            if (len > 0) {
-                g_water_brighten_data = (uint8_t *)malloc((size_t)len);
-#ifdef AB3D_AMIGA
-                if(!g_water_brighten_data)amiga_report_fast_memory_failure("water palette",(size_t)len);
-#endif
-                if (g_water_brighten_data &&
-                    fread(g_water_brighten_data, 1, (size_t)len, f) == (size_t)len) {
-                    g_water_brighten_size = (size_t)len;
-                    printf("[IO] OldBrightenFile: %ld bytes from %s\n", len, path);
-                } else {
-                    free(g_water_brighten_data);
-                    g_water_brighten_data = NULL;
-                    g_water_brighten_size = 0;
-                }
-            }
+            io_require_size(path, len, 22u*512u);
+            g_water_brighten_data = (uint8_t *)malloc((size_t)len);
+            io_read_required(f, g_water_brighten_data, (size_t)len, path);
+            g_water_brighten_size = (size_t)len;
+            printf("[IO] OldBrightenFile: %ld bytes from %s\n", len, path);
             fclose(f);
         } else {
             io_fatal_missing("OldBrightenFile", path);
@@ -1548,15 +1508,7 @@ void io_load_sky(void)
     }
 
     g_sky_file_data = (uint8_t *)io_scene_alloc(SCENE_SKY,(size_t)len);
-#ifdef AB3D_AMIGA
-    if(!g_sky_file_data)amiga_report_fast_memory_failure("sky texture",(size_t)len);
-#endif
-    if (!g_sky_file_data || fread(g_sky_file_data, 1, (size_t)len, f) != (size_t)len) {
-        io_scene_free(g_sky_file_data);
-        g_sky_file_data = NULL;
-        fclose(f);
-        io_fatal_missing("sky backfile (read failed)", path);
-    }
+    io_read_required(f, g_sky_file_data, (size_t)len, path);
     fclose(f);
 
     int tw = 432;
@@ -1659,16 +1611,16 @@ static size_t io_dos_sprite_begin(FILE *file,const char *path)
 {
     uint8_t header[SPRITE_NATIVE_HEADER_BYTES];
     if (fseek(file,0,SEEK_END)) {
-        fprintf(stderr,"[IO] Cannot seek native sprite: %s\n",path);exit(1);
+        ab3d_fatal("[IO] Cannot seek native sprite: %s",path);
     }
     long bytes=ftell(file);
     if (bytes<SPRITE_NATIVE_HEADER_BYTES || fseek(file,0,SEEK_SET) ||
         fread(header,1,sizeof(header),file)!=sizeof(header)) {
-        fprintf(stderr,"[IO] Cannot read native sprite header: %s\n",path);exit(1);
+        ab3d_fatal("[IO] Cannot read native sprite header: %s",path);
     }
     size_t payload=sprite_native_payload_size(header,(size_t)bytes);
     if (!payload) {
-        fprintf(stderr,"[IO] Invalid ABS1 sprite header/length: %s; rebuild the DOS asset package\n",path);exit(1);
+        ab3d_fatal("[IO] Invalid ABS1 sprite header/length: %s; rebuild the DOS asset package",path);
     }
     return payload;
 }
@@ -1679,12 +1631,9 @@ static int io_load_dos_sprite(const char *path,uint8_t **out_data,size_t *out_si
     if (!file) return 0;
     size_t bytes=io_dos_sprite_begin(file,path);
     uint8_t *data=malloc(bytes);
-    if (!data) {
-        fprintf(stderr,"[IO] Out of memory loading native sprite %s (%lu bytes)\n",path,(unsigned long)bytes);
-        dos_memory_report("sprite allocation failed");exit(1);
-    }
+    if (!data) ab3d_out_of_memory(path, bytes);
     if (fread(data,1,bytes,file)!=bytes) {
-        fprintf(stderr,"[IO] Native sprite read failed: %s\n",path);exit(1);
+        ab3d_fatal("[IO] Native sprite read failed: %s",path);
     }
     fclose(file);*out_data=data;*out_size=bytes;
     return 1;
@@ -1714,16 +1663,12 @@ void io_load_gun_graphics(void)
         long len = ftell(f);
         fseek(f, 0, SEEK_SET);
 #endif
+        io_require_size(path, len, 1);
         uint8_t *data = (uint8_t *)io_scene_alloc(SCENE_GUN_WAD,(size_t)len);
-        if (data) {
-            if (fread(data, 1, (size_t)len, f) == (size_t)len) {
-                g_renderer.gun_wad = data;
-                g_renderer.gun_wad_size = (size_t)len;
-                printf("[IO] Gun WAD: %ld bytes from %s\n", len, path);
-            } else {
-                io_scene_free(data);
-            }
-        }
+        io_read_required(f, data, (size_t)len, path);
+        g_renderer.gun_wad = data;
+        g_renderer.gun_wad_size = (size_t)len;
+        printf("[IO] Gun WAD: %ld bytes from %s\n", len, path);
         fclose(f);
     } else {
         io_fatal_missing("gun WAD", path);
@@ -1736,13 +1681,10 @@ void io_load_gun_graphics(void)
         fseek(f, 0, SEEK_SET);
         if (len >= (long)GUN_PTR_MIN_SIZE) {
             uint8_t *data = (uint8_t *)io_scene_alloc(SCENE_GUN_PTR,(size_t)len);
-            if (data && fread(data, 1, (size_t)len, f) == (size_t)len) {
-                g_renderer.gun_ptr = data;
-                g_renderer.gun_ptr_size = (size_t)len;
-                printf("[IO] Gun PTR: %ld bytes from %s\n", len, path);
-            } else if (data) {
-                io_scene_free(data);
-            }
+            io_read_required(f, data, (size_t)len, path);
+            g_renderer.gun_ptr = data;
+            g_renderer.gun_ptr_size = (size_t)len;
+            printf("[IO] Gun PTR: %ld bytes from %s\n", len, path);
         } else {
             io_fatal_missing("gun PTR (too small)", path);
         }
@@ -1757,12 +1699,9 @@ void io_load_gun_graphics(void)
     }
     if (f) {
         uint8_t *data = (uint8_t *)io_scene_alloc(SCENE_GUN_PAL,64);
-        if (data && fread(data, 1, 64, f) == 64) {
-            g_renderer.gun_pal = data;
-            printf("[IO] Gun PAL: 64 bytes from %s\n", path);
-        } else if (data) {
-            io_scene_free(data);
-        }
+        io_read_required(f, data, 64, path);
+        g_renderer.gun_pal = data;
+        printf("[IO] Gun PAL: 64 bytes from %s\n", path);
         fclose(f);
     } else {
         io_fatal_missing("gun PAL", path);
@@ -2129,7 +2068,7 @@ static int sprite_slot_required(int slot)
 
 /* Try loading a file from includes/ or pal/ directories. */
 static int load_sprite_file(const char *name, const char *prefix,
-                            uint8_t **out_data, size_t *out_size)
+                            uint8_t **out_data, size_t *out_size, bool required)
 {
     char subpath[256], path[512];
     char stem[256], ext[32];
@@ -2144,14 +2083,14 @@ static int load_sprite_file(const char *name, const char *prefix,
     if (extension && !strcmp(extension,".wad"))
         return io_load_dos_sprite(path,out_data,out_size);
 #endif
-    if (sb_load_file(path, out_data, out_size) == 0 && *out_data && *out_size > 0)
+    if (io_load_sb_asset(path, out_data, out_size, required) == SB_LOAD_OK && *out_data && *out_size > 0)
         return 1;
     {
         char alt[512];
         snprintf(alt, sizeof(alt), "%s", path);
         io_path_filename_to_lower(alt);
         if (strcmp(alt, path) != 0) {
-            if (sb_load_file(alt, out_data, out_size) == 0 && *out_data && *out_size > 0)
+            if (io_load_sb_asset(alt, out_data, out_size, required) == SB_LOAD_OK && *out_data && *out_size > 0)
                 return 1;
         }
     }
@@ -2161,7 +2100,7 @@ static int load_sprite_file(const char *name, const char *prefix,
             *s = (char)toupper((unsigned char)*s);
         snprintf(subpath, sizeof(subpath), "includes/%s.%s", stem, ext);
         make_data_path(path, sizeof(path), subpath);
-        if (sb_load_file(path, out_data, out_size) == 0 && *out_data && *out_size > 0)
+        if (io_load_sb_asset(path, out_data, out_size, required) == SB_LOAD_OK && *out_data && *out_size > 0)
             return 1;
     }
 
@@ -2169,14 +2108,14 @@ static int load_sprite_file(const char *name, const char *prefix,
     if (prefix) {
         snprintf(subpath, sizeof(subpath), "%s/%s", prefix, name);
         make_data_path(path, sizeof(path), subpath);
-        if (sb_load_file(path, out_data, out_size) == 0 && *out_data && *out_size > 0)
+        if (io_load_sb_asset(path, out_data, out_size, required) == SB_LOAD_OK && *out_data && *out_size > 0)
             return 1;
         {
             char alt[512];
             snprintf(alt, sizeof(alt), "%s", path);
             io_path_filename_to_lower(alt);
             if (strcmp(alt, path) != 0) {
-                if (sb_load_file(alt, out_data, out_size) == 0 && *out_data && *out_size > 0)
+                if (io_load_sb_asset(alt, out_data, out_size, required) == SB_LOAD_OK && *out_data && *out_size > 0)
                     return 1;
             }
         }
@@ -2185,7 +2124,7 @@ static int load_sprite_file(const char *name, const char *prefix,
                 *s = (char)toupper((unsigned char)*s);
             snprintf(subpath, sizeof(subpath), "%s/%s.%s", prefix, stem, ext);
             make_data_path(path, sizeof(path), subpath);
-            if (sb_load_file(path, out_data, out_size) == 0 && *out_data && *out_size > 0)
+            if (io_load_sb_asset(path, out_data, out_size, required) == SB_LOAD_OK && *out_data && *out_size > 0)
                 return 1;
         }
     }
@@ -2238,7 +2177,7 @@ void io_load_objects(void)
 #endif
         if (sprite_wad_names[i] && !g_renderer.sprite_wad[i]) {
             uint8_t *data = NULL; size_t sz = 0;
-            if (load_sprite_file(sprite_wad_names[i], NULL, &data, &sz)) {
+            if (load_sprite_file(sprite_wad_names[i], NULL, &data, &sz, sprite_slot_required(i))) {
                 g_sprite_data[i] = data;
                 g_renderer.sprite_wad[i] = data;
                 g_renderer.sprite_wad_size[i] = sz;
@@ -2255,7 +2194,7 @@ void io_load_objects(void)
         /* Load .ptr (column pointer table) */
         if (sprite_ptr_names[i] && !g_renderer.sprite_ptr[i]) {
             uint8_t *data = NULL; size_t sz = 0;
-            if (load_sprite_file(sprite_ptr_names[i], NULL, &data, &sz)) {
+            if (load_sprite_file(sprite_ptr_names[i], NULL, &data, &sz, sprite_slot_required(i))) {
                 g_sprite_ptr_data[i] = data;
                 g_renderer.sprite_ptr[i] = data;
                 g_renderer.sprite_ptr_size[i] = sz;
@@ -2304,7 +2243,7 @@ static int load_first_existing_file(const char *const *candidates,
     for (int i = 0; candidates[i]; i++) {
         uint8_t *data = NULL;
         size_t sz = 0;
-        if (sb_load_file(candidates[i], &data, &sz) == 0 && data && sz > 0) {
+        if (io_load_sb_asset(candidates[i], &data, &sz, true) == SB_LOAD_OK && data && sz > 0) {
             *out_data = data;
             *out_size = sz;
             if (picked_path && picked_path_size)
@@ -2423,11 +2362,8 @@ void io_load_vec_objects(void)
 
         g_vec_data[i] = (uint8_t *)malloc((size_t)sz);
         if (!g_vec_data[i]) {
-#ifdef AB3D_AMIGA
-            amiga_report_fast_memory_failure("3D object data",(size_t)sz);
-#endif
             fclose(f);
-            io_fatal_missing("vector object (out of memory)", path);
+            ab3d_out_of_memory(path,(size_t)sz);
         }
 
         if (fread(g_vec_data[i], 1, (size_t)sz, f) != (size_t)sz) {

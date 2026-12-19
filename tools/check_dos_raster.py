@@ -70,14 +70,15 @@ def main():
         subprocess.run([sys.executable, 'tools/pal_to_header.py', '--pal-dir', str(palettes),
                         '--output', str(run / name), *options], cwd=root, check=True)
     subprocess.run([str(djgpp / 'bin/i586-pc-msdosdjgpp-gcc.exe'), '-march=i486', '-mtune=i486',
-                    '-O2', '-std=c11', '-fomit-frame-pointer', '-fno-strict-aliasing', '-DAB3D_DOS', '-DAB3D_NATIVE_RGB565',
+                    '-O2', '-std=gnu11', '-fomit-frame-pointer', '-fno-strict-aliasing', '-DAB3D_DOS', '-DAB3D_NATIVE_RGB565',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     '-Isrc', '-Isrc/platform/dos', '-I' + str(run),
+                    '-DSDL_MAIN_HANDLED', '-I' + str(Path(deps['sdl']) / 'SDL/include'),
                     '-include', 'src/platform/dos/math_compat.h',
                     'tests/dos_raster.c', 'tests/dos_movement.c', 'src/level.c', 'src/platform/dos/raster_dos.c',
                     'src/renderer_objects.c',
                     'src/platform/dos/sprite_alpha_dos.c',
-                    'src/sprite_palettes.c',
+                    'src/sprite_palettes.c', 'src/logging.c',
                     '-lm', '-lemu', '-o', str(run / 'RASTER.EXE')], cwd=root, env=env, check=True)
     subprocess.run([str(djgpp / 'i586-pc-msdosdjgpp/bin/stubedit.exe'), str(run / 'RASTER.EXE'),
                     'minstack=128K'], env=env, check=True)

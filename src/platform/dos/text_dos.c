@@ -1,5 +1,6 @@
 /* AB3DI.s:PlayTheGame selects TextCop for the original 80-character blurb.
  * Use VGA text memory here; the 4 MB port keeps its gameplay surfaces intact. */
+#include "logging.h"
 #include <SDL.h>
 #include "text_dos.h"
 #include <dpmi.h>
@@ -15,7 +16,7 @@ static int active;
 
 static void text_fail(const char *operation)
 {
-    fprintf(stderr,"fatal: DOS briefing %s: %s\n",operation,SDL_GetError());exit(1);
+    ab3d_fatal("fatal: DOS briefing %s: %s",operation,SDL_GetError());
 }
 
 void dos_text_begin(SDL_Window *window)

@@ -8,6 +8,7 @@
 /* The screen selection happens before renderer allocation. */
 int amiga_select_mode(int *width, int *height);
 void amiga_report_fast_memory_failure(const char *purpose,size_t bytes);
+void amiga_show_fatal_error(const char *message);
 void amiga_apply_settings(GameState *state);
 SDL_Window *amiga_open_auxiliary_window(SDL_Window *game, int min_width, int min_height, const char *purpose);
 void amiga_close_auxiliary_window(SDL_Window *extra, SDL_Window *game);

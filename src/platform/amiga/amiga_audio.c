@@ -7,6 +7,7 @@
 #include "audio_samples.h"
 #include "io.h"
 #include "renderer_alloc.h"
+#include "logging.h"
 #include <devices/audio.h>
 #include <clib/alib_protos.h>
 #include <exec/memory.h>
@@ -39,6 +40,7 @@ static struct SignalSemaphore audio_lock;
 static struct Task *audio_task,*main_task;
 static BYTE wake_bit=-1,ack_bit=-1;
 static bool opened,task_ready,shutdown_requested,music_continuation;
+static const char *task_error;
 static unsigned flush_requested,channels,music_mask,next_slot;
 static unsigned submitted,completed,underruns,errors,effect_starts,effect_replacements;
 static int master=100;
@@ -53,7 +55,15 @@ static bool music_playing,music_loop=true;
 static unsigned le32(const uint8_t *p)
 { return p[0]|((unsigned)p[1]<<8)|((unsigned)p[2]<<16)|((unsigned)p[3]<<24); }
 static void fatal(const char *op,const char *path)
-{ fprintf(stderr,"[PAULA] %s: %s\n",op,path);exit(1); }
+{ ab3d_fatal("[PAULA] %s: %s",op,path); }
+
+static void chip_memory_error(const char *purpose, unsigned bytes)
+{
+    ab3d_fatal("[MEMORY] Insufficient Chip RAM for %s.\nRequested: %u bytes.\n"
+        "Available: %lu KiB. Largest block: %lu KiB.\nFree Chip RAM and try again.",
+        purpose,bytes,(unsigned long)(AvailMem(MEMF_CHIP)/1024),
+        (unsigned long)(AvailMem(MEMF_CHIP|MEMF_LARGEST)/1024));
+}
 
 static void collect_replies(void)
 {
@@ -253,6 +263,12 @@ static void audio_task_entry(void)
         }
     }
     task_ready=opened && dma_music && wake_bit>=0;
+    if(!task_ready) {
+        if(wake_bit<0)task_error="Cannot allocate the Paula task signal";
+        else if(!port || !device)task_error="Cannot allocate audio.device request (out of memory)";
+        else if(!opened)task_error="Cannot open audio.device or acquire Paula channels";
+        else task_error=NULL; /* The DMA allocation failed. */
+    }
     if(task_ready) {
         Signal(main_task,1ul<<ack_bit);
         ULONG mask=(1ul<<wake_bit)|(1ul<<port->mp_SigBit);
@@ -314,8 +330,9 @@ void audio_init(void)
         unsigned bytes=amiga_sfx_sizes[id];
         samples[id].data=AllocMem(bytes,MEMF_CHIP);
         samples[id].length=bytes;
-        if(!samples[id].data || fread(samples[id].data,1,bytes,file)!=bytes)
-            fatal("Load original sample",path);
+        if(!samples[id].data)chip_memory_error(path,bytes);
+        if(fread(samples[id].data,1,bytes,file)!=bytes)
+            fatal("Truncated or unreadable original sample",path);
         fclose(file);
     }
     InitSemaphore(&audio_lock);
@@ -323,9 +340,14 @@ void audio_init(void)
     ack_bit=AllocSignal(-1);
     if(ack_bit<0)fatal("Cannot allocate audio signal","Exec");
     audio_task=CreateTask("AB3D Paula",5,(APTR)audio_task_entry,16384);
-    if(!audio_task)fatal("Cannot start audio task","Exec");
+    if(!audio_task)ab3d_out_of_memory("Paula audio task",16384);
     Wait(1ul<<ack_bit);
-    if(!task_ready)fatal("Unable to allocate native Paula channels or buffers","audio.device");
+    if(!task_ready) {
+        if(!task_error)chip_memory_error("Paula music DMA buffers",MUSIC_SLOTS*2*MUSIC_CHUNK);
+        ab3d_fatal("[PAULA] %s.\nAvailable Chip RAM: %lu KiB (largest block %lu KiB).",
+            task_error,(unsigned long)(AvailMem(MEMF_CHIP)/1024),
+            (unsigned long)(AvailMem(MEMF_CHIP|MEMF_LARGEST)/1024));
+    }
     /* CIA-A PA1 is the active-low audio filter control. Save both the pin
      * state and its direction, and drive the dry setting before enabling
      * the output. Restore both on every normal exit. */
@@ -516,8 +538,7 @@ void audio_load_module(const char *filename)
                 free_music_blocks(data,count);
                 fclose(file);
                 if(read_error)fatal("Cannot read music",path);
-                amiga_report_fast_memory_failure("original title music",bytes);
-                fatal("Insufficient Fast RAM for music",path);
+                ab3d_out_of_memory("original title music",bytes);
             }
             ObtainSemaphore(&audio_lock);
             music=data;music_blocks=count;
@@ -597,14 +618,19 @@ void audio_shutdown(void)
     if(opened)amiga_audio_report();
     audio_unload_module();
     if(audio_task) {
-        SetSignal(0,1ul<<ack_bit);
-        ObtainSemaphore(&audio_lock);
-        shutdown_requested=true;
-        ReleaseSemaphore(&audio_lock);
-        wake_audio();
-        Wait(1ul<<ack_bit);
+        if(task_ready) {
+            SetSignal(0,1ul<<ack_bit);
+            ObtainSemaphore(&audio_lock);
+            shutdown_requested=true;
+            ReleaseSemaphore(&audio_lock);
+            wake_audio();
+            Wait(1ul<<ack_bit);
+        }
         DeleteTask(audio_task);
         audio_task=NULL;
+        task_ready=false;
+    }
+    if(ack_bit>=0) {
         FreeSignal(ack_bit);
         ack_bit=-1;
     }

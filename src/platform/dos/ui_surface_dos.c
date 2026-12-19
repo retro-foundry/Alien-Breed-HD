@@ -150,7 +150,8 @@ void dos_ui_restore_canvas(DosUiRenderer *r)
 DosUiRenderer *dos_ui_create_renderer(SDL_Window *window)
 {
     SDL_Surface *s=SDL_GetWindowSurface(window);
-    if(!s ||
+    if(!s)return NULL; /* Preserve the backend's allocation or video error. */
+    if(
 #ifdef AB3D_DOS_INDEXED
        s->format!=SDL_PIXELFORMAT_INDEX8
 #else

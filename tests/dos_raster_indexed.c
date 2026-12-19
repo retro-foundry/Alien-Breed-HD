@@ -14,6 +14,10 @@ static uint32_t next_value(void)
     return random_state;
 }
 
+/* The shared DDA oracle uses two guarded full-screen surfaces. */
+enum { ORACLE_SURFACE_PIXELS=320*240+16 };
+static RendererPixel oracle_surfaces[2][ORACLE_SURFACE_PIXELS];
+
 #include "dos_sprite_raster_cases.h"
 #include "dos_indexed_world_cases.h"
 

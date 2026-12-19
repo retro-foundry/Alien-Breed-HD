@@ -3,6 +3,7 @@
 #include "renderer_pixel.h"
 #include "amiga_raster.h"
 #include "native_automap.h"
+#include "logging.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -710,7 +711,7 @@ static inline void amiga_map_put(AmigaMapOverlay *map,unsigned offset,unsigned p
             if (capacity>map->pixel_count) capacity=map->pixel_count;
             size_t bytes=(size_t)capacity*sizeof *map->offsets;
             uint32_t *offsets=realloc(map->offsets,bytes);
-            if (!offsets) { amiga_report_fast_memory_failure("automap visible pixels",bytes);exit(1); }
+            if (!offsets) ab3d_out_of_memory("automap visible pixels",bytes);
             map->offsets=offsets;
             map->capacity=capacity;
         }
@@ -754,13 +755,13 @@ static void amiga_prepare_map(SDL_Renderer *r,SDL_Rect view,SDL_Rect area,int co
     if (!map->pens) {
         map->pixel_count=(unsigned)r->window->width*r->window->height;
         map->pens=calloc(map->pixel_count,1);
-        if (!map->pens) { amiga_report_fast_memory_failure("automap pen buffer",map->pixel_count);exit(1); }
+        if (!map->pens) ab3d_out_of_memory("automap pen buffer",map->pixel_count);
     }
     if (count>map->segment_capacity) {
         int capacity=(count+31)&~31;
         size_t bytes=(size_t)capacity*sizeof *map->segments;
         AmigaMapSegment *segments=realloc(map->segments,bytes);
-        if (!segments) { amiga_report_fast_memory_failure("automap segments",bytes);exit(1); }
+        if (!segments) ab3d_out_of_memory("automap segments",bytes);
         map->segments=segments;
         map->segment_capacity=capacity;
     }

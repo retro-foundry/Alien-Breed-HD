@@ -83,18 +83,17 @@ static void setup_game(GameState *state)
 
     io_init();
     if (SDL_Init(SDL_INIT_VIDEO) < 0) {
-        printf("[DISPLAY] SDL_Init failed: %s\n", SDL_GetError());
-        exit(1);
+        ab3d_fatal("[DISPLAY] Cannot initialize video: %s", SDL_GetError());
     }
     settings_load(state);
 #ifdef AB3D_AMIGA
     int width, height;
     int selected = amiga_select_mode(&width, &height);
     if (selected <= 0) {
-        if (selected < 0) fprintf(stderr, "[RTG] %s\n", SDL_GetError());
+        if (selected < 0) ab3d_fatal("[RTG] %s", SDL_GetError());
         SDL_Quit();
         ab3d_log_shutdown();
-        exit(selected < 0 ? 1 : 0);
+        exit(0);
     }
     amiga_apply_settings(state);
 #endif
@@ -206,9 +205,11 @@ static bool verify_amiga_water_filter(GameState *state, GameLoopCtx *ctx)
 int main(int argc, char *argv[])
 {
 #ifdef AB3D_AMIGA
+    ab3d_set_fatal_handler(amiga_show_fatal_error);
     amiga_parse_args(argc, argv);
 #endif
 #ifdef AB3D_DOS
+    ab3d_set_fatal_handler(dos_show_fatal_error);
     dos_platform_bootstrap(argv[0]);
 #endif
     int log_init_ok;

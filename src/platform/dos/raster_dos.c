@@ -1,3 +1,4 @@
+#include "logging.h"
 #include "raster_dos.h"
 #include "sprite_format.h"
 #ifdef AB3D_NATIVE_RGB565
@@ -967,8 +968,7 @@ void dos_raster_floor_edge(int16_t *restrict left, int16_t *restrict right,
 uint8_t *dos_load_wall(uint8_t *data, size_t bytes, size_t *source_bytes)
 {
     if(bytes<DOS_WALL_HEADER_BYTES+8 || memcmp(data,"ABW1",4)) {
-        fprintf(stderr,"Invalid preconverted DOS wall; rebuild the complete DOS package\n");
-        exit(1);
+        ab3d_fatal("Invalid preconverted DOS wall; rebuild the complete DOS package");
     }
     uint32_t native=*(const uint32_t *)(const void *)(data+4);
 #ifdef AB3D_NATIVE_RGB565
@@ -980,10 +980,10 @@ uint8_t *dos_load_wall(uint8_t *data, size_t bytes, size_t *source_bytes)
     uint32_t words=*(const uint32_t *)(const void *)(palette+DOS_WALL_PALETTE_BYTES);
     size_t payload=bytes-8-DOS_WALL_HEADER_BYTES;
     if(native!=expected_native || !words || payload%3 || payload/3!=words) {
-        fprintf(stderr,"Invalid DOS wall format/plane size; rebuild the matching DOS package\n");exit(1);
+        ab3d_fatal("Invalid DOS wall format/plane size; rebuild the matching DOS package");
     }
     for(size_t i=0;i<payload;i++)if(palette[DOS_WALL_HEADER_BYTES+i]>31) {
-        fprintf(stderr,"Invalid DOS wall texel at %lu\n",(unsigned long)i);exit(1);
+        ab3d_fatal("Invalid DOS wall texel at %lu",(unsigned long)i);
     }
     *source_bytes=DOS_WALL_PALETTE_BYTES+(size_t)words*2;
     return palette;

@@ -16,11 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef AB3D_DOS
-#include "platform_dos.h"
-#elif defined(AB3D_AMIGA)
-#include "amiga_platform.h"
-#endif
+#include <errno.h>
 #ifndef AB3D_STANDALONE_TOOL
 #include "logging.h"
 #define printf ab3d_log_printf
@@ -381,8 +377,8 @@ static int decode_p(LH5State *s)
  * Main decompression function
  * ======================================================================= */
 
-size_t sb_decompress(const uint8_t *src, size_t src_len,
-                     uint8_t *dst, size_t dst_len)
+static size_t sb_decode(const uint8_t *src, size_t src_len,
+                        uint8_t *dst, size_t dst_len, size_t *memory_bytes)
 {
     if (!sb_is_compressed(src, src_len))
         return 0;
@@ -394,7 +390,7 @@ size_t sb_decompress(const uint8_t *src, size_t src_len,
 
     /* Allocate decoder state on heap */
     LH5State *s = (LH5State *)calloc(1, sizeof(LH5State));
-    if (!s) return 0;
+    if (!s) { *memory_bytes = sizeof(LH5State); return 0; }
 
     /* Skip 12-byte =SB= header to get to the LH5 compressed bitstream */
     s->inbuf = src + 12;
@@ -448,48 +444,54 @@ size_t sb_decompress(const uint8_t *src, size_t src_len,
     return out_pos;
 }
 
+size_t sb_decompress(const uint8_t *src, size_t src_len,
+                     uint8_t *dst, size_t dst_len)
+{
+    size_t memory_bytes = 0;
+    return sb_decode(src, src_len, dst, dst_len, &memory_bytes);
+}
+
 /* =======================================================================
  * File loading helper
  * ======================================================================= */
 
-int sb_load_file(const char *path, uint8_t **out_data, size_t *out_size)
+SbLoadResult sb_load_file_info(const char *path, uint8_t **out_data, size_t *out_size,
+                               size_t *memory_bytes)
 {
     *out_data = NULL;
     *out_size = 0;
+    *memory_bytes = 0;
 
     FILE *f = fopen(path, "rb");
     if (!f) {
-        printf("[SB] Cannot open: %s\n", path);
-        return -1;
+        if (errno == ENOENT) return SB_LOAD_MISSING;
+        if (errno == ENOMEM) return SB_LOAD_MEMORY;
+        fprintf(stderr, "[SB] Cannot open %s: %s\n", path, strerror(errno));
+        return SB_LOAD_READ_ERROR;
     }
 
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END)) { fclose(f); return SB_LOAD_READ_ERROR; }
     long file_len = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (file_len < 0 || fseek(f, 0, SEEK_SET)) { fclose(f); return SB_LOAD_READ_ERROR; }
 
     if (file_len < 12) {
-        printf("[SB] File too small: %s (%ld bytes)\n", path, file_len);
+        fprintf(stderr, "[SB] File too small: %s (%ld bytes)\n", path, file_len);
         fclose(f);
-        return -1;
+        return SB_LOAD_INVALID;
     }
 
     uint8_t *file_buf = (uint8_t *)malloc((size_t)file_len);
     if (!file_buf) {
-#ifdef AB3D_DOS
-        fprintf(stderr,"[SB] Out of memory loading %s (%ld bytes)\n",path,file_len);
-        dos_memory_report("asset allocation failed");
-#elif defined(AB3D_AMIGA)
-        amiga_report_fast_memory_failure(path,(size_t)file_len);
-#endif
+        *memory_bytes = (size_t)file_len;
         fclose(f);
-        return -1;
+        return SB_LOAD_MEMORY;
     }
 
     if (fread(file_buf, 1, (size_t)file_len, f) != (size_t)file_len) {
-        printf("[SB] Read error: %s\n", path);
+        fprintf(stderr, "[SB] Read error: %s\n", path);
         free(file_buf);
         fclose(f);
-        return -1;
+        return SB_LOAD_READ_ERROR;
     }
     fclose(f);
 
@@ -499,26 +501,30 @@ int sb_load_file(const char *path, uint8_t **out_data, size_t *out_size)
                path, file_len);
         *out_data = file_buf;
         *out_size = (size_t)file_len;
-        return 0;
+        return SB_LOAD_OK;
     }
 
     uint32_t unpacked = sb_unpacked_size(file_buf, (size_t)file_len);
+    if (!unpacked || read_be32(file_buf + 8) != (size_t)file_len - 12) {
+        free(file_buf);
+        fprintf(stderr, "[SB] Invalid compressed file header: %s\n", path);
+        return SB_LOAD_INVALID;
+    }
     uint8_t *dst = (uint8_t *)calloc(1, unpacked);
     if (!dst) {
-#ifdef AB3D_AMIGA
-        amiga_report_fast_memory_failure(path,unpacked);
-#endif
+        *memory_bytes = unpacked;
         free(file_buf);
-        return -1;
+        return SB_LOAD_MEMORY;
     }
 
-    size_t decoded = sb_decompress(file_buf, (size_t)file_len, dst, unpacked);
+    size_t decoded = sb_decode(file_buf, (size_t)file_len, dst, unpacked, memory_bytes);
     free(file_buf);
 
-    if (decoded == 0) {
-        printf("[SB] Decompression failed: %s\n", path);
+    if (decoded != unpacked) {
         free(dst);
-        return -1;
+        if (*memory_bytes) return SB_LOAD_MEMORY;
+        fprintf(stderr, "[SB] Decompression failed: %s\n", path);
+        return SB_LOAD_INVALID;
     }
 
     printf("[SB] Decompressed: %s -> %zu bytes (expected %u)\n",
@@ -526,5 +532,15 @@ int sb_load_file(const char *path, uint8_t **out_data, size_t *out_size)
 
     *out_data = dst;
     *out_size = decoded;
-    return 0;
+    return SB_LOAD_OK;
+}
+
+int sb_load_file(const char *path, uint8_t **out_data, size_t *out_size)
+{
+    size_t memory_bytes = 0;
+    SbLoadResult result = sb_load_file_info(path, out_data, out_size, &memory_bytes);
+    if (result == SB_LOAD_MEMORY)
+        fprintf(stderr, "[SB] Out of memory loading %s (%lu bytes requested)\n",
+                path, (unsigned long)memory_bytes);
+    return result == SB_LOAD_OK ? 0 : -1;
 }

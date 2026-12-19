@@ -22,7 +22,10 @@ def launcher_text(indexed):
     text='@ECHO OFF\nIF "%BLASTER%"=="" SET BLASTER=A220 I7 D1 H5 T6\nCWSDPMI.EXE -s-\nABHD.EXE %1 %2 %3 %4 %5 %6 %7 %8 %9\n'
     if not indexed:
         # DOS_VIDEO_UNAVAILABLE in video_dos.h is the only retry status.
-        text+='IF ERRORLEVEL 87 GOTO END\nIF NOT ERRORLEVEL 86 GOTO END\nECHO No usable high-color mode; starting 256-color VGA.\nCWSDPMI.EXE -s-\nABVGA.EXE --dos-vga %1 %2 %3 %4 %5 %6 %7 %8 %9\n:END\n'
+        text+='IF ERRORLEVEL 87 GOTO FAILED\nIF NOT ERRORLEVEL 86 GOTO CHECK\nECHO No usable high-color mode; starting 256-color VGA.\nCWSDPMI.EXE -s-\nABVGA.EXE --dos-vga %1 %2 %3 %4 %5 %6 %7 %8 %9\n:CHECK\n'
+    # This also covers errors in the DOS extender before the game reaches main.
+    # IF, GOTO and ECHO preserve the executable's ERRORLEVEL.
+    text+='IF NOT ERRORLEVEL 1 GOTO END\n:FAILED\nECHO Alien Breed 3D failed. Check the error above and AB3D.LOG if created.\nECHO Requires a 486, 4 MB RAM and free conventional RAM.\n:END\n'
     return text
 
 

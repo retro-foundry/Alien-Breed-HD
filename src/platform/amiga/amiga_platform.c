@@ -2,6 +2,8 @@
 #include "renderer_pixel.h"
 #include "renderer.h"
 #include "amiga_raster.h"
+#include "audio.h"
+#include "logging.h"
 
 #include <clib/alib_protos.h>
 #include <cybergraphx/cybergraphics.h>
@@ -15,6 +17,7 @@
 #include <libraries/lowlevel.h>
 #include <proto/asl.h>
 #include <proto/cybergraphics.h>
+#include <proto/dos.h>
 #include <proto/exec.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
@@ -175,8 +178,8 @@ size_t SDL_strlcpy(char *dst, const char *src, size_t capacity)
     return n;
 }
 float SDL_sqrtf(float value) { return sqrtf(value); }
-/* Workbench launches have no guaranteed visible console. Report required
- * allocation failures in both the log and an Intuition requester. */
+/* Low-level SDL allocations can be optional. Preserve their diagnostic for
+ * the caller, which reports a fatal error if the allocation is required. */
 void amiga_report_fast_memory_failure(const char *purpose,size_t bytes)
 {
     ULONG free_bytes=AvailMem(MEMF_FAST),largest=AvailMem(MEMF_FAST|MEMF_LARGEST);
@@ -185,34 +188,77 @@ void amiga_report_fast_memory_failure(const char *purpose,size_t bytes)
         "Available: %lu KiB (largest block %lu KiB).\n",
         purpose,needed,(unsigned long)(free_bytes/1024),(unsigned long)(largest/1024));
     fflush(stderr);
-    SDL_SetError("Insufficient Fast RAM for %s (%lu KiB required, %lu KiB largest available)",
-        purpose,needed,(unsigned long)(largest/1024));
-    if(IntuitionBase && !amiga_benchmark_frames) {
-        const char *detail=strrchr(purpose,'/');
-        if(!detail)detail=strrchr(purpose,':');
-        detail=detail?detail+1:purpose;
-        char message[256];
-        snprintf(message,sizeof message,
-            "Insufficient Fast RAM.\n%.37s\nRequired memory: %lu KiB\nAvailable: %lu KiB\nLargest block: %lu KiB\n40 MB used in performance tests.\nFree memory or use a smaller RTG mode.",
-            detail,needed,(unsigned long)(free_bytes/1024),(unsigned long)(largest/1024));
-        struct EasyStruct request={sizeof request,0,(STRPTR)"Alien Breed 3D - Fast RAM",
-            (STRPTR)"%s",(STRPTR)"OK"};
-        ULONG args[]={(ULONG)(uintptr_t)message};
-        EasyRequestArgs(IntuitionBase->ActiveWindow,&request,NULL,args);
+    SDL_SetError("Insufficient Fast RAM for %s.\nRequired: %lu KiB. Available: %lu KiB.\nLargest block: %lu KiB.",
+        purpose,needed,(unsigned long)(free_bytes/1024),(unsigned long)(largest/1024));
+}
+
+void amiga_show_fatal_error(const char *message)
+{
+    /* Release Paula and RTG resources even if startup only partly completed.
+     * This also leaves more memory for the Workbench error requester. */
+    audio_shutdown();
+    SDL_Quit();
+    if (amiga_benchmark_frames) return;
+
+    char text[896], wrapped[1024];
+    snprintf(text, sizeof text, "%s\n\n%s", message, ab3d_log_file_ready() ?
+        "See ab3d.log in the game directory." : "The game log was unavailable.");
+
+    /* Keep requester lines short enough for low-resolution public screens,
+     * including long asset paths with no spaces. */
+    size_t out = 0, column = 0, space = SIZE_MAX;
+    for (const char *p = text; *p && out + 2 < sizeof wrapped; ++p) {
+        if (*p == '\n') { column = 0; space = SIZE_MAX; }
+        else if (column == 38) {
+            if (space != SIZE_MAX) {
+                wrapped[space] = '\n';
+                column = out - space - 1;
+            } else {
+                wrapped[out++] = '\n';
+                column = 0;
+            }
+            space = SIZE_MAX;
+        }
+        if (*p == ' ') {
+            if (!column) continue;
+            space = out;
+        }
+        wrapped[out++] = *p;
+        if (*p != '\n') ++column;
+    }
+    wrapped[out] = 0;
+
+    IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 36);
+    LONG result = -1;
+    if (IntuitionBase) {
+        struct EasyStruct request = {sizeof request, 0, (STRPTR)"Alien Breed 3D - Error",
+            (STRPTR)"%s", (STRPTR)"OK"};
+        ULONG args[] = {(ULONG)(uintptr_t)wrapped};
+        result = EasyRequestArgs(NULL, &request, NULL, args);
+        CloseLibrary((struct Library *)IntuitionBase);
+        IntuitionBase = NULL;
+    }
+    if (result < 0) {
+        BPTR console = Open("CON:0/0/640/180/Alien Breed 3D error/CLOSE/WAIT", MODE_NEWFILE);
+        BPTR output = console ? console : Output();
+        if (output) Write(output, wrapped, strlen(wrapped));
+        if (console) Close(console);
     }
 }
 
 void *SDL_LoadFile(const char *path, size_t *size)
 {
     FILE *file = fopen(path, "rb");
-    if (!file) return NULL;
-    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return NULL; }
+    if (!file) { SDL_SetError("Cannot open %s",path); return NULL; }
+    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); SDL_SetError("Cannot seek %s",path); return NULL; }
     long bytes = ftell(file);
-    if (bytes < 0) { fclose(file); return NULL; }
+    if (bytes < 0) { fclose(file); SDL_SetError("Cannot read size of %s",path); return NULL; }
     rewind(file);
     unsigned char *data = malloc((size_t)bytes + 1);
     if(!data)amiga_report_fast_memory_failure(path,(size_t)bytes+1);
-    if (data && fread(data, 1, (size_t)bytes, file) != (size_t)bytes) { free(data); data = NULL; }
+    if (data && fread(data, 1, (size_t)bytes, file) != (size_t)bytes) {
+        free(data); data = NULL; SDL_SetError("Cannot read %s",path);
+    }
     fclose(file);
     if (data) { data[bytes] = 0; if (size) *size = (size_t)bytes; }
     return data;
@@ -493,7 +539,8 @@ int SDL_Init(Uint32 flags)
     if (!TimerBase) {
         clock_port = CreateMsgPort();
         if (clock_port) clock_request = CreateIORequest(clock_port, sizeof *clock_request);
-        if (!clock_request || OpenDevice(TIMERNAME, UNIT_MICROHZ, &clock_request->tr_node, 0))
+        if (!clock_request) return SDL_SetError("Cannot allocate timer.device request (out of memory)");
+        if (OpenDevice(TIMERNAME, UNIT_MICROHZ, &clock_request->tr_node, 0))
             return SDL_SetError("Cannot open timer.device");
         TimerBase = clock_request->tr_node.io_Device;
         struct EClockVal now;
@@ -506,8 +553,9 @@ int SDL_Init(Uint32 flags)
         if (!GfxBase) GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39);
         if (!CyberGfxBase) CyberGfxBase = OpenLibrary("cybergraphics.library", 40);
         if (p96_copy && !P96Base) P96Base = OpenLibrary("Picasso96API.library", 2);
-        if (!IntuitionBase || !GfxBase || !CyberGfxBase)
-            return SDL_SetError("AmigaOS 3.x and a Picasso96/CyberGraphX RTG driver are required");
+        if (!IntuitionBase) return SDL_SetError("Cannot open intuition.library v39. AmigaOS 3.x is required.");
+        if (!GfxBase) return SDL_SetError("Cannot open graphics.library v39. AmigaOS 3.x is required.");
+        if (!CyberGfxBase) return SDL_SetError("Cannot open cybergraphics.library v40. Install a working Picasso96/CyberGraphX RTG driver.");
     }
     if ((flags & SDL_INIT_GAMECONTROLLER) && !LowLevelBase)
         LowLevelBase = OpenLibrary("lowlevel.library", 40);
@@ -520,6 +568,7 @@ void SDL_QuitSubSystem(Uint32 flags) { initialized &= ~flags; }
 void SDL_Quit(void)
 {
     if (amiga_window) SDL_DestroyWindow(amiga_window);
+    if (amiga_game_window) SDL_DestroyWindow(amiga_game_window);
     if (LowLevelBase) { CloseLibrary(LowLevelBase); LowLevelBase = NULL; }
     if (P96Base) { CloseLibrary(P96Base); P96Base = NULL; }
     if (CyberGfxBase) { CloseLibrary(CyberGfxBase); CyberGfxBase = NULL; }
@@ -563,18 +612,26 @@ int amiga_select_mode(int *width, int *height)
     ULONG total=AvailMem(MEMF_FAST|MEMF_TOTAL),available=AvailMem(MEMF_FAST);
     printf("[MEMORY] Fast RAM: %lu KiB installed, %lu KiB available; 40 MB used in performance tests\n",
         (unsigned long)(total/1024),(unsigned long)(available/1024));
-    if(available<320u*200u*2u) {
-        amiga_report_fast_memory_failure("the smallest RTG framebuffer",320u*200u*2u);
-        return -1;
-    }
+    if(available<320u*200u*2u)
+        ab3d_out_of_memory("the smallest RTG framebuffer",320u*200u*2u);
     if (request_width > 0 && request_height > 0) {
         screen_mode = find_mode(request_width, request_height);
-        if (screen_mode == INVALID_ID) return SDL_SetError("Requested RTG resolution is unavailable");
+        if (screen_mode == INVALID_ID) return SDL_SetError("Requested RTG resolution %dx%d (depth %d, 0=automatic) is unavailable",
+            request_width,request_height,request_depth);
     } else {
         AslBase = OpenLibrary("asl.library", 38);
         if (!AslBase) return SDL_SetError("Cannot open ASL screen mode requester");
         ULONG initial = find_mode(640, 480);
         if (initial == INVALID_ID) initial = find_mode(320, 240);
+        if (initial == INVALID_ID) {
+            for (ULONG id=NextDisplayInfo(INVALID_ID);id!=INVALID_ID;id=NextDisplayInfo(id)) {
+                if (supported_mode(id)) { initial=id; break; }
+            }
+        }
+        if (initial == INVALID_ID) {
+            CloseLibrary(AslBase); AslBase=NULL;
+            return SDL_SetError("No supported 15/16/24/32-bit RTG screen mode is available. Check your RTG driver and modes.");
+        }
         struct Hook filter = {.h_Entry=(HOOKFUNC)HookEntry,.h_SubEntry=(HOOKFUNC)mode_filter};
         struct TagItem tags[] = {
             {ASLSM_TitleText,(ULONG)"Alien Breed 3D - RTG mode"},{ASLSM_PositiveText,(ULONG)"Play"},
@@ -587,9 +644,11 @@ int amiga_select_mode(int *width, int *height)
         };
         struct ScreenModeRequester *req = AllocAslRequest(ASL_ScreenModeRequest, tags);
         int error = 0;
-        if (!req) error = SDL_SetError("Cannot allocate screen requester");
+        if (!req) error = SDL_SetError("Cannot allocate screen requester (out of memory)");
         else {
+            SetIoErr(0);
             if (AslRequest(req,NULL)) screen_mode = req->sm_DisplayID;
+            else if (IoErr()) error = SDL_SetError("RTG screen requester failed (DOS error %ld)",(long)IoErr());
             FreeAslRequest(req);
         }
         CloseLibrary(AslBase); AslBase = NULL;
@@ -687,16 +746,31 @@ SDL_Window *SDL_CreateWindow(const char *title,int x,int y,int width,int height,
 {
     (void)x;(void)y;(void)flags;
     SDL_Window *w=calloc(1,sizeof *w);
-    if (!w) return NULL;
+    if (!w) { amiga_report_fast_memory_failure("RTG window",sizeof *w); return NULL; }
     w->width=width;w->height=height;
     ULONG depth=GetCyberIDAttr(CYBRIDATTR_DEPTH, screen_mode);
+    ULONG screen_error=0;
     w->screen=OpenScreenTags(NULL, SA_DisplayID,screen_mode,SA_Width,width,SA_Height,height,
+        SA_ErrorCode,(ULONG)&screen_error,
         SA_Depth,depth,SA_Type,CUSTOMSCREEN,SA_Quiet,TRUE,SA_ShowTitle,FALSE,SA_Title,(ULONG)title,TAG_DONE);
     if (w->screen) w->window=OpenWindowTags(NULL,WA_CustomScreen,(ULONG)w->screen,
         WA_Left,0,WA_Top,0,WA_Width,width,WA_Height,height,WA_Borderless,TRUE,WA_Activate,TRUE,
         WA_RMBTrap,TRUE,WA_ReportMouse,TRUE,
         WA_IDCMP,IDCMP_RAWKEY|IDCMP_MOUSEMOVE|IDCMP_DELTAMOVE|IDCMP_MOUSEBUTTONS|IDCMP_ACTIVEWINDOW|IDCMP_INACTIVEWINDOW,TAG_DONE);
-    if (!w->window) { SDL_DestroyWindow(w); SDL_SetError("Cannot open selected RTG screen/window");return NULL; }
+    if (!w->window) {
+        bool screen_open=w->screen!=NULL;
+        SDL_DestroyWindow(w);
+        if (screen_error==OSERR_NOCHIPMEM)
+            SDL_SetError("Insufficient Chip RAM for RTG screen (%lu KiB available)",(unsigned long)(AvailMem(MEMF_CHIP)/1024));
+        else if (screen_error==OSERR_NOMEM)
+            SDL_SetError("Insufficient RAM for RTG screen (%lu KiB Fast RAM available)",(unsigned long)(AvailMem(MEMF_FAST)/1024));
+        else if (screen_error==OSERR_NORTGBITMAP)
+            SDL_SetError("Cannot allocate RTG bitmap. Free graphics memory or choose a smaller mode.");
+        else if (screen_open)
+            SDL_SetError("Cannot open RTG window. Free RAM and check the RTG driver.");
+        else SDL_SetError("Cannot open selected RTG screen (Intuition error %lu)",(unsigned long)screen_error);
+        return NULL;
+    }
     w->pointer=AllocMem(6*sizeof(uint16_t),MEMF_CHIP|MEMF_CLEAR);
     allocate_pages(w);
     printf("[RTG] %s, depth %lu\n", w->flip_port?"double-buffered screen":"single-transfer screen",depth);
@@ -951,10 +1025,10 @@ void amiga_show_pixels(SDL_Window *w,const uint16_t *pixels)
     } else {
         if(lock)UnLockBitMap(lock);
         if(!w->upload)w->upload=malloc((size_t)w->width*w->height*4);
-        if(!w->upload){amiga_report_fast_memory_failure("RTG upload buffer",(size_t)w->width*w->height*4);exit(1);}
+        if(!w->upload)ab3d_out_of_memory("RTG upload buffer",(size_t)w->width*w->height*4);
         for(unsigned i=0;i<(unsigned)w->width*w->height;i++)w->upload[i]=rgb888(pixels[i]);
         ULONG written=WritePixelArray(w->upload,0,0,w->width*4,&target,0,0,w->width,w->height,RECTFMT_ARGB);
-        if(written!=(ULONG)w->width*w->height){fprintf(stderr,"RTG frame upload failed\n");exit(1);}
+        if(written!=(ULONG)w->width*w->height){ab3d_fatal("RTG frame upload failed");}
     }
     }
     uint64_t end_copy=measure?SDL_GetPerformanceCounter():0;

@@ -51,8 +51,7 @@ static int32_t b0,b1,b2,a1,a2,filter_x1,filter_x2,filter_y1,filter_y2;
 
 static void fatal(const char *op,const char *path)
 {
-    fprintf(stderr,"[DOS AUDIO] %s: %s (%s)\n",op,path,SDL_GetError());
-    exit(1);
+    ab3d_fatal("[DOS AUDIO] %s: %s (%s)",op,path,SDL_GetError());
 }
 static unsigned le32(const unsigned char *p)
 { return p[0]|((unsigned)p[1]<<8)|((unsigned)p[2]<<16)|((unsigned)p[3]<<24); }
@@ -167,10 +166,10 @@ void audio_init(void)
     int capacity=SDL_DOSSoundBlasterGetAudioBufferSize(device);
     target_bytes=chunk_bytes*3;
     if(chunk_bytes<=0 || target_bytes>capacity)fatal("Invalid buffer sizes","Sound Blaster");
-    mix_buffer=malloc(chunk_bytes);if(!mix_buffer)fatal("Out of memory","mixer chunk");
+    mix_buffer=malloc(chunk_bytes);if(!mix_buffer)ab3d_out_of_memory("mixer chunk",chunk_bytes);
     unsigned mix_frames=(unsigned)chunk_bytes/(spec.channels*(spec.format==SDL_AUDIO_U8?1u:2u));
     mix_sums=malloc((size_t)mix_frames*sizeof(*mix_sums));
-    if(!mix_sums)fatal("Out of memory","mixer accumulator");
+    if(!mix_sums)ab3d_out_of_memory("mixer accumulator",(size_t)mix_frames*sizeof(*mix_sums));
     unsigned lengths[NUM_NAMED_SFX],total=0;
     for(int id=0;id<NUM_NAMED_SFX;id++) {
         char sub[80],path[512];snprintf(sub,sizeof(sub),"sounds/%s",sfx_names[id]);
@@ -182,7 +181,8 @@ void audio_init(void)
         lengths[id]=n;total+=n;
     }
     int segment=__dpmi_allocate_dos_memory((total+15u)/16u,&sample_selector);
-    if(segment<0)fatal("Not enough conventional RAM for original samples","load fewer DOS resident programs");
+    if(segment<0)ab3d_fatal("[DOS AUDIO] Not enough conventional RAM for original samples (%u bytes).\n"
+                           "Load fewer DOS resident programs.",total);
     sample_bank=(unsigned char *)(__djgpp_conventional_base+(unsigned long)segment*16u);
     unsigned offset=0;
     for(int id=0;id<NUM_NAMED_SFX;id++) {
@@ -200,7 +200,7 @@ void audio_init(void)
     /* Same 8007 Hz coefficients as before, prepared by tools/dos_math.py. */
     b0=AB3D_DOS_FILTER_B0;b1=2*b0;b2=b0;
     a1=AB3D_DOS_FILTER_A1;a2=AB3D_DOS_FILTER_A2;
-    SDL_ResumeAudioStreamDevice(stream);
+    if(!SDL_ResumeAudioStreamDevice(stream))fatal("Start playback","Sound Blaster");
     printf("[DOS AUDIO] rate=%d channels=%d chunk=%d target=%d; integer mixing, manual IRQ ring\n",spec.freq,spec.channels,chunk_bytes,target_bytes);
 }
 void audio_begin_frame(void)

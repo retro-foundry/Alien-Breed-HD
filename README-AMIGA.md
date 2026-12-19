@@ -27,6 +27,10 @@ that filter, and on exit it restores the previous system setting.
   resolutions on modern accelerators. A 24 MB test reached the title menu,
   played Level 1 and exited cleanly with reduced wall caches. The 16 MB test
   displayed a clear Fast RAM error when the title recording could not fit.
+- Startup or level-loading failures display an AmigaOS error requester with
+  the cause, including missing files, RTG driver and screen-mode errors, Paula
+  setup and insufficient Fast or Chip RAM. The same diagnostics are written
+  to `ab3d.log` when the game directory is writable.
 - Extract the entire `AB3D-RTG` directory. Double-click the game icon in
   Workbench or run `AB3D-RTG` from the Amiga shell. If necessary, use
   `Protect AB3D-RTG +e`.

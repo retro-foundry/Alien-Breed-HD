@@ -11,6 +11,7 @@ extern int dos_screen_size_check_enabled;
 extern int dos_fixed_test_ticks;
 void dos_platform_init(int argc,char **argv);
 void dos_platform_bootstrap(const char *executable);
+void dos_show_fatal_error(const char *message);
 const char *dos_asset_alias(const char *logical);
 void audio_dos_pump(void);
 void dos_profile_begin(int bucket);

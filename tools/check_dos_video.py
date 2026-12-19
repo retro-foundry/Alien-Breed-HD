@@ -20,9 +20,9 @@ def main():
     with (work/'build.log').open('w') as output:
         subprocess.run([str(djgpp/'bin/i586-pc-msdosdjgpp-gcc.exe'),'-O2','-flto','-fwhole-program',
             '-march=i486','-mtune=i486','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-            '-DAB3D_DOS','-DAB3D_NATIVE_RGB565','-DSDL_MAIN_HANDLED','-Isrc',
+            '-DAB3D_DOS','-DAB3D_NATIVE_RGB565','-DSDL_MAIN_HANDLED','-Isrc','-Isrc/platform/dos',
             '-I'+str(sdl/'SDL/include'),'tests/dos_video.c','src/platform/dos/ui_surface_dos.c',
-            'src/platform/dos/ui_dos.c','src/platform/dos/video_dos.c',
+            'src/platform/dos/ui_dos.c','src/platform/dos/video_dos.c','src/logging.c',
             str(sdl/'SDL-build/libSDL3.a'),'-lm','-lemu','-o',str(work/'VIDEO.EXE')],
             cwd=root,env=env,stdout=output,stderr=subprocess.STDOUT,check=True)
     subprocess.run([str(djgpp/'i586-pc-msdosdjgpp/bin/stubedit.exe'),str(work/'VIDEO.EXE'),'minstack=128K'],check=True)

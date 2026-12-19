@@ -20,9 +20,9 @@ def main():
     env=dict(os.environ,PATH=str(tool/'bin')+os.pathsep+os.environ['PATH'])
     subprocess.run([str(tool/'bin/i586-pc-msdosdjgpp-gcc.exe'),'-march=i486','-mtune=i486',
         '-O2','-std=gnu11','-flto','-fwhole-program','-fomit-frame-pointer','-fno-strict-aliasing',
-        '-DAB3D_DOS','-DAB3D_DOS_INDEXED','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+        '-DAB3D_DOS','-DAB3D_DOS_INDEXED','-DSDL_MAIN_HANDLED','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
         '-Isrc','-Isrc/platform/dos','-I'+str(headers),'-include','src/platform/dos/math_compat.h',
-        'tests/dos_raster_indexed.c','src/platform/dos/raster_dos.c','src/platform/dos/palette_dos.c',
+        'tests/dos_raster_indexed.c','src/platform/dos/raster_dos.c','src/platform/dos/palette_dos.c','src/logging.c',
         '-o',str(run/'INDEXED.EXE')],cwd=root,env=env,check=True)
     subprocess.run([str(tool/'i586-pc-msdosdjgpp/bin/stubedit.exe'),str(run/'INDEXED.EXE'),
                     'minstack=128K'],env=env,check=True)

@@ -206,6 +206,7 @@ static inline SDL_Window *Ab3dDos_CreateWindow(const char *title, int x, int y, 
   ab3d_dos_video_status=1;
   int count=0;
   SDL_DisplayMode **modes=SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(),&count);
+  if(!modes)return NULL;
 #ifdef AB3D_DOS_INDEXED
   const int indexed=1;
 #else

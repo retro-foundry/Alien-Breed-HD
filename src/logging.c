@@ -1,16 +1,23 @@
 /*
  * logging.c - Runtime log sink setup
  *
- * The game runs without a DOS console on Windows and writes logs to
- * ab3d.log beside the executable.
+ * Normal output goes to ab3d.log beside the executable. Native ports also
+ * register a fatal-error display that remains visible after redirection.
  */
 
 #include "logging.h"
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef AB3D_DOS
+#include <dpmi.h>
+#elif defined(AB3D_AMIGA)
+#include <exec/memory.h>
+#include <proto/exec.h>
+#endif
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
 #include <unistd.h>
 #endif
 
@@ -26,6 +33,7 @@ static FILE *g_log_stderr = NULL;
 #endif
 static int g_log_ready = 0;
 static char g_log_path[1024] = "ab3d.log";
+static void (*g_fatal_handler)(const char *message);
 
 static int ab3d_log_is_suppressed(const char *fmt)
 {
@@ -79,8 +87,8 @@ int ab3d_log_init_file(void)
         return 0;
     }
 
-#ifdef AB3D_DOS
-    /* Share the DOS handle's offset so stderr cannot be overwritten by stdout. */
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    /* Share the file handle's offset so teardown cannot overwrite a fatal error. */
     if (dup2(fileno(stdout), fileno(stderr)) < 0) return 0;
     g_log_stderr = stderr;
 #else
@@ -106,6 +114,61 @@ void ab3d_log_shutdown(void)
 const char *ab3d_log_path(void)
 {
     return g_log_path;
+}
+
+int ab3d_log_file_ready(void)
+{
+    return g_log_ready && !ferror(stdout) && !ferror(stderr);
+}
+
+void ab3d_set_fatal_handler(void (*handler)(const char *message))
+{
+    g_fatal_handler = handler;
+}
+
+_Noreturn void ab3d_fatal(const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(stderr, fmt, args);
+    va_end(args);
+    fputc('\n', stderr);
+    ab3d_log_shutdown();
+
+    if (g_fatal_handler) {
+        char message[768];
+        va_start(args, fmt);
+        vsnprintf(message, sizeof(message), fmt, args);
+        va_end(args);
+        void (*handler)(const char *) = g_fatal_handler;
+        g_fatal_handler = NULL;
+        handler(message);
+    }
+    exit(EXIT_FAILURE);
+}
+
+_Noreturn void ab3d_out_of_memory(const char *purpose, size_t bytes)
+{
+    if (!bytes) ab3d_fatal("[MEMORY] Not enough memory for %s.", purpose);
+    unsigned long kib = (unsigned long)(bytes/1024 + (bytes%1024 != 0));
+#ifdef AB3D_AMIGA
+    ab3d_fatal("[MEMORY] Insufficient Fast RAM for %s.\n"
+               "Requested: %lu KiB (%lu bytes).\nAvailable: %lu KiB. Largest block: %lu KiB.\n"
+               "Free Fast RAM or choose a smaller RTG mode.",
+               purpose, kib, (unsigned long)bytes, (unsigned long)(AvailMem(MEMF_FAST)/1024),
+               (unsigned long)(AvailMem(MEMF_FAST|MEMF_LARGEST)/1024));
+#elif defined(AB3D_DOS)
+    __dpmi_free_mem_info info;
+    if (__dpmi_get_free_memory_information(&info) == 0) {
+        ab3d_fatal("[MEMORY] Not enough memory for %s.\nRequested: %lu KiB (%lu bytes).\n"
+                   "DPMI free: %lu KiB. Largest block: %lu KiB.\n"
+                   "Free RAM, use a smaller video mode or add memory.",
+                   purpose, kib, (unsigned long)bytes, info.total_number_of_free_pages*4,
+                   info.largest_available_free_block_in_bytes/1024);
+    }
+#endif
+    ab3d_fatal("[MEMORY] Not enough memory for %s (%lu KiB, %lu bytes requested).",
+               purpose, kib, (unsigned long)bytes);
 }
 
 int ab3d_log_printf(const char *fmt, ...)

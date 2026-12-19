@@ -38,11 +38,46 @@ static unsigned char *asset_banks;
 static int asset_bank_selector=-1;
 static unsigned asset_bank_mask;
 static unsigned scene_mask,scene_offset[4],scene_size[4];
+
+static void dos_console_write(const char *message)
+{
+    __dpmi_regs regs = {0};
+    for (const unsigned char *p = (const unsigned char *)message; *p; ++p) {
+        if (*p == '\n') {
+            regs.x.ax = 0x0e0d; regs.x.bx = 7;
+            __dpmi_int(0x10, &regs);
+        }
+        regs.x.ax = 0x0e00 | *p; regs.x.bx = 7;
+        __dpmi_int(0x10, &regs);
+    }
+}
+
+void dos_show_fatal_error(const char *message)
+{
+    /* SDL restores the video mode and releases the Sound Blaster IRQ first.
+     * Direct console output stays visible even when stdout/stderr are files. */
+    if (SDL_WasInit(0)) SDL_Quit();
+    __dpmi_regs regs = {0};
+    regs.h.ah = 0x0f;
+    __dpmi_int(0x10, &regs);
+    if ((regs.h.al & 0x7f) != 3) {
+        regs.x.ax = 3;
+        __dpmi_int(0x10, &regs);
+    }
+    regs.x.ax = 0x0500;
+    __dpmi_int(0x10, &regs);
+    dos_console_write("\nAlien Breed 3D - Fatal error\n");
+    dos_console_write(message);
+    dos_console_write(ab3d_log_file_ready() ?
+        "\nSee AB3D.LOG in the game directory for details.\n" :
+        "\nThe game log was unavailable.\n");
+}
+
 static void ensure_asset_banks(void)
 {
     if(asset_banks)return;
     int segment=__dpmi_allocate_dos_memory(20480,&asset_bank_selector);
-    if(segment<0){fprintf(stderr,"DOS needs 320 KiB free conventional RAM for resident texture banks\n");exit(1);}
+    if(segment<0){ab3d_fatal("DOS needs 320 KiB free conventional RAM for resident texture banks");}
     asset_banks=(unsigned char *)(__djgpp_conventional_base+(unsigned long)segment*16u);
 }
 static void release_unused_banks(void)
@@ -53,19 +88,19 @@ static void release_unused_banks(void)
 }
 void *dos_shared_asset_alloc(size_t size)
 {
-    if(!size || size>65536u){fprintf(stderr,"DOS shared bank size %lu exceeds 64 KiB\n",(unsigned long)size);exit(1);}
+    if(!size || size>65536u){ab3d_fatal("DOS shared bank size %lu exceeds 64 KiB",(unsigned long)size);}
     ensure_asset_banks();
     for(unsigned i=0;i<4;i++)if(!(asset_bank_mask&(1u<<i))) {
         asset_bank_mask|=1u<<i;return asset_banks+i*65536u;
     }
-    fprintf(stderr,"DOS shared texture banks exhausted\n");exit(1);
+    ab3d_fatal("DOS shared texture banks exhausted");
 }
 void dos_shared_asset_free(void *ptr)
 {
     if(!ptr)return;
     uintptr_t offset=(uintptr_t)ptr-(uintptr_t)asset_banks;
     if(!asset_banks || offset>=262144u || offset%65536u || !(asset_bank_mask&(1u<<(offset/65536u)))) {
-        fprintf(stderr,"DOS invalid shared texture bank free\n");exit(1);
+        ab3d_fatal("DOS invalid shared texture bank free");
     }
     asset_bank_mask&=~(1u<<(offset/65536u));
     release_unused_banks();
@@ -73,7 +108,7 @@ void dos_shared_asset_free(void *ptr)
 void *dos_scene_asset_alloc(unsigned slot,size_t size)
 {
     if(slot>=4 || !size || size>65536u || (scene_mask&(1u<<slot))) {
-        fprintf(stderr,"Invalid DOS scene bank allocation\n");exit(1);
+        ab3d_fatal("Invalid DOS scene bank allocation");
     }
     ensure_asset_banks();
     unsigned start=0,n=((unsigned)size+15u)&~15u;
@@ -84,7 +119,7 @@ void *dos_scene_asset_alloc(unsigned slot,size_t size)
         }
         if(!collision)break;
     }
-    if(start+n>65536u){fprintf(stderr,"DOS sky/gun bank exceeds 64 KiB\n");exit(1);}
+    if(start+n>65536u){ab3d_fatal("DOS sky/gun bank exceeds 64 KiB");}
     scene_mask|=1u<<slot;scene_offset[slot]=start;scene_size[slot]=n;
     return asset_banks+262144u+start;
 }
@@ -94,7 +129,7 @@ void dos_scene_asset_free(void *ptr)
     for(unsigned i=0;i<4;i++)if((scene_mask&(1u<<i)) && ptr==asset_banks+262144u+scene_offset[i]) {
         scene_mask&=~(1u<<i);release_unused_banks();return;
     }
-    fprintf(stderr,"Invalid DOS scene bank free\n");exit(1);
+    ab3d_fatal("Invalid DOS scene bank free");
 }
 #ifdef AB3D_NATIVE_RGB565
 /* Derived water colours have a renderer lifetime, separate from the four
@@ -104,11 +139,11 @@ static int water_lookup_selector=-1;
 void *dos_water_lookup_alloc(size_t bytes)
 {
     if(!bytes || bytes>65536u || water_lookup_memory) {
-        fprintf(stderr,"Invalid DOS water lookup allocation (%lu bytes)\n",(unsigned long)bytes);exit(1);
+        ab3d_fatal("Invalid DOS water lookup allocation (%lu bytes)",(unsigned long)bytes);
     }
     int segment=__dpmi_allocate_dos_memory((bytes+15u)/16u,&water_lookup_selector);
     if(segment<0) {
-        fprintf(stderr,"Native water lookup needs %lu bytes free conventional RAM\n",(unsigned long)bytes);exit(1);
+        ab3d_fatal("Native water lookup needs %lu bytes free conventional RAM",(unsigned long)bytes);
     }
     water_lookup_memory=(void *)(__djgpp_conventional_base+(unsigned long)segment*16u);
     return water_lookup_memory;
@@ -117,7 +152,7 @@ void dos_water_lookup_free(void *ptr)
 {
     if(!ptr)return;
     if(ptr!=water_lookup_memory) {
-        fprintf(stderr,"Invalid DOS water lookup free\n");exit(1);
+        ab3d_fatal("Invalid DOS water lookup free");
     }
     __dpmi_free_dos_memory(water_lookup_selector);
     water_lookup_selector=-1;water_lookup_memory=NULL;
@@ -144,7 +179,7 @@ void dos_platform_bootstrap(const char *executable)
     }
     const size_t heap_size=heap_zone>4096u ? heap_zone-4096u : 0;
     volatile unsigned char *heap=heap_size ? malloc(heap_size) : NULL;
-    if(!heap){dos_memory_report("bootstrap allocation failed");fprintf(stderr,"Cannot reserve the 1.25 MiB DOS game heap\n");exit(1);}
+    if(!heap)ab3d_out_of_memory("the DOS game heap",heap_size ? heap_size : 1280u*1024u);
     heap[0]=0;heap[heap_size-1]=0;
     free((void *)heap);
 
@@ -155,7 +190,7 @@ void dos_platform_bootstrap(const char *executable)
 static void check_key(GameState *state,GameLoopCtx *ctx,SDL_Scancode code)
 {
     if(!Ab3dDos_PushKey(code,true)) {
-        fprintf(stderr,"DOS diagnostic key enqueue failed: %s\n",SDL_GetError());exit(1);
+        ab3d_fatal("DOS diagnostic key enqueue failed: %s",SDL_GetError());
     }
     game_loop_front_menu_tick(state,ctx);
     SDL_Delay(10);game_loop_front_menu_tick(state,ctx);
@@ -455,7 +490,7 @@ void dos_platform_init(int argc,char **argv)
             char *end;
             long count = i+1<argc ? strtol(argv[++i],&end,10) : 0;
             if(count<1 || count>1024 || *end) {
-                fprintf(stderr,"Use --dos-bench 1..1024 [--dos-check]\n");exit(1);
+                ab3d_fatal("Use --dos-bench 1..1024 [--dos-check]");
             }
             dos_benchmark_frames=(int)count;
         }
@@ -466,7 +501,7 @@ void dos_platform_init(int argc,char **argv)
         else if(!strcmp(argv[i],"--dos-vga"))dos_force_vga=1;
     }
     if(dos_benchmark_frames<0 || dos_benchmark_frames>1024 || ((dos_check_enabled || dos_frontend_check_enabled || dos_screen_size_check_enabled) && !dos_benchmark_frames)) {
-        fprintf(stderr,"Use --dos-bench 1..1024 [--dos-check]\n");exit(1);
+        ab3d_fatal("Use --dos-bench 1..1024 [--dos-check]");
     }
     printf("[DOS] 486 target; optional x87; software VESA; i486 instructions and tuning\n");
     printf("[DOS MOUSE] %s\n",mouse && !strcmp(mouse,"0")?

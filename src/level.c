@@ -279,6 +279,8 @@ int level_parse(LevelState *level)
         printf("[LEVEL] Cannot parse - data not loaded\n");
         return -1;
     }
+    if ((level->data_byte_count && level->data_byte_count < 54) ||
+        (level->graphics_byte_count && level->graphics_byte_count < 16)) return -1;
     /* Setup belongs to this geometry load and is applied after parsing. */
     level->draw_group_count = 0;
     level->blast_light[0].active = level->blast_light[1].active = false;
@@ -330,6 +332,11 @@ int level_parse(LevelState *level)
 
     const int num_zones = parsed_zone_slot_count(ld, zone_graph_offset);
     if (num_zones == 0) return -1;
+    if (level->graphics_byte_count &&
+        (16u + (size_t)num_zones*4 > level->graphics_byte_count ||
+         (size_t)zone_graph_offset >= level->graphics_byte_count ||
+         (door_offset > 16 && (size_t)door_offset >= level->graphics_byte_count) ||
+         (lift_offset > 16 && (size_t)lift_offset >= level->graphics_byte_count))) return -1;
     level->num_zone_slots = (int16_t)num_zones;
 
     /* Doors: Amiga format (match standalone). 999 terminator; 18-byte header + variable wall list. */
@@ -412,6 +419,12 @@ int level_parse(LevelState *level)
                     level->door_wall_texture_heights = wall_texture_heights;
                     level->door_wall_list_owned = true;
                 } else {
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+                    ab3d_out_of_memory("level door tables", !buf ? (size_t)(nd+1)*22u :
+                        !wall_list ? (size_t)total_walls*10u :
+                        !wall_offsets ? (size_t)(nd+1)*sizeof(uint32_t) :
+                        (size_t)total_walls*sizeof(int16_t));
+#endif
                     free(wall_texture_heights);
                     free(wall_list);
                     free(wall_offsets);
@@ -516,6 +529,13 @@ int level_parse(LevelState *level)
                     level->lift_initial_positions = initial_positions;
                     level->lift_wall_list_owned = true;
                 } else {
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+                    ab3d_out_of_memory("level lift tables", !buf ? (size_t)(nl+1)*20u :
+                        !initial_positions ? (size_t)nl*sizeof(int32_t) :
+                        !wall_list ? (size_t)total_lift_walls*10u :
+                        !wall_offsets ? (size_t)(nl+1)*sizeof(uint32_t) :
+                        (size_t)total_lift_walls*sizeof(int16_t));
+#endif
                     free(initial_positions);
                     free(wall_texture_heights);
                     free(wall_list);
@@ -1724,8 +1744,7 @@ const uint8_t *level_view_graph_rooms(const LevelState *level, int16_t level_num
     const uint8_t *room = level_get_zone_data_ptr(level, 121);
     if (!room || read_word(room + 48) != 121) return authored;
     if (count >= 256 || !scratch || scratch_size < (count + 1) * 8 + 2) {
-        fprintf(stderr, "[LEVEL] Cannot repair level_m room 124 visibility list: insufficient storage\n");
-        exit(1);
+        ab3d_fatal("[LEVEL] Cannot repair level_m room 124 visibility list: insufficient storage");
     }
     memcpy(scratch, authored, count * 8);
     memcpy(scratch + count * 8, room + 48, 8);

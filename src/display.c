@@ -15,6 +15,7 @@
  * The SDL canvas is created at the base size; letterboxing scales to the drawable area.
  */
 
+#include "logging.h"
 #include "display.h"
 #ifdef AB3D_AMIGA
 #include "amiga_platform.h"
@@ -235,7 +236,7 @@ static SDL_Surface *display_dos_frame_surface(const RendererPixel *src,int w,int
     if(g_dos_frame_pixels[slot]!=src || !frame || frame->w!=w || frame->h!=h) {
         if(frame)SDL_DestroySurface(frame);
         frame=SDL_CreateSurfaceFrom(w,h,DOS_PIXEL_FORMAT,(void *)src,w*DOS_PIXEL_BYTES);
-        if(!frame){fprintf(stderr,"DOS native surface failed: %s\n",SDL_GetError());exit(1);}
+        if(!frame){ab3d_fatal("DOS native surface failed: %s",SDL_GetError());}
 #ifdef AB3D_DOS_INDEXED
         dos_palette_attach(frame);
 #endif
@@ -253,10 +254,10 @@ static void display_dos_copy_cw(const RendererPixel *src,int w,int h,const SDL_R
         && dos_video_color_rank(surface->format)<0
 #endif
         )) {
-        fprintf(stderr,"DOS framebuffer unavailable: %s\n",SDL_GetError());exit(1);
+        ab3d_fatal("DOS framebuffer unavailable: %s",SDL_GetError());
     }
     if(rect->w!=w || rect->h!=h || w>surface->w || h>surface->h) {
-        fprintf(stderr,"DOS requires a 1:1 framebuffer fitting the VESA mode\n");exit(1);
+        ab3d_fatal("DOS requires a 1:1 framebuffer fitting the VESA mode");
     }
 #ifdef AB3D_NATIVE_RGB565
     /* SDL_BlitCopy copies one row at a time. The complete native view is
@@ -266,7 +267,7 @@ static void display_dos_copy_cw(const RendererPixel *src,int w,int h,const SDL_R
         surface->pitch == w * DOS_PIXEL_BYTES && SDL_GetSurfaceClipRect(surface, &clip) &&
         !clip.x && !clip.y && clip.w == w && clip.h == h) {
         if (!SDL_LockSurface(surface)) {
-            fprintf(stderr, "DOS native framebuffer lock failed: %s\n", SDL_GetError()); exit(1);
+            ab3d_fatal("DOS native framebuffer lock failed: %s", SDL_GetError());
         }
         memcpy(surface->pixels, src, (size_t)w * h * DOS_PIXEL_BYTES);
         SDL_UnlockSurface(surface);
@@ -278,7 +279,7 @@ static void display_dos_copy_cw(const RendererPixel *src,int w,int h,const SDL_R
         SDL_GetSurfaceClipRect(surface,&clip) && !clip.x && !clip.y &&
         clip.w==surface->w && clip.h==surface->h) {
         if(!SDL_LockSurface(surface)) {
-            fprintf(stderr,"DOS view framebuffer lock failed: %s\n",SDL_GetError());exit(1);
+            ab3d_fatal("DOS view framebuffer lock failed: %s",SDL_GetError());
         }
         /* Copy the compact view and clear its border in one native pass.
          * Avoid SDL blit descriptors and four separate rectangle fills. */
@@ -309,7 +310,7 @@ static void display_dos_copy_cw(const RendererPixel *src,int w,int h,const SDL_R
     if(g_dos_frame_pixels[slot]!=src || !frame || frame->w!=w || frame->h!=h) {
         if(frame)SDL_DestroySurface(frame);
         frame=SDL_CreateSurfaceFrom(w,h,DOS_PIXEL_FORMAT,(void *)src,w*DOS_PIXEL_BYTES);
-        if(!frame){fprintf(stderr,"DOS native surface failed: %s\n",SDL_GetError());exit(1);}
+        if(!frame){ab3d_fatal("DOS native surface failed: %s",SDL_GetError());}
 #ifdef AB3D_DOS_INDEXED
         dos_palette_attach(frame);
 #endif
@@ -318,7 +319,7 @@ static void display_dos_copy_cw(const RendererPixel *src,int w,int h,const SDL_R
     }
     SDL_Rect dst=*rect;
     if(!SDL_BlitSurface(frame,NULL,surface,&dst)) {
-        fprintf(stderr,"DOS native framebuffer blit failed: %s\n",SDL_GetError());exit(1);
+        ab3d_fatal("DOS native framebuffer blit failed: %s",SDL_GetError());
     }
 }
 #endif
@@ -1731,16 +1732,16 @@ static void display_dos_check_overlay_copy(SDL_Texture *tex,const SDL_Rect *src_
         int w,h;
         if(src_opt){w=src_opt->w;h=src_opt->h;}
         else if(SDL_QueryTexture(tex,NULL,NULL,&w,&h)<0) {
-            fprintf(stderr,"DOS UI texture query failed: %s\n",SDL_GetError());exit(1);
+            ab3d_fatal("DOS UI texture query failed: %s",SDL_GetError());
         }
         if(w!=dst->w || h!=dst->h) {
-            fprintf(stderr,"DOS UI attempted scaling %dx%d to %dx%d\n",w,h,dst->w,dst->h);exit(1);
+            ab3d_fatal("DOS UI attempted scaling %dx%d to %dx%d",w,h,dst->w,dst->h);
         }
         /* Native title artwork is deliberately cropped; controls must fit. */
         if(tex!=g_title_screen_tex && (dst->x<0 || dst->y<0 ||
            dst->x+dst->w>g_present_width || dst->y+dst->h>g_present_height)) {
-            fprintf(stderr,"DOS UI blit outside %dx%d: %d,%d %dx%d\n",
-                g_present_width,g_present_height,dst->x,dst->y,dst->w,dst->h);exit(1);
+            ab3d_fatal("DOS UI blit outside %dx%d: %d,%d %dx%d",
+                g_present_width,g_present_height,dst->x,dst->y,dst->w,dst->h);
         }
     }
 }
@@ -1777,8 +1778,8 @@ static void display_overlay_fill_rect_abs(const SDL_Rect *rect, Uint8 r, Uint8 g
     if (!a) return;
     if(dos_check_enabled && !dos_benchmark_frames && (rect->x<0 || rect->y<0 ||
        rect->x+rect->w>g_present_width || rect->y+rect->h>g_present_height)) {
-        fprintf(stderr,"DOS UI fill outside %dx%d: %d,%d %dx%d\n",
-            g_present_width,g_present_height,rect->x,rect->y,rect->w,rect->h);exit(1);
+        ab3d_fatal("DOS UI fill outside %dx%d: %d,%d %dx%d",
+            g_present_width,g_present_height,rect->x,rect->y,rect->w,rect->h);
     }
     a = 255;
 #endif
@@ -1848,20 +1849,23 @@ static SDL_Texture *display_load_ui_image_asset(const char *rel_path, int *out_w
 #ifdef AB3D_DOS
     char path[1024];unsigned char header[12];
     FILE *file=display_open_asset_file(rel_path,path,sizeof(path),label);
-    if(!file || fread(header,1,12,file)!=12 || memcmp(header,"ABUI",4)) {
-        fprintf(stderr,"Invalid/missing native DOS UI image: %s\n",rel_path);exit(1);
-    }
+    if(!file)ab3d_fatal("Cannot open DOS UI image: %s",path);
+    if(fread(header,1,12,file)!=12 || memcmp(header,"ABUI",4))
+        ab3d_fatal("Invalid DOS UI image header: %s",path);
     unsigned w=header[4]|(header[5]<<8),h=header[6]|(header[7]<<8);
     unsigned flags=header[8]|(header[9]<<8),key=header[10]|(header[11]<<8);
-    if(!w || !h || flags>1){fprintf(stderr,"Invalid DOS UI dimensions/flags: %s\n",rel_path);exit(1);}
+    if(!w || !h || flags>1){ab3d_fatal("Invalid DOS UI dimensions/flags: %s",rel_path);}
+    if(fseek(file,0,SEEK_END) || ftell(file)<12 ||
+       (uint64_t)ftell(file)!=12u+(uint64_t)w*h*2u || fseek(file,12,SEEK_SET))
+        ab3d_fatal("Invalid DOS UI image length: %s",path);
     DosUiImage *image=dos_ui_create_image(w,h,SDL_TEXTUREACCESS_STATIC);
-    if(!image){fprintf(stderr,"Cannot allocate DOS UI image: %s (%s)\n",rel_path,SDL_GetError());exit(1);}
+    if(!image){ab3d_fatal("Cannot allocate DOS UI image: %s (%s)",rel_path,SDL_GetError());}
     for(unsigned y=0;y<h;y++)if(fread((uint8_t *)image->normal->pixels+y*image->normal->pitch,2,w,file)!=w) {
-        fprintf(stderr,"Truncated DOS UI image: %s\n",rel_path);exit(1);
+        ab3d_fatal("Truncated DOS UI image: %s",rel_path);
     }
     if(fgetc(file)!=EOF || ferror(file) || !SDL_SetSurfaceColorKey(image->normal,flags!=0,key) ||
        !SDL_SetSurfaceBlendMode(image->normal,SDL_BLENDMODE_NONE) || !SDL_SetSurfaceRLE(image->normal,false)) {
-        fprintf(stderr,"DOS UI image format/setup failed: %s\n",rel_path);exit(1);
+        ab3d_fatal("DOS UI image format/setup failed: %s",rel_path);
     }
     fclose(file);if(out_w)*out_w=w;if(out_h)*out_h=h;return image;
 #else
@@ -1871,13 +1875,24 @@ static SDL_Texture *display_load_ui_image_asset(const char *rel_path, int *out_w
     if (!g_sdl_ren || !rel_path || !*rel_path) return NULL;
 
     rgba = display_load_png_rgba_asset(rel_path, &w, &h, label);
-    if (!rgba) return NULL;
+    if (!rgba) {
+#ifdef AB3D_AMIGA
+        ab3d_fatal("Cannot load %s: %s (%s)",label,rel_path,
+                   stbi_failure_reason() ? stbi_failure_reason() : "invalid image");
+#else
+        return NULL;
+#endif
+    }
 
     size_t npix = (size_t)w * (size_t)h;
     uint32_t *argb = (uint32_t *)malloc(npix * sizeof(uint32_t));
     if (!argb) {
         stbi_image_free(rgba);
+#ifdef AB3D_AMIGA
+        ab3d_out_of_memory(rel_path, npix * sizeof(uint32_t));
+#else
         return NULL;
+#endif
     }
     for (size_t p = 0; p < npix; p++) {
         unsigned char r = rgba[p * 4 + 0];
@@ -1891,11 +1906,15 @@ static SDL_Texture *display_load_ui_image_asset(const char *rel_path, int *out_w
     SDL_Texture *t = SDL_CreateTexture(g_sdl_ren, SDL_PIXELFORMAT_ARGB8888,
                                        SDL_TEXTUREACCESS_STATIC, w, h);
     if (!t || SDL_UpdateTexture(t, NULL, argb, (int)(w * (int)sizeof(uint32_t))) != 0) {
+#ifdef AB3D_AMIGA
+        ab3d_fatal("Cannot create %s texture: %s (%s)",label,rel_path,SDL_GetError());
+#else
         if (t) SDL_DestroyTexture(t);
         free(argb);
         printf("[DISPLAY] %s: SDL texture failed for %s\n",
                label ? label : "PNG", rel_path);
         return NULL;
+#endif
     }
     free(argb);
 
@@ -1951,35 +1970,28 @@ static uint8_t *display_load_asset_exact(const char *rel_path,
     uint8_t *data;
 
     f = display_open_asset_file(rel_path, path, sizeof(path), label);
-    if (!f) return NULL;
+    if (!f) ab3d_fatal("Cannot open %s: %s",label,path);
 
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);
-        return NULL;
+        ab3d_fatal("Cannot read %s: %s",label,path);
     }
     len = ftell(f);
     if (len < 0 || (size_t)len != expected_size) {
-        printf("[DISPLAY] %s: expected %u bytes, got %ld (%s)\n",
-               label ? label : "asset",
-               (unsigned)expected_size,
-               len,
-               path);
         fclose(f);
-        return NULL;
+        ab3d_fatal("%s: expected %u bytes, got %ld (%s)",label,(unsigned)expected_size,len,path);
     }
     rewind(f);
 
     data = (uint8_t *)malloc(expected_size);
     if (!data) {
         fclose(f);
-        return NULL;
+        ab3d_out_of_memory(path, expected_size);
     }
     if (fread(data, 1, expected_size, f) != expected_size) {
-        printf("[DISPLAY] %s: read failed (%s)\n",
-               label ? label : "asset", path);
         free(data);
         fclose(f);
-        return NULL;
+        ab3d_fatal("Cannot read %s: %s",label,path);
     }
 
     fclose(f);
@@ -2114,10 +2126,12 @@ static void display_title_screen_ensure_loaded(void)
     g_title_screen_load_attempted=1;
     char path[1024];
     FILE *file=display_open_asset_file(DISPLAY_TITLE_RAW_PATH,path,sizeof(path),"title raw");
+    if(!file)ab3d_fatal("Cannot open title artwork: %s",path);
     uint8_t *pal=display_load_asset_exact(DISPLAY_TITLE_PAL_PATH,DISPLAY_TITLE_PAL_BYTES,"title palette");
     uint8_t *plane=malloc(DISPLAY_TITLE_PLANE_BYTES);
+    if(!plane)ab3d_out_of_memory("title bitplane",DISPLAY_TITLE_PLANE_BYTES);
     DosUiImage *title=dos_ui_create_striped_image(DISPLAY_TITLE_W,DISPLAY_TITLE_H);
-    if(!file || !pal || !plane || !title){fprintf(stderr,"Cannot load native DOS title assets\n");exit(1);}
+    if(!title)ab3d_fatal("Cannot allocate DOS title image: %s",SDL_GetError());
     uint16_t colors[1<<DISPLAY_TITLE_PLANES];
     for(unsigned index=0;index<(1u<<DISPLAY_TITLE_PLANES);index++) {
         size_t off=index*DISPLAY_TITLE_PAL_ENTRY_BYTES;
@@ -2130,7 +2144,7 @@ static void display_title_screen_ensure_loaded(void)
      * the final surface, then resolve its indices through the same palette. */
     for(int bit=0;bit<DISPLAY_TITLE_PLANES;bit++) {
         if(fread(plane,1,DISPLAY_TITLE_PLANE_BYTES,file)!=DISPLAY_TITLE_PLANE_BYTES) {
-            fprintf(stderr,"Truncated DOS title plane %d\n",bit);exit(1);
+            ab3d_fatal("Truncated DOS title plane %d",bit);
         }
         for(int y=0;y<DISPLAY_TITLE_H;y++) {
             uint16_t *row=(uint16_t *)((uint8_t *)title->strips[y/16]->pixels+(y%16)*title->strips[y/16]->pitch);
@@ -2142,7 +2156,7 @@ static void display_title_screen_ensure_loaded(void)
         uint16_t *row=(uint16_t *)((uint8_t *)title->strips[y/16]->pixels+(y%16)*title->strips[y/16]->pitch);
         for(int x=0;x<DISPLAY_TITLE_W;x++)row[x]=colors[row[x]];
     }
-    if(fgetc(file)!=EOF || ferror(file)){fprintf(stderr,"DOS title raw size/read mismatch\n");exit(1);}
+    if(fgetc(file)!=EOF || ferror(file)){ab3d_fatal("DOS title raw size/read mismatch");}
     fclose(file);free(plane);free(pal);g_title_screen_tex=title;
 }
 #elif defined(AB3D_AMIGA)
@@ -2153,10 +2167,7 @@ static void display_title_screen_ensure_loaded(void)
     uint8_t *raw = display_load_asset_exact(DISPLAY_TITLE_RAW_PATH, DISPLAY_TITLE_RAW_BYTES, "title raw");
     uint8_t *pal = display_load_asset_exact(DISPLAY_TITLE_PAL_PATH, DISPLAY_TITLE_PAL_BYTES, "title palette");
     uint32_t *pixels = malloc(DISPLAY_TITLE_W * DISPLAY_TITLE_H * sizeof *pixels);
-    if (!raw || !pal || !pixels) {
-        fprintf(stderr, "Cannot load native title assets\n");
-        exit(1);
-    }
+    if (!pixels) ab3d_out_of_memory("title image", DISPLAY_TITLE_W * DISPLAY_TITLE_H * sizeof *pixels);
     uint32_t colors[DISPLAY_TITLE_PAL_COLORS];
     for (unsigned index = 0; index < DISPLAY_TITLE_PAL_COLORS; index++) {
         const uint8_t *c = pal + index * DISPLAY_TITLE_PAL_ENTRY_BYTES;
@@ -2174,8 +2185,7 @@ static void display_title_screen_ensure_loaded(void)
     g_title_screen_tex = SDL_CreateTexture(g_sdl_ren, SDL_PIXELFORMAT_ARGB8888,
                                             SDL_TEXTUREACCESS_STATIC, DISPLAY_TITLE_W, DISPLAY_TITLE_H);
     if (!g_title_screen_tex || SDL_UpdateTexture(g_title_screen_tex, NULL, pixels, DISPLAY_TITLE_W * 4) != 0) {
-        fprintf(stderr, "Cannot create native title texture\n");
-        exit(1);
+        ab3d_fatal("Cannot create native title texture: %s", SDL_GetError());
     }
     SDL_SetTextureBlendMode(g_title_screen_tex, SDL_BLENDMODE_NONE);
     free(pixels);
@@ -2388,8 +2398,13 @@ static void display_ascii_font_ensure_loaded(void)
     if (g_ascii_font_tex &&
         (g_ascii_font_tex_w != DISPLAY_ASCII_COLS * DISPLAY_ASCII_CELL_W ||
          g_ascii_font_tex_h < DISPLAY_ASCII_CELL_H)) {
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        ab3d_fatal("Invalid ASCII font atlas dimensions %dx%d: %s",
+                   g_ascii_font_tex_w,g_ascii_font_tex_h,DISPLAY_ASCII_FONT_PATH);
+#else
         printf("[DISPLAY] ASCII font: unexpected atlas size %dx%d for %s\n",
                g_ascii_font_tex_w, g_ascii_font_tex_h, DISPLAY_ASCII_FONT_PATH);
+#endif
     }
     display_ascii_font_enable_scaling();
 }
@@ -3136,7 +3151,7 @@ static void display_update_letterbox(int win_w, int win_h)
 #ifdef AB3D_DOS
     int dw=rw,dh=rh;
     if(rw>win_w || rh>win_h) {
-        fprintf(stderr,"DOS world %dx%d exceeds native surface %dx%d\n",rw,rh,win_w,win_h);exit(1);
+        ab3d_fatal("DOS world %dx%d exceeds native surface %dx%d",rw,rh,win_w,win_h);
     }
     printf("[DOS VIDEO] render %dx%d; native %s SDL surface; 1:1 viewport\n",rw,rh,
 #ifdef AB3D_DOS_INDEXED
@@ -3178,7 +3193,7 @@ static void display_update_letterbox(int win_w, int win_h)
 __attribute__((cold)) void display_dos_set_screen_size(GameState *state, int percent)
 {
     if (!state || !g_sdl_ren || !dos_screen_size_valid(percent)) {
-        fprintf(stderr,"Cannot select DOS screen size %d\n",percent);exit(1);
+        ab3d_fatal("Cannot select DOS screen size %d",percent);
     }
     /* Keep projection based on the physical mode, not an older INI or a
      * previously reduced view. Shared assets are prepared at 100% first. */
@@ -3508,7 +3523,7 @@ void display_init(GameState *state)
     if (base_rh < 80) base_rh = 80;
     if (supersampling < 1) supersampling = 1;
 #ifdef AB3D_DOS
-    if(supersampling!=1){fprintf(stderr,"DOS 1:1 rendering requires supersampling=1\n");exit(1);}
+    if(supersampling!=1){ab3d_fatal("DOS 1:1 rendering requires supersampling=1");}
 #endif
     if (supersampling > 4) supersampling = 4;
 
@@ -3680,14 +3695,19 @@ void display_init(GameState *state)
         window_flags
     );
     if (!g_window) {
-        printf("[DISPLAY] SDL_CreateWindow failed: %s\n", SDL_GetError());
 #ifdef AB3D_DOS
-        int status=ab3d_dos_video_status;
-        SDL_Quit();
-        exit(status);
-#elif defined(AB3D_AMIGA)
-        SDL_Quit();
-        exit(1);
+        if (ab3d_dos_video_status == DOS_VIDEO_UNAVAILABLE) {
+            const char *message = "No usable high-color video mode. Run ABHD.BAT for 256-color VGA.";
+            fprintf(stderr, "[DISPLAY] %s\n", message);
+            ab3d_log_shutdown();
+            dos_show_fatal_error(message);
+            exit(DOS_VIDEO_UNAVAILABLE);
+        }
+#endif
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        ab3d_fatal("[DISPLAY] Cannot open video mode %dx%d: %s",window_w,window_h,SDL_GetError());
+#else
+        printf("[DISPLAY] SDL_CreateWindow failed: %s\n", SDL_GetError());
 #endif
         return;
     }
@@ -3696,7 +3716,7 @@ void display_init(GameState *state)
     /* Render the entire selected video mode behind the HUD, as requested.
      * Choose it before allocating buffers; no centered 200-line subview. */
     if(window_w>RENDER_INTERNAL_MAX_DIM || window_h>RENDER_INTERNAL_MAX_DIM) {
-        fprintf(stderr,"DOS native mode %dx%d exceeds renderer limit %d\n",window_w,window_h,RENDER_INTERNAL_MAX_DIM);exit(1);
+        ab3d_fatal("DOS native mode %dx%d exceeds renderer limit %d",window_w,window_h,RENDER_INTERNAL_MAX_DIM);
     }
     rw=window_w;rh=window_h;
     g_internal_w=rw;g_internal_h=rh;
@@ -3745,10 +3765,10 @@ void display_init(GameState *state)
                (selected_hint[0] != '\0') ? selected_hint : "auto");
     }
     if (!g_sdl_ren) {
-        printf("[DISPLAY] SDL_CreateRenderer failed: %s\n", SDL_GetError());
 #if defined(AB3D_DOS) || defined(AB3D_AMIGA)
-        SDL_Quit();
-        exit(1);
+        ab3d_fatal("[DISPLAY] Cannot initialize renderer: %s", SDL_GetError());
+#else
+        printf("[DISPLAY] SDL_CreateRenderer failed: %s\n", SDL_GetError());
 #endif
         return;
     }
@@ -4925,20 +4945,18 @@ static SDL_Texture *display_bar_hud_texture(int kind, int width, int height)
     size_t size = 0;
     Uint8 *strip = (Uint8 *)SDL_LoadFile(path, &size);
     if (!strip || size != 512) {
-        fprintf(stderr, "[DISPLAY] HUD strip %s: expected 512 bytes, got %zu (%s)\n",
-                path, size, SDL_GetError());
         SDL_free(strip);
-        exit(1);
+        ab3d_fatal("[DISPLAY] HUD strip %s: expected 512 bytes, got %zu (%s)",
+                   path, size, SDL_GetError());
     }
     io_make_data_path(path, sizeof(path), "pal/HealthPal");
     size_t palette_size = 0;
     Uint8 *palette = (Uint8 *)SDL_LoadFile(path, &palette_size);
     if (!palette || palette_size != 160) {
-        fprintf(stderr, "[DISPLAY] HUD palette %s: expected 160 bytes, got %zu (%s)\n",
-                path, palette_size, SDL_GetError());
         SDL_free(strip);
         SDL_free(palette);
-        exit(1);
+        ab3d_fatal("[DISPLAY] HUD palette %s: expected 160 bytes, got %zu (%s)",
+                   path, palette_size, SDL_GetError());
     }
     uint32_t pixels[8 * 128];
     for (int y = 0; y < 128; y++) {
@@ -4981,10 +4999,7 @@ static SDL_Texture *display_bar_hud_texture(int kind, int width, int height)
      * the bottom at display resolution, avoiding resampling as values drain. */
     int source_h = kind ? 63 * 2 : PLAYER_MAX_ENERGY;
     uint32_t *scaled = malloc((size_t)width * height * sizeof(*scaled));
-    if (!scaled) {
-        fprintf(stderr, "[DISPLAY] Cannot allocate prescaled HUD bar\n");
-        exit(1);
-    }
+    if (!scaled) ab3d_out_of_memory("prescaled HUD bar", (size_t)width*height*sizeof(*scaled));
     for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++)
             scaled[y * width + x] = display_hud_bar_sample(pixels, source_h,
@@ -4994,8 +5009,7 @@ static SDL_Texture *display_bar_hud_texture(int kind, int width, int height)
     SDL_Texture *tex = SDL_CreateTexture(g_sdl_ren, SDL_PIXELFORMAT_ARGB8888,
                                          SDL_TEXTUREACCESS_STATIC, width, height);
     if (!tex || SDL_UpdateTexture(tex, NULL, upload, width * sizeof(uint32_t)) != 0) {
-        fprintf(stderr, "[DISPLAY] Cannot upload HUD bar: %s\n", SDL_GetError());
-        exit(1);
+        ab3d_fatal("[DISPLAY] Cannot upload HUD bar: %s", SDL_GetError());
     }
 #ifdef AB3D_AMIGA
     free(scaled);
@@ -5101,7 +5115,7 @@ static void display_hit_flash_overlay(const GameState *state)
     if (hit > 0xF00) hit = 0xF00;
 #ifdef AB3D_DOS
     if(!dos_ui_tint(g_sdl_ren,&g_present_dst_rect,255,0,0,(unsigned)(hit*88/0xF00))) {
-        fprintf(stderr,"DOS hit flash failed: %s\n",SDL_GetError());exit(1);
+        ab3d_fatal("DOS hit flash failed: %s",SDL_GetError());
     }
 #else
     /* Original hitcol red pulse, adapted to a borderless view. */
@@ -5227,7 +5241,7 @@ static void display_automap_sdl_overlay(GameState *state)
         unsigned char *scratch=realloc(g_dos_map_scratch,(size_t)wanted*(4*sizeof(int)+sizeof(uint16_t)));
         if(!scratch && dos_ui_release_hud_blits())
             scratch=realloc(g_dos_map_scratch,(size_t)wanted*(4*sizeof(int)+sizeof(uint16_t)));
-        if(!scratch){fprintf(stderr,"Cannot allocate DOS map segments\n");exit(1);}
+        if(!scratch){ab3d_fatal("Cannot allocate DOS map segments");}
         g_dos_map_scratch=scratch;g_dos_map_capacity=wanted;
     }
     int *s_ix0=(int *)g_dos_map_scratch,*s_iy0=s_ix0+g_dos_map_capacity;
@@ -5255,7 +5269,7 @@ static void display_automap_sdl_overlay(GameState *state)
     amiga_draw_automap(g_sdl_ren,&g_present_dst_rect,n,s_ix0,s_iy0,s_ix1,s_iy1,s_c12);
 #elif defined(AB3D_DOS)
     if (dos_ui_draw_automap(g_sdl_ren,&g_present_dst_rect,n,s_ix0,s_iy0,s_ix1,s_iy1,s_c12)<0) {
-        fprintf(stderr,"DOS automap draw failed: %s\n",SDL_GetError());exit(1);
+        ab3d_fatal("DOS automap draw failed: %s",SDL_GetError());
     }
 #else
 #if SDL_VERSION_ATLEAST(2, 0, 14)
@@ -5560,7 +5574,7 @@ void display_dos_check_gun_frames(GameState *state)
         ) ||
        surface->w<renderer_get_width() || surface->h<renderer_get_height() ||
        !SDL_LockSurface(surface)) {
-        fprintf(stderr,"DOS weapon comparison surface unavailable: %s\n",SDL_GetError());exit(1);
+        ab3d_fatal("DOS weapon comparison surface unavailable: %s",SDL_GetError());
     }
     renderer_dos_check_gun_frames(state,surface->pixels,surface->pitch/DOS_PIXEL_BYTES);
     SDL_UnlockSurface(surface);
@@ -5578,7 +5592,7 @@ void display_dos_prepare_gameplay_ui(GameState *state)
     g_key_hud_tex_tag=renderer_key_sprite_hud_cache_tag(state);
     for(int i=0;i<4;i++) {
         SDL_Texture *key=display_key_hud_texture_for_frame(i);
-        if(!key){fprintf(stderr,"DOS key frame %d preparation failed: %s\n",i,SDL_GetError());exit(1);}
+        if(!key){ab3d_fatal("DOS key frame %d preparation failed: %s",i,SDL_GetError());}
         dos_ui_prepare_grey_image(key);
     }
 #ifndef AB3D_DOS_INDEXED
@@ -5836,7 +5850,7 @@ static void display_present_cw_frame(GameState *state)
 #ifdef AB3D_DOS
         if(!dos_ui_tint(g_sdl_ren,&g_present_dst_rect,g_screen_tint_r,g_screen_tint_g,
                        g_screen_tint_b,g_screen_tint_a)) {
-            fprintf(stderr,"DOS screen tint failed: %s\n",SDL_GetError());exit(1);
+            ab3d_fatal("DOS screen tint failed: %s",SDL_GetError());
         }
 #else
         if (g_gl_unpack_ok && g_gl_hud_ok) {

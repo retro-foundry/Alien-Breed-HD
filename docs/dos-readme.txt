@@ -11,7 +11,8 @@ the included software coprocessor emulator automatically. No extra file is neede
 
 ABHD.EXE runs the high-color version directly; ABVGA.EXE --dos-vga forces VGA.
 Only one executable runs at a time. The launcher switches only when no usable
-high-color mode exists; other errors are left visible in ab3d.log.
+high-color mode exists. Startup failures return to the DOS text screen with
+the reason and record details in AB3D.LOG.
 
 Unzip the entire package into a writable directory, then run ABHD.BAT.
 When updating, keep the program files and DATA from the same package.
@@ -71,7 +72,9 @@ identical raw data to reduce loading memory and CPU work. Save payloads are vali
 streamed into the reloaded level, without staging another level in RAM.
 Supersampling must remain 1. Gamepads are not included in the DOS build.
 
-Startup errors and diagnostics are recorded in AB3D.LOG. This is an initial
+Startup errors identify missing or invalid game files, memory allocations,
+video modes and Sound Blaster setup. If an error occurs before the game can
+write its log, ABHD.BAT still reports a failed launch. This is an initial
 DOS port, tested in DOSBox 486 mode; real hardware performance still needs
 measurement. Fixed-cycle emulator results and build instructions are in the
 source repository's docs/dos-build.md.
