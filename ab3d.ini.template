@@ -46,6 +46,10 @@ mouse_look=1
 # Options menu: Invert Mouse. 1 = invert mouse-look Y when mouse_look=1.
 mouse_look_invert_y=0
 
+# Amiga RTG and DOS Options menu: Mouse Sensitivity.
+# 100 = original mouse movement, range 10..400 percent.
+mouse_sensitivity=100
+
 # Options menu: Gamepad Turn.
 # Gamepad right-stick turn/look speed.
 # 100 = previous speed, 200 = twice as fast.

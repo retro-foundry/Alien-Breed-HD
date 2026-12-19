@@ -12,6 +12,7 @@ int main(void)
     game_state_init(&state);
     assert(state.cfg_run_speed==130);
     assert(state.cfg_dos_screen_size==100);
+    assert(state.cfg_mouse_sensitivity==MOUSE_SENSITIVITY_PERCENT_DEFAULT);
     strcpy(g_menu_options_save_path,"/test.ini");
     FILE *f=fopen("/test.ini","wb");
     assert(f);
@@ -63,4 +64,27 @@ int main(void)
     state.cfg_dos_screen_size=0;apply_runtime_constraints(&state);
     assert(state.cfg_dos_screen_size==100);
     puts("PASS: DOS screen-size defaults, all four INI values, no duplicate keys, native VGA geometry and adjustment bounds");
+
+    for(int sensitivity=MOUSE_SENSITIVITY_PERCENT_MIN;
+        sensitivity<=MOUSE_SENSITIVITY_PERCENT_MAX;
+        sensitivity+=MOUSE_SENSITIVITY_PERCENT_STEP) {
+        state.cfg_mouse_sensitivity=(int16_t)sensitivity;
+        settings_save_menu_options(&state);
+        GameState loaded={0};parse_file(&loaded,"/test.ini");
+        assert(loaded.cfg_mouse_sensitivity==sensitivity && loaded.cfg_start_level==7);
+        char text[4096]={0};f=fopen("/test.ini","rb");assert(f);
+        fread(text,1,sizeof(text)-1,f);fclose(f);
+        char *key=strstr(text,"mouse_sensitivity=");
+        assert(key && !strstr(key+1,"mouse_sensitivity="));
+    }
+    state.cfg_mouse_sensitivity=75;
+    char too_low[]="mouse_sensitivity=9",too_high[]="mouse_sensitivity=401";
+    char malformed[]="mouse_sensitivity=100oops";
+    apply_line(&state,too_low);apply_line(&state,too_high);apply_line(&state,malformed);
+    assert(state.cfg_mouse_sensitivity==75);
+    char commented[]="mouse_sensitivity=125 # custom";
+    apply_line(&state,commented);assert(state.cfg_mouse_sensitivity==125);
+    state.cfg_mouse_sensitivity=0;apply_runtime_constraints(&state);
+    assert(state.cfg_mouse_sensitivity==MOUSE_SENSITIVITY_PERCENT_DEFAULT);
+    puts("PASS: native mouse sensitivity default, complete INI range, updates and invalid values");
 }

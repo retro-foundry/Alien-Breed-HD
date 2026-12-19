@@ -21,6 +21,10 @@
 #define RUN_SPEED_PERCENT_MAX 200
 #define RUN_SPEED_PERCENT_DEFAULT 130
 #define RUN_SPEED_PERCENT_STEP 10
+#define MOUSE_SENSITIVITY_PERCENT_MIN 10
+#define MOUSE_SENSITIVITY_PERCENT_MAX 400
+#define MOUSE_SENSITIVITY_PERCENT_DEFAULT 100
+#define MOUSE_SENSITIVITY_PERCENT_STEP 10
 
 /* -----------------------------------------------------------------------
  * Player state
@@ -418,6 +422,7 @@ typedef struct {
     /* Append preferences so earlier full-save GameState fields keep their offsets. */
     int16_t         cfg_run_speed; /* Percentage of original Amiga running speed. */
     int16_t         cfg_dos_screen_size; /* DOS 3D view percentage; HUD stays native. */
+    int16_t         cfg_mouse_sensitivity; /* Native mouse movement percentage. */
 
 } GameState;
 

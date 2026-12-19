@@ -208,6 +208,7 @@ static int settings_write_menu_options_line(FILE *out,
                                             const GameState *state,
                                             int *saw_mouse_look,
                                             int *saw_invert_mouse,
+                                            int *saw_mouse_sensitivity,
                                             int *saw_show_fps,
                                             int *saw_volume,
                                             int *saw_crosshair,
@@ -232,6 +233,11 @@ static int settings_write_menu_options_line(FILE *out,
         *saw_invert_mouse = 1;
         return fprintf(out, "mouse_look_invert_y=%d\n",
                        state->cfg_mouse_look_invert_y ? 1 : 0) >= 0;
+    }
+    if (strcmp(key, "mouse_sensitivity") == 0) {
+        *saw_mouse_sensitivity = 1;
+        return fprintf(out, "mouse_sensitivity=%d\n",
+                       (int)state->cfg_mouse_sensitivity) >= 0;
     }
     if (strcmp(key, "show_fps") == 0 || strcmp(key, "fps_counter") == 0) {
         *saw_show_fps = 1;
@@ -285,6 +291,7 @@ static int settings_append_missing_menu_options(FILE *out,
                                                 const GameState *state,
                                                 int saw_mouse_look,
                                                 int saw_invert_mouse,
+                                                int saw_mouse_sensitivity,
                                                 int saw_show_fps,
                                                 int saw_volume,
                                                 int saw_crosshair,
@@ -294,7 +301,7 @@ static int settings_append_missing_menu_options(FILE *out,
                                                 int saw_run_speed,
                                                 int saw_dos_screen_size)
 {
-    if (saw_mouse_look && saw_invert_mouse && saw_show_fps && saw_volume &&
+    if (saw_mouse_look && saw_invert_mouse && saw_mouse_sensitivity && saw_show_fps && saw_volume &&
         saw_crosshair && saw_gamepad_look_speed && saw_run_default && saw_hud_bars && saw_run_speed && saw_dos_screen_size) {
         return 1;
     }
@@ -308,6 +315,11 @@ static int settings_append_missing_menu_options(FILE *out,
     if (!saw_invert_mouse &&
         fprintf(out, "mouse_look_invert_y=%d\n",
                 state->cfg_mouse_look_invert_y ? 1 : 0) < 0) {
+        return 0;
+    }
+    if (!saw_mouse_sensitivity &&
+        fprintf(out, "mouse_sensitivity=%d\n",
+                (int)state->cfg_mouse_sensitivity) < 0) {
         return 0;
     }
     if (!saw_show_fps &&
@@ -354,6 +366,7 @@ static void settings_save_menu_options_to_ini(const GameState *state)
     char line[1024];
     int saw_mouse_look = 0;
     int saw_invert_mouse = 0;
+    int saw_mouse_sensitivity = 0;
     int saw_show_fps = 0;
     int saw_volume = 0;
     int saw_crosshair = 0;
@@ -407,6 +420,7 @@ static void settings_save_menu_options_to_ini(const GameState *state)
             if (!settings_write_menu_options_line(out, line, state,
                                                   &saw_mouse_look,
                                                   &saw_invert_mouse,
+                                                  &saw_mouse_sensitivity,
                                                   &saw_show_fps,
                                                   &saw_volume,
                                                   &saw_crosshair,
@@ -427,6 +441,7 @@ static void settings_save_menu_options_to_ini(const GameState *state)
         ok = settings_append_missing_menu_options(out, state,
                                                   saw_mouse_look,
                                                   saw_invert_mouse,
+                                                  saw_mouse_sensitivity,
                                                   saw_show_fps,
                                                   saw_volume,
                                                   saw_crosshair,
@@ -608,6 +623,18 @@ static void apply_line(GameState *state, char *line)
         state->cfg_mouse_look = parse_bool(val) ? true : false;
     } else if (strcmp(key, "mouse_look_invert_y") == 0) {
         state->cfg_mouse_look_invert_y = parse_bool(val) ? true : false;
+    } else if (strcmp(key, "mouse_sensitivity") == 0) {
+        char *end;
+        long n = strtol(val, &end, 10);
+        bool have_number = end != val;
+        while (isspace((unsigned char)*end)) end++;
+        if (have_number && (*end == '\0' || *end == '#' || *end == ';') &&
+            n >= MOUSE_SENSITIVITY_PERCENT_MIN && n <= MOUSE_SENSITIVITY_PERCENT_MAX) {
+            state->cfg_mouse_sensitivity = (int16_t)n;
+        } else {
+            printf("[SETTINGS] mouse_sensitivity ignored (use %d..%d): %s\n",
+                   MOUSE_SENSITIVITY_PERCENT_MIN, MOUSE_SENSITIVITY_PERCENT_MAX, val);
+        }
     } else if (strcmp(key, "gamepad_look_speed") == 0 ||
                strcmp(key, "gamepad_turn_speed") == 0 ||
                strcmp(key, "pad_turn_speed") == 0) {
@@ -731,6 +758,9 @@ static void apply_runtime_constraints(GameState *state)
 {
     if (!dos_screen_size_valid(state->cfg_dos_screen_size))
         state->cfg_dos_screen_size = DOS_SCREEN_SIZE_DEFAULT;
+    if (state->cfg_mouse_sensitivity < MOUSE_SENSITIVITY_PERCENT_MIN ||
+        state->cfg_mouse_sensitivity > MOUSE_SENSITIVITY_PERCENT_MAX)
+        state->cfg_mouse_sensitivity = MOUSE_SENSITIVITY_PERCENT_DEFAULT;
 #ifdef AB3D_NO_THREADS
     static int logged = 0;
     if (!logged) {
@@ -760,7 +790,7 @@ static void apply_runtime_constraints(GameState *state)
 static void log_effective_settings(const GameState *state, const char *source_label)
 {
     if (state->cfg_start_level >= 0) {
-        printf("[SETTINGS] %s: start_level=%d infinite_health=%d infinite_ammo=%d all_weapons=%d flamethrower_weapon=%d all_keys=%d mouse_look=%d mouse_look_invert_y=%d gamepad_look_speed=%d quicksave_load=%d marine_hitscan_projectiles=%d run_default=%d run_speed=%d footsteps_water_only=%d crosshair=%d display_mode=%s render=%dx%d supersampling=%d render_threads=%d render_threads_max=%d volume=%d audio_buffer_samples=%d y_proj_scale=%d billboard_sprite_rendering_enhancement=%d weapon_draw=%d post_tint=%d weapon_post_gl=%d show_fps=%d\n",
+        printf("[SETTINGS] %s: start_level=%d infinite_health=%d infinite_ammo=%d all_weapons=%d flamethrower_weapon=%d all_keys=%d mouse_look=%d mouse_look_invert_y=%d mouse_sensitivity=%d gamepad_look_speed=%d quicksave_load=%d marine_hitscan_projectiles=%d run_default=%d run_speed=%d footsteps_water_only=%d crosshair=%d display_mode=%s render=%dx%d supersampling=%d render_threads=%d render_threads_max=%d volume=%d audio_buffer_samples=%d y_proj_scale=%d billboard_sprite_rendering_enhancement=%d weapon_draw=%d post_tint=%d weapon_post_gl=%d show_fps=%d\n",
                source_label,
                (int)state->cfg_start_level + 1,
                state->infinite_health ? 1 : 0,
@@ -770,6 +800,7 @@ static void log_effective_settings(const GameState *state, const char *source_la
                state->cfg_all_keys ? 1 : 0,
                state->cfg_mouse_look ? 1 : 0,
                state->cfg_mouse_look_invert_y ? 1 : 0,
+               (int)state->cfg_mouse_sensitivity,
                (int)state->cfg_gamepad_look_speed,
                state->cfg_quicksave_load ? 1 : 0,
                state->cfg_marine_hitscan_projectiles ? 1 : 0,
@@ -792,7 +823,7 @@ static void log_effective_settings(const GameState *state, const char *source_la
                state->cfg_weapon_post_gl ? 1 : 0,
                state->cfg_show_fps ? 1 : 0);
     } else {
-         printf("[SETTINGS] %s: start_level=0 infinite_health=%d infinite_ammo=%d all_weapons=%d flamethrower_weapon=%d all_keys=%d mouse_look=%d mouse_look_invert_y=%d gamepad_look_speed=%d quicksave_load=%d marine_hitscan_projectiles=%d run_default=%d run_speed=%d footsteps_water_only=%d crosshair=%d display_mode=%s render=%dx%d supersampling=%d render_threads=%d render_threads_max=%d volume=%d audio_buffer_samples=%d y_proj_scale=%d billboard_sprite_rendering_enhancement=%d weapon_draw=%d post_tint=%d weapon_post_gl=%d show_fps=%d\n",
+         printf("[SETTINGS] %s: start_level=0 infinite_health=%d infinite_ammo=%d all_weapons=%d flamethrower_weapon=%d all_keys=%d mouse_look=%d mouse_look_invert_y=%d mouse_sensitivity=%d gamepad_look_speed=%d quicksave_load=%d marine_hitscan_projectiles=%d run_default=%d run_speed=%d footsteps_water_only=%d crosshair=%d display_mode=%s render=%dx%d supersampling=%d render_threads=%d render_threads_max=%d volume=%d audio_buffer_samples=%d y_proj_scale=%d billboard_sprite_rendering_enhancement=%d weapon_draw=%d post_tint=%d weapon_post_gl=%d show_fps=%d\n",
                source_label,
                state->infinite_health ? 1 : 0,
                state->infinite_ammo ? 1 : 0,
@@ -801,6 +832,7 @@ static void log_effective_settings(const GameState *state, const char *source_la
                state->cfg_all_keys ? 1 : 0,
                state->cfg_mouse_look ? 1 : 0,
                state->cfg_mouse_look_invert_y ? 1 : 0,
+               (int)state->cfg_mouse_sensitivity,
                (int)state->cfg_gamepad_look_speed,
                state->cfg_quicksave_load ? 1 : 0,
                state->cfg_marine_hitscan_projectiles ? 1 : 0,

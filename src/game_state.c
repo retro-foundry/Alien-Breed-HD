@@ -91,6 +91,7 @@ void game_state_init(GameState *state)
     state->cfg_mouse_look = false;
 #endif
     state->cfg_mouse_look_invert_y = false;
+    state->cfg_mouse_sensitivity = MOUSE_SENSITIVITY_PERCENT_DEFAULT;
     state->cfg_gamepad_look_speed = 200;
     state->cfg_quicksave_load = false;
     state->cfg_display_mode = -1;

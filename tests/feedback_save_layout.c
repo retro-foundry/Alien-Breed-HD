@@ -29,6 +29,7 @@ int main(void)
      * their offsets. A short payload must fail rather than partially load. */
     current = restored;
     current.cfg_dos_screen_size = 80;
+    current.cfg_mouse_sensitivity = 75;
     for (unsigned version = 7; version <= SAVE_VERSION_FULL; version++) {
         hdr.version = version;
         hdr.game_state_size = sizeof(current);
@@ -38,8 +39,23 @@ int main(void)
         assert(player_save_read_game_state(f, &hdr, &restored));
         assert(restored.current_level == 11 && restored.running);
         assert(restored.cfg_dos_screen_size == 80);
+        assert(restored.cfg_mouse_sensitivity == 75);
         fclose(f);
     }
+    /* v9 saves predating mouse sensitivity may end at the preceding
+     * preference, including the old structure's trailing alignment. */
+    size_t state_align=_Alignof(GameState);
+    size_t prior_size=(offsetof(GameState,cfg_mouse_sensitivity)+state_align-1)/state_align*state_align;
+    hdr.version=9;
+    hdr.game_state_size=prior_size;
+    current.cfg_mouse_sensitivity=0;
+    f=fopen("build/feedback-tests/save-layout.tmp","w+b");assert(f);
+    assert(fwrite(&current,1,prior_size,f)==prior_size);
+    rewind(f);
+    assert(player_save_read_game_state(f,&hdr,&restored));
+    assert(restored.cfg_dos_screen_size==80 && restored.current_level==11);
+    fclose(f);
+    current.cfg_mouse_sensitivity=75;
     /* Files saved by the v8 executable before the blast-lighting addition
      * have the same serialized tail at the previous LevelState boundary. */
     size_t align=_Alignof(uint8_t *);

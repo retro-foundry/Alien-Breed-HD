@@ -200,6 +200,10 @@ static uint8_t g_gamepad_duck_toggle_queue = 0;
 static int16_t g_gamepad_weapon_cycle_steps = 0;
 static int16_t g_gamepad_mouse_dx = 0;
 static int16_t g_gamepad_mouse_dy = 0;
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+static int g_mouse_sensitivity_remainder_x;
+static int g_mouse_sensitivity_remainder_y;
+#endif
 static int8_t g_gamepad_menu_axis_x = 0;
 static int8_t g_gamepad_menu_axis_y = 0;
 static bool g_gamepad_fire_held = false;
@@ -218,11 +222,29 @@ static SDL_bool g_input_capture_active = SDL_FALSE;
 
 static int16_t input_add_i16_clamped(int16_t base, int delta)
 {
-    int value = (int)base + delta;
-    if (value > INT16_MAX) value = INT16_MAX;
-    if (value < INT16_MIN) value = INT16_MIN;
-    return (int16_t)value;
+    if (delta > INT16_MAX - (int)base) return INT16_MAX;
+    if (delta < INT16_MIN - (int)base) return INT16_MIN;
+    return (int16_t)(base + delta);
 }
+
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+static int input_scale_mouse_delta(int delta, int sensitivity, int *remainder)
+{
+    if (sensitivity == MOUSE_SENSITIVITY_PERCENT_DEFAULT) return delta;
+
+    /* An unusually large coalesced motion saturates the input accumulator
+     * even at minimum sensitivity. Keep the normal hardware path 32-bit. */
+    const int limit = INT_MAX / MOUSE_SENSITIVITY_PERCENT_MAX - 1;
+    if (delta > limit || delta < -limit) {
+        *remainder = 0;
+        return delta;
+    }
+    int scaled = delta * sensitivity + *remainder;
+    int whole = scaled / MOUSE_SENSITIVITY_PERCENT_DEFAULT;
+    *remainder = scaled % MOUSE_SENSITIVITY_PERCENT_DEFAULT;
+    return whole;
+}
+#endif
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
@@ -518,6 +540,10 @@ static void input_apply_relative_mouse(SDL_bool want_capture, uint8_t *key_map)
         g_mouse.wheel_y = 0;
         g_mouse.dx = 0;
         g_mouse.dy = 0;
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        g_mouse_sensitivity_remainder_x = 0;
+        g_mouse_sensitivity_remainder_y = 0;
+#endif
         g_gamepad_mouse_dx = 0;
         g_gamepad_mouse_dy = 0;
         input_clear_key_sources();
@@ -740,8 +766,16 @@ static void input_update_impl(uint8_t *key_map, uint8_t *last_pressed)
             }
             /* Only use mouse motion for look when captured */
             if (SDL_GetRelativeMouseMode()) {
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+                int sensitivity = g_state.cfg_mouse_sensitivity;
+                g_mouse.dx = input_add_i16_clamped(g_mouse.dx,
+                    input_scale_mouse_delta(ev.motion.xrel, sensitivity, &g_mouse_sensitivity_remainder_x));
+                g_mouse.dy = input_add_i16_clamped(g_mouse.dy,
+                    input_scale_mouse_delta(ev.motion.yrel, sensitivity, &g_mouse_sensitivity_remainder_y));
+#else
                 g_mouse.dx = input_add_i16_clamped(g_mouse.dx, ev.motion.xrel);
                 g_mouse.dy = input_add_i16_clamped(g_mouse.dy, ev.motion.yrel);
+#endif
             }
             break;
 

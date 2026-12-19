@@ -226,6 +226,7 @@ all_keys=0
 flamethrower_weapon=1
 marine_hitscan_projectiles=0
 mouse_look=1
+mouse_sensitivity=100
 crosshair=3
 render_width=320
 render_height=200

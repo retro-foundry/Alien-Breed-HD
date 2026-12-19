@@ -170,6 +170,58 @@ static void check_capture(void)
     puts("PASS: DOS relative capture, motion, buttons, menu release and recapture");
 }
 
+static void check_sensitivity(void)
+{
+    uint8_t keys[256]={0},last=0;
+    const int rates[]={10,25,50,100,150,200,400};
+    MouseState mouse;
+    input_init();
+    SDL_SetHint("SDL_DOS_SKIP_MOUSE_PUMP","1");
+    for(unsigned i=0;i<sizeof(rates)/sizeof(rates[0]);i++) {
+        int rate=rates[i],total_x=0,total_y=0;
+        input_apply_relative_mouse(SDL_FALSE,keys);
+        g_state.cfg_mouse_sensitivity=(int16_t)rate;
+        input_apply_relative_mouse(SDL_TRUE,keys);
+        for(int tick=0;tick<100;tick++) {
+            push_motion(1,-1);
+            input_update(keys,&last);
+            input_read_mouse(&mouse);
+            total_x+=mouse.dx;total_y+=mouse.dy;
+            input_consume_mouse_deltas();
+        }
+        assert(total_x==rate && total_y==-rate);
+        push_motion(-20,20);
+        input_update(keys,&last);
+        input_read_mouse(&mouse);
+        assert(mouse.dx==-rate/5 && mouse.dy==rate/5);
+        input_consume_mouse_deltas();
+    }
+    g_state.cfg_mouse_sensitivity=25;
+    push_motion(1,-1);
+    input_update(keys,&last);
+    input_read_mouse(&mouse);assert(mouse.dx==0 && mouse.dy==0);
+    input_set_menu_mouse_active(true,keys);
+    input_set_menu_mouse_active(false,keys);
+    input_apply_relative_mouse(SDL_TRUE,keys);
+    push_motion(3,-3);
+    input_update(keys,&last);
+    input_read_mouse(&mouse);assert(mouse.dx==0 && mouse.dy==0);
+    push_motion(1,-1);
+    input_update(keys,&last);
+    input_read_mouse(&mouse);assert(mouse.dx==1 && mouse.dy==-1);
+    /* Gamepad velocity is added after scaling physical mouse events. */
+    g_gamepad_mouse_dx=7;g_gamepad_mouse_dy=-7;
+    input_read_mouse(&mouse);assert(mouse.dx==8 && mouse.dy==-8);
+    input_consume_mouse_deltas();
+    int remainder=0;
+    assert(input_add_i16_clamped(1,input_scale_mouse_delta(INT_MAX,400,&remainder))==INT16_MAX);
+    assert(input_add_i16_clamped(-1,input_scale_mouse_delta(INT_MIN,400,&remainder))==INT16_MIN);
+    SDL_SetHint("SDL_DOS_SKIP_MOUSE_PUMP","0");
+    input_shutdown();
+    g_state.cfg_mouse_sensitivity=MOUSE_SENSITIVITY_PERCENT_DEFAULT;
+    puts("PASS: native mouse sensitivity scales both axes, preserves fractional motion and resets on menu capture");
+}
+
 static void check_settings(void)
 {
     char path[64], tiny[3];
@@ -188,6 +240,7 @@ static void check_settings(void)
     for (int enabled = 0; enabled < 2; enabled++) {
         g_state.cfg_mouse_look = enabled;
         g_state.cfg_mouse_look_invert_y = !enabled;
+        g_state.cfg_mouse_sensitivity = enabled ? 250 : 75;
         g_state.cfg_run_speed = 100;
         g_state.cfg_gamepad_look_speed = 200;
         settings_save_menu_options(&g_state);
@@ -195,11 +248,12 @@ static void check_settings(void)
         parse_file(&loaded, "c:/test.ini");
         assert(loaded.cfg_mouse_look == enabled);
         assert(loaded.cfg_mouse_look_invert_y == !enabled);
+        assert(loaded.cfg_mouse_sensitivity == g_state.cfg_mouse_sensitivity);
         assert(loaded.cfg_start_level == 7);
         file = fopen("c:/test.tmp", "rb");
         assert(!file);
     }
-    puts("PASS: DOS 8.3 INI replacement persists mouse look and inversion");
+    puts("PASS: DOS 8.3 INI replacement persists mouse look, inversion and sensitivity");
 }
 
 static void check_driver_motion(void)
@@ -245,6 +299,7 @@ static void check_driver_motion(void)
 
 int main(void)
 {
+    g_state.cfg_mouse_sensitivity=MOUSE_SENSITIVITY_PERCENT_DEFAULT;
     SDL_SetHint("SDL_DOS_SKIP_EVENT_YIELD", "1");
     SDL_SetHint("SDL_DOS_SKIP_MOUSE_PUMP", "0");
     assert(SDL_Init(SDL_INIT_VIDEO) == 0);
@@ -259,6 +314,7 @@ int main(void)
     } else {
         check_capture();
         check_driver_buttons(window);
+        check_sensitivity();
     }
     check_settings();
     /* DOSBox Staging keeps its shell open if a program exits within 1s. */
