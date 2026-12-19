@@ -41,7 +41,11 @@ that filter, and on exit it restores the previous system setting.
   returns to the selected gameplay resolution.
 - The normal title menu, keyboard/mouse controls, gamepad controls, options
   and saved games use the shared Alien Breed HD game code. Press Escape to
-  open the in-game menu.
+  open the in-game menu. Mouse Sensitivity in Options adjusts horizontal
+  turning and vertical mouse look from 10 to 400 percent in steps of 10.
+  The default 100 percent retains the original response. Left/Right changes
+  the value, and Enter or a mouse click cycles it. The setting is saved as
+  `mouse_sensitivity` in `ab3d.ini`.
 
 The executable reads `ab3d.ini` and writes its log and saved preferences in
 its own directory. For automated testing, `--width 640 --height 480` selects

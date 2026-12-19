@@ -71,7 +71,7 @@
  *   - Setup text screen copper                      -> stubbed
  *   - Add copper interrupt, keyboard interrupt      -> stubbed (input)
  *   - Load passwords, prefs                         -> stubbed (io)
- *   - Setup mouse sensitivity                       -> stubbed
+ *   - Setup mouse sensitivity                       -> native input/settings
  */
 static void setup_game(GameState *state)
 {

@@ -34,7 +34,9 @@ crosshair=3 in AB3D.INI.
 DOS menus use the keyboard. Mouse input is enabled automatically when a DOS
 mouse driver is installed; DOSBox's built-in driver works. Capture starts
 in-game; Esc releases it for menus. Set AB3D_DOS_MOUSE=0 to disable it. Mouse
-Look in Options, or mouse_look=1 in AB3D.INI, enables vertical look. Options
+Look in Options, or mouse_look=1 in AB3D.INI, enables vertical look. Mouse
+Sensitivity adjusts both axes from 10 to 400 percent (default 100). Use
+Left/Right or Enter in Options, or set mouse_sensitivity in AB3D.INI. Options
 save with DOS 8.3 filenames. In DOSBox, click inside its window to capture the
 host mouse; Ctrl+F10 releases it. Mouse behavior still needs real-hardware
 validation. DOS always uses a full screen.

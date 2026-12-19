@@ -337,7 +337,10 @@ Tab opens the map, F5/F9 save/load. DOS menus default to keyboard input.
 The installed DOS mouse driver is used by default, with automatic capture
 in-game; Esc releases it for menus. `SET AB3D_DOS_MOUSE=0` explicitly disables
 mouse polling. Enable Mouse Look in Options, or set
-`mouse_look=1` in `AB3D.INI`, for vertical look. Menu options save using DOS 8.3
+`mouse_look=1` in `AB3D.INI`, for vertical look. Mouse Sensitivity controls
+both axes from 10 to 400 percent in 10-percent steps. Left/Right adjusts
+it and Enter cycles it. The default is `mouse_sensitivity=100` in
+`AB3D.INI`. Menu options save using DOS 8.3
 temporary filenames. In DOSBox, click inside the window to capture the host
 mouse; Ctrl+F10 releases it. DOSBox's `[mouse] dos_mouse_driver=true` enables its
 built-in INT 33h driver. Mouse accuracy still needs real-hardware testing.

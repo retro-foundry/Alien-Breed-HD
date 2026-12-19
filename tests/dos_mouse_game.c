@@ -83,7 +83,18 @@ int main(int argc,char **argv)
     assert(SDL_GetRelativeMouseMode()==!disabled);
     if(getenv("AB3D_TEST_MOUSE_LIVE"))physical_input(&ctx,0);
     game_key(&ctx,SDL_SCANCODE_ESCAPE);assert(ctx.ingame_menu_open && !SDL_GetRelativeMouseMode());
-    game_key(&ctx,SDL_SCANCODE_RETURN);assert(!ctx.ingame_menu_open);
+    /* From Continue, wrapping past Exit reaches the shared Options menu. */
+    game_key(&ctx,SDL_SCANCODE_UP);game_key(&ctx,SDL_SCANCODE_UP);
+    game_key(&ctx,SDL_SCANCODE_RETURN);
+    game_key(&ctx,SDL_SCANCODE_DOWN);game_key(&ctx,SDL_SCANCODE_DOWN);
+    assert(g_state.cfg_mouse_sensitivity==MOUSE_SENSITIVITY_PERCENT_DEFAULT);
+    game_key(&ctx,SDL_SCANCODE_LEFT);
+    assert(g_state.cfg_mouse_sensitivity==MOUSE_SENSITIVITY_PERCENT_DEFAULT-MOUSE_SENSITIVITY_PERCENT_STEP);
+    game_key(&ctx,SDL_SCANCODE_RIGHT);
+    assert(g_state.cfg_mouse_sensitivity==MOUSE_SENSITIVITY_PERCENT_DEFAULT);
+    game_key(&ctx,SDL_SCANCODE_ESCAPE);game_key(&ctx,SDL_SCANCODE_ESCAPE);
+    assert(!ctx.ingame_menu_open);
+    printf("[MOUSEGAME] pause menu mouse sensitivity passed\n");
     assert(SDL_GetRelativeMouseMode()==!disabled);
     if(getenv("AB3D_TEST_MOUSE_LIVE"))physical_input(&ctx,1);
     dos_capture_frame("FRAME.BMP");

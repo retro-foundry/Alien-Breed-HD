@@ -74,6 +74,9 @@
 enum {
     INGAME_OPTIONS_MENU_MOUSE_LOOK,
     INGAME_OPTIONS_MENU_INVERT_MOUSE,
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    INGAME_OPTIONS_MENU_MOUSE_SENSITIVITY,
+#endif
     INGAME_OPTIONS_MENU_CROSSHAIR,
 #ifndef AB3D_AMIGA
     INGAME_OPTIONS_MENU_GAMEPAD_TURN,
@@ -841,6 +844,21 @@ static void game_loop_adjust_run_speed(GameState *state,
     game_loop_draw_ingame_menu(state, ctx);
 }
 
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+static bool game_loop_adjust_mouse_sensitivity(GameState *state, int delta, bool wrap)
+{
+    int sensitivity = (int)state->cfg_mouse_sensitivity + delta;
+    if (sensitivity > MOUSE_SENSITIVITY_PERCENT_MAX)
+        sensitivity = wrap ? MOUSE_SENSITIVITY_PERCENT_MIN : MOUSE_SENSITIVITY_PERCENT_MAX;
+    if (sensitivity < MOUSE_SENSITIVITY_PERCENT_MIN)
+        sensitivity = wrap ? MOUSE_SENSITIVITY_PERCENT_MAX : MOUSE_SENSITIVITY_PERCENT_MIN;
+    if (sensitivity == state->cfg_mouse_sensitivity) return false;
+    state->cfg_mouse_sensitivity = (int16_t)sensitivity;
+    settings_save_menu_options(state);
+    return true;
+}
+#endif
+
 static void game_loop_present_menu(GameState *state, const GameLoopCtx *ctx)
 {
     if (ctx && ctx->ingame_menu_frontend) {
@@ -927,6 +945,14 @@ static void game_loop_draw_ingame_menu(GameState *state, const GameLoopCtx *ctx)
                  '>' : ' ',
                  (state && state->cfg_mouse_look_invert_y) ? "ON" : "OFF");
         display_draw_line_of_text(line, INGAME_OPTIONS_MENU_INVERT_MOUSE + 2);
+
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        snprintf(line, sizeof(line), "%c MOUSE SENSITIVITY: %3d%%",
+                 (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_MOUSE_SENSITIVITY) ?
+                 '>' : ' ',
+                 state ? (int)state->cfg_mouse_sensitivity : MOUSE_SENSITIVITY_PERCENT_DEFAULT);
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_MOUSE_SENSITIVITY + 2);
+#endif
 
         snprintf(line, sizeof(line), "%c CROSSHAIR    : %s",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_CROSSHAIR) ?
@@ -1196,6 +1222,12 @@ static void game_loop_select_options_menu_item(GameState *state, GameLoopCtx *ct
         state->cfg_mouse_look_invert_y = !state->cfg_mouse_look_invert_y;
         settings_save_menu_options(state);
         break;
+
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    case INGAME_OPTIONS_MENU_MOUSE_SENSITIVITY:
+        game_loop_adjust_mouse_sensitivity(state, MOUSE_SENSITIVITY_PERCENT_STEP, true);
+        break;
+#endif
 
     case INGAME_OPTIONS_MENU_CROSSHAIR:
         state->cfg_crosshair_colour =
@@ -1470,6 +1502,19 @@ static int game_loop_update_ingame_menu(GameState *state, GameLoopCtx *ctx)
             game_loop_select_options_menu_item(state, ctx);
             game_loop_clear_queued_actions();
             return 1;
+
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        case INGAME_OPTIONS_MENU_MOUSE_SENSITIVITY:
+            if (menu_left) delta -= MOUSE_SENSITIVITY_PERCENT_STEP;
+            if (menu_right) delta += MOUSE_SENSITIVITY_PERCENT_STEP;
+            if (delta != 0 && game_loop_adjust_mouse_sensitivity(state, delta, false)) {
+                game_loop_play_menu_accept_sound(state);
+                game_loop_pause_timing(state, ctx);
+                game_loop_draw_ingame_menu(state, ctx);
+            }
+            game_loop_clear_queued_actions();
+            return 1;
+#endif
 
         case INGAME_OPTIONS_MENU_CROSSHAIR:
             if (menu_left) delta -= 1;

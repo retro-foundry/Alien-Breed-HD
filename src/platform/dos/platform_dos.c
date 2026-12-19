@@ -18,6 +18,7 @@
 #include "renderer_fixed.h"
 #include "display.h"
 #include "renderer.h"
+#include "settings.h"
 #include "logging.h"
 int dos_benchmark_frames;
 int dos_capture_next_frame;
@@ -266,6 +267,10 @@ void dos_check_saves(GameState *state)
     }
     unsigned hash=save_level_hash(state);
     int energy=state->energy;
+    int sensitivity=state->cfg_mouse_sensitivity;
+    int live_sensitivity=sensitivity==MOUSE_SENSITIVITY_PERCENT_MIN
+        ? MOUSE_SENSITIVITY_PERCENT_MAX : MOUSE_SENSITIVITY_PERCENT_MIN;
+    state->cfg_mouse_sensitivity=(int16_t)live_sensitivity;
     for(int reload=0;reload<8;reload++) {
         state->energy=energy-1;
         if(player_load_save_from_file(state)!=PLAYER_SAVE_LOAD_NEED_LEVEL_RELOAD) {
@@ -275,7 +280,10 @@ void dos_check_saves(GameState *state)
         if(!play_the_game_after_game_loop(state)){fprintf(stderr,"DOS quickload reload not requested\n");exit(1);}
         bool ready=true;
         play_the_game_prepare_level(state,&ready);
-        if(state->energy!=energy || save_level_hash(state)!=hash){fprintf(stderr,"DOS quickload state mismatch\n");exit(1);}
+        if(state->energy!=energy || save_level_hash(state)!=hash ||
+           state->cfg_mouse_sensitivity!=live_sensitivity){
+            fprintf(stderr,"DOS quickload state or mouse sensitivity mismatch\n");exit(1);
+        }
     }
     FILE *save=fopen("savegame.bin","r+b");
     if(!save || fseek(save,0,SEEK_END) || ftell(save)<1 || ftruncate(fileno(save),ftell(save)-1)) {
@@ -285,6 +293,7 @@ void dos_check_saves(GameState *state)
     if(player_load_save_from_file(state)!=PLAYER_SAVE_LOAD_FAILED || state->energy!=energy || save_level_hash(state)!=hash) {
         fprintf(stderr,"DOS truncated save was accepted or changed live state\n");exit(1);
     }
+    state->cfg_mouse_sensitivity=(int16_t)sensitivity;
     player_save_position(state);
     printf("[DOSCHECK] eight full quickloads and all five 8.3 autosave slots passed; truncated payload rejected\n");
 }
@@ -318,7 +327,32 @@ void dos_check_ui_screens(GameState *state)
     for(int i=0;i<3;i++)check_key(state,&ctx,SDL_SCANCODE_DOWN);
     check_key(state,&ctx,SDL_SCANCODE_RETURN);
     dos_capture_frame("OPTIONS.BMP");
-    for(int i=0;i<9;i++)check_key(state,&ctx,SDL_SCANCODE_DOWN);
+    for(int i=0;i<2;i++)check_key(state,&ctx,SDL_SCANCODE_DOWN);
+    int old_sensitivity=state->cfg_mouse_sensitivity;
+    int slower=old_sensitivity-MOUSE_SENSITIVITY_PERCENT_STEP;
+    if(slower<MOUSE_SENSITIVITY_PERCENT_MIN)slower=MOUSE_SENSITIVITY_PERCENT_MIN;
+    check_key(state,&ctx,SDL_SCANCODE_LEFT);
+    if(state->cfg_mouse_sensitivity!=slower) {
+        fprintf(stderr,"DOS mouse sensitivity menu left arrow failed\n");exit(1);
+    }
+    state->cfg_mouse_sensitivity=MOUSE_SENSITIVITY_PERCENT_MAX;
+    settings_load(state);
+    if(state->cfg_mouse_sensitivity!=slower) {
+        fprintf(stderr,"DOS mouse sensitivity menu INI persistence failed\n");exit(1);
+    }
+    check_key(state,&ctx,SDL_SCANCODE_RIGHT);
+    if(state->cfg_mouse_sensitivity!=slower+MOUSE_SENSITIVITY_PERCENT_STEP) {
+        fprintf(stderr,"DOS mouse sensitivity menu right arrow failed\n");exit(1);
+    }
+    state->cfg_mouse_sensitivity=MOUSE_SENSITIVITY_PERCENT_MAX;
+    check_key(state,&ctx,SDL_SCANCODE_RETURN);
+    if(state->cfg_mouse_sensitivity!=MOUSE_SENSITIVITY_PERCENT_MIN) {
+        fprintf(stderr,"DOS mouse sensitivity menu wrap failed\n");exit(1);
+    }
+    state->cfg_mouse_sensitivity=(int16_t)old_sensitivity;
+    settings_save_menu_options(state);
+    printf("[DOSCHECK] mouse sensitivity menu adjustment, INI persistence and wrap passed\n");
+    for(int i=0;i<8;i++)check_key(state,&ctx,SDL_SCANCODE_DOWN);
     int old_screen_size=state->cfg_dos_screen_size;
     check_key(state,&ctx,SDL_SCANCODE_LEFT);
     int smaller=old_screen_size>40?old_screen_size-20:40;
