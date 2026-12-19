@@ -241,6 +241,8 @@ volume=100
 run_speed=100
 hud_bars=1
 dos_screen_size=100
+# Water effect: 0 = original scanline sampling, 1 = smooth refraction.
+smooth_water=0
 quicksave_load=1
 '''
     if args.indexed:

@@ -5,6 +5,11 @@ Sound Blaster audio. High-color VESA is preferred when available. The build was
 validated in DOSBox Staging 0.82.2 with `core=normal`, `cputype=486_slow`,
 `machine=svga_s3`, 4 MB RAM and fixed CPU cycles. Real hardware remains untested.
 
+Water Effect in Options defaults to Original single-scanline refraction
+in both DOS video modes. Selecting Smooth enables two-row interpolation.
+The preference is saved as `smooth_water` in `AB3D.INI` (0 for Original,
+1 for Smooth). Existing INI files without this setting use Original.
+
 ## Build from Windows
 
 Install CMake 3.16+, a native C compiler (MSVC on Windows), Ninja, Git,

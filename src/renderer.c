@@ -3062,6 +3062,9 @@ static void renderer_threads_init(void) { }
 
 /* Water animation / assets (Amiga: watertouse, wtan, wateroff, fillscrnwater). */
 static uint16_t g_water_wtan = 0;
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+bool renderer_smooth_water;
+#endif
 static uint8_t g_water_off = 0;
 static uint8_t g_water_anim_cursor = 0;
 static uint8_t g_water_src_phase = 0;
@@ -6078,7 +6081,7 @@ static void renderer_amiga_prepare_water_single_lookup(void)
 
 void renderer_amiga_prepare_water_blends(const LevelState *level)
 {
-    printf("[RTG] Water refraction: %s\n",amiga_smooth_water?"smooth":"original");
+    printf("[RTG] Water refraction: %s\n",renderer_smooth_water?"smooth":"original");
     bool wet=false;
     for(int zone=0;zone<level_zone_slot_count(level);++zone) {
         ZoneInfo room;
@@ -6087,7 +6090,7 @@ void renderer_amiga_prepare_water_blends(const LevelState *level)
             break;
         }
     }
-    if(!amiga_smooth_water) {
+    if(!renderer_smooth_water) {
         ab3d_aligned_free(amiga_water_blends);amiga_water_blends=NULL;
         if(wet)renderer_amiga_prepare_water_single_lookup();
         return;
@@ -10018,8 +10021,8 @@ static inline WaterRefractionRows renderer_water_refraction_rows(int y,int heigh
     int amiga_y=(y*80)/height;
     int disttobot=79-amiga_y;
     if(disttobot<1)disttobot=1;
-#ifdef AB3D_AMIGA
-    if(!amiga_smooth_water) {
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+    if(!renderer_smooth_water) {
         /* Original texturedwater divides the sine by distance+300,
          * shifts the integer quotient by six, then clamps in the
          * 80-line view. Scale that whole-row offset to the RTG height
@@ -10087,9 +10090,9 @@ static WaterRefractionRows renderer_amiga_water_refraction(int y,int height,int 
     AmigaWaterRefraction *entry=&amiga_water_refraction_rows[(unsigned)y&511];
     bool ceiling=row_dist<0;
     if(!entry->ready || entry->y!=y || entry->height!=height || entry->dist!=dist ||
-       entry->phase!=g_water_wtan_draw || entry->ceiling!=ceiling || entry->smooth!=amiga_smooth_water) {
+       entry->phase!=g_water_wtan_draw || entry->ceiling!=ceiling || entry->smooth!=renderer_smooth_water) {
         *entry=(AmigaWaterRefraction){.y=y,.height=height,.dist=dist,
-            .phase=g_water_wtan_draw,.ceiling=ceiling,.smooth=amiga_smooth_water,.ready=true,
+            .phase=g_water_wtan_draw,.ceiling=ceiling,.smooth=renderer_smooth_water,.ready=true,
             .rows=renderer_water_refraction_rows(y,height,row_dist,dist)};
     } else if(amiga_verify_native_water) {
         WaterRefractionRows reference=renderer_water_refraction_rows(y,height,row_dist,dist);

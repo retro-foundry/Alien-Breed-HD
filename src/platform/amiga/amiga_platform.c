@@ -44,7 +44,6 @@ SDL_Window *amiga_window;
 static SDL_Window *amiga_game_window;
 bool amiga_direct_rtg=true;
 bool amiga_direct_water_raster=true;
-bool amiga_smooth_water;
 static int water_refraction_override=-1;
 static struct MsgPort *clock_port;
 static struct timerequest *clock_request;
@@ -693,7 +692,7 @@ int amiga_select_mode(int *width, int *height)
 
 void amiga_apply_settings(GameState *state)
 {
-    if(water_refraction_override>=0)amiga_smooth_water=water_refraction_override!=0;
+    if(water_refraction_override>=0)renderer_smooth_water=water_refraction_override!=0;
     if (screen_mode == INVALID_ID) return;
     state->cfg_render_width = GetCyberIDAttr(CYBRIDATTR_WIDTH, screen_mode);
     state->cfg_render_height = GetCyberIDAttr(CYBRIDATTR_HEIGHT, screen_mode);

@@ -2673,10 +2673,15 @@ static int display_text_layout_in_rect(SDL_Rect r, DisplayTextRun *runs,
     int draw_h = display_text_scaled_px(DISPLAY_ASCII_DRAW_H, scale_q);
     int total_h = run_count * line_h;
 #ifdef AB3D_DOS
-    /* Keep native glyphs and menu margins when only the spacing between
-     * rows would make the options spill onto another 200-line page. */
-    if (total_h > avail_h && run_count * draw_h <= avail_h)
+    /* Keep the options on one page by tightening row spacing first,
+     * then the vertical margins if the native glyphs fit on screen. */
+    if (total_h > avail_h && run_count * draw_h <= r.h) {
         line_h = draw_h;
+        if (run_count * draw_h > avail_h) {
+            margin_y = (r.h - run_count * draw_h) / 2;
+            avail_h = r.h - margin_y * 2;
+        }
+    }
     g_dos_text_page_rows=avail_h/line_h;
     if(g_dos_text_page_rows<1)g_dos_text_page_rows=1;
     if(run_count>g_dos_text_page_rows && g_dos_text_page_rows>1)g_dos_text_page_rows--;

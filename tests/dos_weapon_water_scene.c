@@ -17,6 +17,43 @@ static void require(int condition,const char *message)
     if(!condition){fprintf(stderr,"Weapon water: %s\n",message);exit(4);}
 }
 
+static void check_refraction_sampling(void)
+{
+    require(!renderer_smooth_water,"original water must be the DOS default");
+    const int heights[]={200,240};
+    unsigned checked=0;
+    for(unsigned h=0;h<sizeof heights/sizeof heights[0];++h) {
+        int height=heights[h];
+        for(int y=0;y<height;++y) {
+            int dist=16+y*17;
+            for(int side=-1;side<=1;side+=2) {
+                WaterRefractionRows rows=renderer_water_refraction_rows(y,height,side,dist);
+                int32_t sine=(int32_t)sin_lookup((int16_t)(((dist<<7)+g_water_wtan_draw)&8191))*2;
+                int lines=((sine/(dist+300))>>6)+2;
+                int bottom=79-y*80/height;
+                if(bottom<1)bottom=1;
+                if(lines>=bottom)lines=bottom-1;
+                int offset=(lines*height+(lines<0?-40:40))/80;
+                int expected=y+side*offset;
+                if(expected<0)expected=0;
+                if(expected>=height)expected=height-1;
+                require(rows.first==expected && rows.second==expected && rows.fraction==0,
+                        "original water refraction must sample one scanline");
+                ++checked;
+            }
+        }
+    }
+    renderer_smooth_water=true;
+    bool blends=false;
+    for(int y=0;y<200;++y) {
+        WaterRefractionRows rows=renderer_water_refraction_rows(y,200,1,16+y*17);
+        if(rows.first!=rows.second && rows.fraction)blends=true;
+    }
+    require(blends,"smooth water must retain two-row blending");
+    renderer_smooth_water=false;
+    printf("[DOSCHECK] %u original water scanlines and optional smooth refraction passed\n",checked);
+}
+
 static void place_camera(GameState *state)
 {
     LevelState *level=&state->level;
@@ -57,7 +94,7 @@ static void weapon_water_tick(GameState *state,GameLoopCtx *ctx)
 {
     const int guns[]={0,1,2,3,4,7};
     int frame=ctx->frame_count;
-    if(!frame)place_camera(state);
+    if(!frame){check_refraction_sampling();place_camera(state);}
     state->mode=frame<24?MODE_SINGLE:MODE_SLAVE;
     PlayerState *p=frame<24?&state->plr1:&state->plr2;
     p->gun_selected=guns[(frame/4)%6];p->gun_frame=frame%4;

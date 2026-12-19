@@ -388,6 +388,24 @@ void dos_check_ui_screens(GameState *state)
     settings_save_menu_options(state);
     printf("[DOSCHECK] mouse sensitivity menu adjustment, INI persistence and wrap passed\n");
     for(int i=0;i<8;i++)check_key(state,&ctx,SDL_SCANCODE_DOWN);
+    if(renderer_smooth_water) {
+        fprintf(stderr,"DOS water effect should default to original sampling\n");exit(1);
+    }
+    check_key(state,&ctx,SDL_SCANCODE_RETURN);
+    if(!renderer_smooth_water) {
+        fprintf(stderr,"DOS smooth water menu selection failed\n");exit(1);
+    }
+    renderer_smooth_water=false;
+    settings_load(state);
+    if(!renderer_smooth_water) {
+        fprintf(stderr,"DOS water effect INI persistence failed\n");exit(1);
+    }
+    check_key(state,&ctx,SDL_SCANCODE_RETURN);
+    if(renderer_smooth_water) {
+        fprintf(stderr,"DOS original water menu selection failed\n");exit(1);
+    }
+    printf("[DOSCHECK] original water default, smooth selection and INI persistence passed\n");
+    check_key(state,&ctx,SDL_SCANCODE_DOWN);
     int old_screen_size=state->cfg_dos_screen_size;
     check_key(state,&ctx,SDL_SCANCODE_LEFT);
     int smaller=old_screen_size>40?old_screen_size-20:40;

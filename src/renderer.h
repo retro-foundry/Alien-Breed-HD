@@ -381,6 +381,9 @@ void renderer_set_water_assets(const uint8_t *water_file, size_t water_file_size
 void renderer_set_prepared_water_assets(const WaterSourceView *source,
                                         const uint8_t *brighten,size_t brighten_bytes);
 #endif
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+extern bool renderer_smooth_water;
+#endif
 void renderer_step_water_anim(int steps);
 void renderer_step_water_anim_vblanks(int vblanks);
 void renderer_step_water_anim_ms(uint32_t elapsed_ms);

@@ -87,7 +87,7 @@ enum {
     INGAME_OPTIONS_MENU_FPS_COUNTER,
     INGAME_OPTIONS_MENU_VOLUME,
     INGAME_OPTIONS_MENU_HUD_STYLE,
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
     INGAME_OPTIONS_MENU_WATER_REFRACTION,
 #endif
 #ifdef AB3D_DOS
@@ -1003,10 +1003,10 @@ static void game_loop_draw_ingame_menu(GameState *state, const GameLoopCtx *ctx)
                  (!state || state->cfg_hud_bars) ? "BARS" : "NUMBERS");
         display_draw_line_of_text(line, INGAME_OPTIONS_MENU_HUD_STYLE + 2);
 
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
         snprintf(line, sizeof(line), "%c WATER EFFECT : %s",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_WATER_REFRACTION) ? '>' : ' ',
-                 amiga_smooth_water ? "SMOOTH" : "ORIGINAL");
+                 renderer_smooth_water ? "SMOOTH" : "ORIGINAL");
         display_draw_line_of_text(line, INGAME_OPTIONS_MENU_WATER_REFRACTION + 2);
 #endif
 
@@ -1273,10 +1273,12 @@ static void game_loop_select_options_menu_item(GameState *state, GameLoopCtx *ct
         settings_save_menu_options(state);
         break;
 
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
     case INGAME_OPTIONS_MENU_WATER_REFRACTION:
-        amiga_smooth_water = !amiga_smooth_water;
+        renderer_smooth_water = !renderer_smooth_water;
+#ifdef AB3D_AMIGA
         if(!ctx->ingame_menu_frontend)renderer_amiga_prepare_water_blends(&state->level);
+#endif
         settings_save_menu_options(state);
         break;
 #endif
