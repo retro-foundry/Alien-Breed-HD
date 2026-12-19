@@ -906,15 +906,23 @@ void play_game_load_shared_assets(GameState *state)
     io_load_vec_objects();
     io_load_sfx();
 
+#ifndef AB3D_DOS
     display_alloc_title_memory();
     display_setup_title_screen();
     display_load_title_screen();
+#endif
     control_setup_new_game_state(state);
     s_front_menu_requested = true;
 
     io_load_panel();
 #ifdef AB3D_DOS
+    /* Allocate the persistent gameplay UI before the disposable title
+     * strips. Releasing the title at level entry leaves contiguous heap
+     * space for the level's data, graphics and clip tables. */
     display_dos_prepare_gameplay_ui(state);
+    display_alloc_title_memory();
+    display_setup_title_screen();
+    display_load_title_screen();
 #endif
 }
 

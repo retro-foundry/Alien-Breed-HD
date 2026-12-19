@@ -3066,7 +3066,11 @@ static bool player_apply_pending_full_save_after_level_load(GameState *state)
             }
             state->level.automap_seen_count = count;
 
+#ifdef AB3D_DOS
+            uint32_t want = RENDERER_DOS_AUTOMAP_INITIAL_HASH;
+#else
             uint32_t want = 1024u;
+#endif
             while (want < count * 2u) want <<= 1u;
             state->level.automap_seen_hash = (uint32_t *)calloc((size_t)want, sizeof(uint32_t));
             if (!state->level.automap_seen_hash) {

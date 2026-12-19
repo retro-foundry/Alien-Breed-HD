@@ -94,7 +94,8 @@ void dos_ui_texture_destroy(DosUiImage *texture)
 #endif
             SDL_DestroySurface(i->normal);
             SDL_DestroySurface(i->grey);
-            for (unsigned n = 0; n < i->hud_blit_count; n++) free(i->hud_blits[n].pixels);
+            if (i->hud_blits)
+                for (unsigned n = 0; n < i->hud_blit_count; n++) free(i->hud_blits[n].pixels);
             free(i->hud_blits);
             if(i->strips)for(int n=0;n<i->strip_count;n++)SDL_DestroySurface(i->strips[n]);
             free(i->strips);free(i);
@@ -114,7 +115,8 @@ void dos_ui_texture_upload(DosUiImage *image, const SDL_Rect *rect, const void *
     if (!src || src->format!=SDL_PIXELFORMAT_RGB565) ui_fail("native texture surface");
     if(rect || !pixels || pitch<src->w*4)ui_fail("expected full ARGB8888 UI upload");
     SDL_DestroySurface(image->grey);image->grey=NULL;
-    for (unsigned n = 0; n < image->hud_blit_count; n++) image->hud_blits[n].valid = false;
+    if (image->hud_blits)
+        for (unsigned n = 0; n < image->hud_blit_count; n++) image->hud_blits[n].valid = false;
     if (!SDL_LockSurface(src)) ui_fail("upload lock");
     if(!SDL_SetSurfaceColorKey(src,false,0))ui_fail("reset mask");
     unsigned char used[65536 / 8] = {0};
@@ -195,10 +197,7 @@ SDL_Surface *dos_ui_prepare_grey_image(DosUiImage *image)
 void dos_ui_mark_hud_image(DosUiImage *image,unsigned slots)
 {
     image->hud = true;
-    if (slots && !image->hud_blits) {
-        image->hud_blits = calloc(slots,sizeof *image->hud_blits);
-        if (image->hud_blits) image->hud_blit_count = slots;
-    }
+    if (slots && !image->hud_blits) image->hud_blit_count = slots;
 }
 
 void dos_ui_enable_hud_blits(void)
@@ -214,14 +213,12 @@ bool dos_ui_release_hud_blits(void)
     hud_blits_enabled = false;
     bool released = false;
     for (DosUiImage *image = images; image; image = image->next) {
-        for (unsigned n = 0; n < image->hud_blit_count; n++) {
-            DosHudBlit *blit = &image->hud_blits[n];
-            if (blit->pixels) {
-                free(blit->pixels);
-                released = true;
-            }
-            *blit = (DosHudBlit){0};
-        }
+        if (!image->hud_blits) continue;
+        for (unsigned n = 0; n < image->hud_blit_count; n++)
+            free(image->hud_blits[n].pixels);
+        free(image->hud_blits);
+        image->hud_blits = NULL;
+        released = true;
     }
     return released;
 }
@@ -253,6 +250,13 @@ static DosHudBlit *dos_ui_hud_blit(DosUiImage *image,SDL_Rect area,int pitch,boo
     enum { PIXEL_BYTES = 2 };
 #endif
     if ((unsigned)(area.h-1)*pitch + (area.w-1)*PIXEL_BYTES > UINT16_MAX) return NULL;
+    if (!image->hud_blits) {
+        image->hud_blits = calloc(image->hud_blit_count,sizeof *image->hud_blits);
+        if (!image->hud_blits) {
+            dos_ui_release_hud_blits();
+            return NULL;
+        }
+    }
     DosHudBlit *blit = &image->hud_blits[slot];
     if (blit->valid && blit->pitch == pitch && blit->grey == grey &&
         blit->area.x == area.x && blit->area.y == area.y && blit->area.w == area.w && blit->area.h == area.h
@@ -327,7 +331,7 @@ void dos_ui_prepare_hud_palette(void)
         if (!image->hud) continue;
         dos_ui_image_pixels(image, false);
         if (image->grey) dos_ui_image_pixels(image, true);
-        for (unsigned n = 0; n < image->hud_blit_count; n++) {
+        for (unsigned n = 0; image->hud_blits && n < image->hud_blit_count; n++) {
             DosHudBlit *blit = &image->hud_blits[n];
             if (blit->pitch) dos_ui_hud_blit(image,blit->area,blit->pitch,blit->grey,n);
         }

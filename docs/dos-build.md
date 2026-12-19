@@ -7061,3 +7061,11 @@ map and save/load exercises pass with 4 MB in both video modes, retaining
 all 28 discovered wall entries in each of the six saves. Forty deterministic
 non-map captures also match the original output across every level, turning
 views and reduced screen size.
+
+At the 4 MB limit with Sound Blaster audio enabled, shared UI images are
+allocated before the temporary title strips so their release leaves space
+for the level data. Optional HUD sample descriptors and pixels are freed
+together at level transitions. If a full-map reservation cannot fit, the
+automap starts with 64 wall entries and a 128-entry hash table and grows
+as the player explores. Full saves reconstruct the hash at the smaller
+initial size when possible.

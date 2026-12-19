@@ -1404,7 +1404,12 @@ static AB3D_ATTR_UNUSED void automap_reset(LevelState *level)
 static int automap_ensure_hash(LevelState *level, uint32_t want_cap_pow2)
 {
     if (!level) return 0;
+#ifdef AB3D_DOS
+    if (want_cap_pow2 < RENDERER_DOS_AUTOMAP_INITIAL_HASH)
+        want_cap_pow2 = RENDERER_DOS_AUTOMAP_INITIAL_HASH;
+#else
     if (want_cap_pow2 < 1024u) want_cap_pow2 = 1024u;
+#endif
     /* ensure power-of-two */
     if ((want_cap_pow2 & (want_cap_pow2 - 1u)) != 0u) {
         uint32_t p = 1u;
@@ -1455,10 +1460,15 @@ static int automap_ensure_hash(LevelState *level, uint32_t want_cap_pow2)
 static int automap_ensure_walls(LevelState *level, uint32_t want_cap)
 {
     if (!level) return 0;
-    if (want_cap < 256u) want_cap = 256u;
+#ifdef AB3D_DOS
+    const uint32_t initial_cap = RENDERER_DOS_AUTOMAP_INITIAL_WALLS;
+#else
+    const uint32_t initial_cap = 256u;
+#endif
+    if (want_cap < initial_cap) want_cap = initial_cap;
     if (level->automap_seen_walls && level->automap_seen_cap >= want_cap)
         return 1;
-    uint32_t new_cap = (level->automap_seen_cap > 0) ? level->automap_seen_cap : 256u;
+    uint32_t new_cap = (level->automap_seen_cap > 0) ? level->automap_seen_cap : initial_cap;
     while (new_cap < want_cap) new_cap *= 2u;
     AutomapSeenWall *nw = (AutomapSeenWall *)realloc(level->automap_seen_walls, (size_t)new_cap * sizeof(AutomapSeenWall));
 #ifdef AB3D_DOS
@@ -1885,7 +1895,11 @@ static AutomapSeenWall *automap_mark_seen_locked(LevelState *level,
     if (gfx_off == 0 || gfx_off >= level->graphics_byte_count) return NULL;
 
     /* Lazy init structures. */
+#ifdef AB3D_DOS
+    if (!automap_ensure_hash(level, RENDERER_DOS_AUTOMAP_INITIAL_HASH)) {
+#else
     if (!automap_ensure_hash(level, 2048u)) {
+#endif
         return NULL;
     }
 
@@ -2174,8 +2188,21 @@ bool renderer_automap_preallocate_for_level(LevelState *level)
         want_walls = level->automap_seen_count;
     if (want_walls == 0) return false;
 
-    /* Keep hash load factor <= ~0.6 to match runtime insert policy. */
+    automap_lock();
+    bool walls_ready = automap_ensure_walls(level, want_walls) != 0;
+#ifdef AB3D_DOS
+    /* Large levels can exhaust a fragmented 4 MB heap with a full-map
+     * reservation. Start with enough room for nearby walls and let the
+     * existing growth path expand as the player explores. */
+    if (!walls_ready) {
+        walls_ready = automap_ensure_walls(level, level->automap_seen_count) != 0;
+        want_walls = level->automap_seen_cap;
+    }
+    want_hash = RENDERER_DOS_AUTOMAP_INITIAL_HASH;
+#else
     want_hash = 1024u;
+#endif
+    /* Keep hash load factor <= ~0.6 to match runtime insert policy. */
     while (want_hash < want_walls ||
            ((uint64_t)want_hash * 6u) < ((uint64_t)want_walls * 10u)) {
         if (want_hash > UINT32_MAX / 2u) {
@@ -2185,17 +2212,20 @@ bool renderer_automap_preallocate_for_level(LevelState *level)
         want_hash <<= 1u;
     }
 
-    automap_lock();
-    bool walls_ready = automap_ensure_walls(level, want_walls) != 0;
     bool hash_ready = automap_ensure_hash(level, want_hash) != 0;
-    (void)automap_door_lookup_rebuild_locked(level);
 #ifdef AB3D_DOS
+    if (!hash_ready) {
+        want_hash = RENDERER_DOS_AUTOMAP_INITIAL_HASH;
+        while (want_hash < level->automap_seen_count * 2u) want_hash <<= 1u;
+        hash_ready = automap_ensure_hash(level, want_hash) != 0;
+    }
     /* Reserve the first stage before the optional HUD samples use the
      * remaining level heap. Later growth can also reclaim those samples. */
     bool stage_ready = automap_stage_ensure_slot_capacity(RENDERER_AUTOMAP_STAGE_MAIN_SLOT,64) != 0;
 #else
     bool stage_ready = true;
 #endif
+    (void)automap_door_lookup_rebuild_locked(level);
     automap_unlock();
 
     /* Force a fresh per-frame recompute when the first frame for this level renders. */

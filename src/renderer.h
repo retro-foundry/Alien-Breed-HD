@@ -419,6 +419,10 @@ uint32_t renderer_automap_seen_key_plus1(uint32_t gfx_off,
 /* Serialize automap hash/wall list (threaded world draw vs overlay / level unload). */
 void renderer_automap_lock(void);
 void renderer_automap_unlock(void);
+#ifdef AB3D_DOS
+#define RENDERER_DOS_AUTOMAP_INITIAL_WALLS 64u
+#define RENDERER_DOS_AUTOMAP_INITIAL_HASH 128u
+#endif
 /* Reserve automap seen-wall/hash capacity for a level up front (reduces
  * runtime reallocs while exploring). */
 bool renderer_automap_preallocate_for_level(LevelState *level);
