@@ -5143,6 +5143,37 @@ static inline int32_t renderer_amiga_floor_step_800(int32_t value,unsigned shift
     return value<0?-result:result;
 }
 
+/* Cancel the binary part of an arbitrary native-width projection ratio.
+ * Split the unsigned product at bit 16, retaining the original half-unit
+ * rounding before the shift and final division. Both products fit a native
+ * longword for the supported base widths. */
+static inline int32_t renderer_amiga_floor_step_reduced(int32_t value,unsigned base,
+    unsigned shift,unsigned divisor,uint32_t rounding)
+{
+    uint32_t magnitude=value<0?0u-(uint32_t)value:(uint32_t)value;
+    uint32_t high=(magnitude>>16)*base;
+    uint32_t low=(magnitude&65535u)*base+rounding;
+    uint32_t scaled=shift>=16?(high+(low>>16))>>(shift-16):
+        (high<<(16-shift))+(low>>shift);
+    uint32_t result=divisor==1?scaled:scaled/divisor;
+    return (int32_t)(value<0?0u-result:result);
+}
+
+static inline bool renderer_amiga_floor_steps_reduced(int32_t *u,int32_t *v,
+    const FloorDrawCommon *common,int32_t d1,int32_t d2)
+{
+    unsigned denominator=(unsigned)common->width<<FLOOR_STEP_SHIFT;
+    unsigned shift=__builtin_ctz(denominator);
+    unsigned base=common->base_w;
+    /* For a small shift, bound the entire reduced product to 32 bits.
+     * Larger shifts already fit for every supported base width. */
+    if(shift<16 && base>=(2u<<shift))return false;
+    unsigned divisor=denominator>>shift;
+    *u=renderer_amiga_floor_step_reduced(d1,base,shift,divisor,denominator/2);
+    *v=renderer_amiga_floor_step_reduced(d2,base,shift,divisor,denominator/2);
+    return true;
+}
+
 /* The diagnostic retains the original wide arithmetic, with no row
  * cache, so camera motion and the native-size shortcuts can be checked
  * against it on the actual m68k build. */
@@ -5239,11 +5270,16 @@ static inline void renderer_floor_prepare_row_math(FloorRowMath *row_math,
         v_step=renderer_amiga_floor_step_800(d2,11);
 #endif
     } else {
-        int64_t den = ((int64_t)common->width << FLOOR_STEP_SHIFT);
-        int64_t num_u = (int64_t)d1 * (int64_t)common->base_w;
-        int64_t num_v = (int64_t)d2 * (int64_t)common->base_w;
-        u_step = (int32_t)renderer_divide_i64_i32(num_u >= 0 ? num_u + den / 2 : num_u - den / 2, (int32_t)den);
-        v_step = (int32_t)renderer_divide_i64_i32(num_v >= 0 ? num_v + den / 2 : num_v - den / 2, (int32_t)den);
+#ifdef AB3D_AMIGA
+        if(!renderer_amiga_floor_steps_reduced(&u_step,&v_step,common,d1,d2))
+#endif
+        {
+            int64_t den = ((int64_t)common->width << FLOOR_STEP_SHIFT);
+            int64_t num_u = (int64_t)d1 * (int64_t)common->base_w;
+            int64_t num_v = (int64_t)d2 * (int64_t)common->base_w;
+            u_step = (int32_t)renderer_divide_i64_i32(num_u >= 0 ? num_u + den / 2 : num_u - den / 2, (int32_t)den);
+            v_step = (int32_t)renderer_divide_i64_i32(num_v >= 0 ? num_v + den / 2 : num_v - den / 2, (int32_t)den);
+        }
     }
 
     {
