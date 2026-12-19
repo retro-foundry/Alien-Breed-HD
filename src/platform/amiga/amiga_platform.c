@@ -41,6 +41,9 @@ struct Device *TimerBase;
 SDL_Window *amiga_window;
 static SDL_Window *amiga_game_window;
 bool amiga_direct_rtg=true;
+bool amiga_direct_water_raster=true;
+bool amiga_smooth_water;
+static int water_refraction_override=-1;
 static struct MsgPort *clock_port;
 static struct timerequest *clock_request;
 static uint64_t clock_start;
@@ -56,6 +59,7 @@ bool amiga_benchmark_walk;
 bool amiga_benchmark_route;
 bool amiga_benchmark_hit_flash;
 bool amiga_benchmark_fire;
+bool amiga_benchmark_water_drop;
 int amiga_benchmark_barrel;
 int amiga_benchmark_barrel_distance=128;
 bool amiga_disable_gun_cache;
@@ -69,6 +73,7 @@ bool amiga_static_scene_cache=true;
 bool amiga_generated_wall_code=true;
 bool amiga_verify_scene_cache;
 bool amiga_verify_native_walls;
+bool amiga_verify_native_water;
 bool amiga_verify_native_sprites;
 bool amiga_verify_native_polygons;
 unsigned amiga_native_sprites_verified;
@@ -112,7 +117,13 @@ void amiga_parse_args(int argc, char **argv)
     /* Emu68 supplies devicetree.resource, which is also required by its
      * VideoCore RTG driver. Emu68 1.0.x discards all translated code on an
      * instruction cache flush, making the generated wall sampler costly. */
-    if (OpenResource("devicetree.resource")) amiga_generated_wall_code = false;
+    if (OpenResource("devicetree.resource")) {
+        amiga_generated_wall_code = false;
+        /* Emu68 maps the VideoCore framebuffer write-through. Water
+         * reads and rewrites existing pixels, so keep that work cached
+         * in Fast RAM and upload the finished frame sequentially. */
+        amiga_direct_water_raster = false;
+    }
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) request_width = atoi(argv[++i]);
         else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) request_height = atoi(argv[++i]);
@@ -126,6 +137,7 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--no-generated-wall-code") == 0) amiga_generated_wall_code = false;
         else if (strcmp(argv[i], "--verify-static-scene-cache") == 0) amiga_verify_scene_cache = true;
         else if (strcmp(argv[i], "--verify-native-walls") == 0) amiga_verify_native_walls = true;
+        else if (strcmp(argv[i], "--verify-native-water") == 0) amiga_verify_native_water = true;
         else if (strcmp(argv[i], "--verify-native-sprites") == 0) amiga_verify_native_sprites = true;
         else if (strcmp(argv[i], "--verify-native-polygons") == 0) amiga_verify_native_polygons = true;
         else if (strcmp(argv[i], "--verify-floor-math") == 0) amiga_verify_floor_math = true;
@@ -135,6 +147,9 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--route") == 0) amiga_benchmark_route = true;
         else if (strcmp(argv[i], "--hit-flash") == 0) amiga_benchmark_hit_flash = true;
         else if (strcmp(argv[i], "--fire") == 0) amiga_benchmark_fire = true;
+        else if (strcmp(argv[i], "--water-drop") == 0) amiga_benchmark_water_drop = true;
+        else if (strcmp(argv[i], "--smooth-water") == 0) water_refraction_override = 1;
+        else if (strcmp(argv[i], "--original-water") == 0) water_refraction_override = 0;
         else if (strcmp(argv[i], "--barrel-blast") == 0) amiga_benchmark_barrel = 1;
         else if (strcmp(argv[i], "--barrel-close") == 0) amiga_benchmark_barrel = 2;
         else if (strcmp(argv[i], "--barrel-distance") == 0 && i+1<argc) {
@@ -147,7 +162,10 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--fps-log") == 0) amiga_fps_log = true;
         else if (strcmp(argv[i], "--p96-copy") == 0) p96_copy = true;
         else if (strcmp(argv[i], "--cgx-copy") == 0) p96_copy = false;
-        else if (strcmp(argv[i], "--direct-rtg") == 0) amiga_direct_rtg = true;
+        else if (strcmp(argv[i], "--direct-rtg") == 0) {
+            amiga_direct_rtg = true;
+            amiga_direct_water_raster = true;
+        }
         else if (strcmp(argv[i], "--fast-ram-raster") == 0) amiga_direct_rtg = false;
     }
 }
@@ -499,7 +517,7 @@ void amiga_report_profile(void)
         printf("[RTG HUD FPS] minimum=%u samples=%u below30=%u (excluding first sample)\n",
             hud_min_fps,hud_samples-1,hud_below_30);
     if(amiga_coarse_profile && render_count && clock_frequency) {
-        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI","history","flash","water","floor raster","yield","benchmark audio","audio calls","billboard draw","billboard clip","billboard index","blast","object select","billboard narrowing","sprite groups","sprite rows","sprite columns","polygon"};
+        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI","history","flash","water","floor raster","yield","benchmark audio","audio calls","billboard draw","billboard clip","billboard index","blast","object select","billboard narrowing","sprite groups","sprite rows","sprite columns","polygon","water tint"};
         for(unsigned i=0;i<AMIGA_STAGE_COUNT;i++)
             printf("[RTG STAGE] %s=%lu us/frame\n",names[i],
                 (unsigned long)(coarse_ticks[i]*1000000/((uint64_t)render_count*clock_frequency)));
@@ -671,6 +689,7 @@ int amiga_select_mode(int *width, int *height)
 
 void amiga_apply_settings(GameState *state)
 {
+    if(water_refraction_override>=0)amiga_smooth_water=water_refraction_override!=0;
     if (screen_mode == INVALID_ID) return;
     state->cfg_render_width = GetCyberIDAttr(CYBRIDATTR_WIDTH, screen_mode);
     state->cfg_render_height = GetCyberIDAttr(CYBRIDATTR_HEIGHT, screen_mode);

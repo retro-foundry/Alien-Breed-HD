@@ -103,6 +103,7 @@ void renderer_amiga_scene_report(void)
     printf("[RTG] Static terrain groups: hits=%u captured=%u verified=%u pixels=%u bytes=%u\n",
         amiga_scene_hits,amiga_scene_captures,amiga_scene_verified,amiga_scene_pixels,amiga_scene_bytes);
     if(amiga_verify_native_walls)printf("[RTG] Native wall strips verified=%u\n",amiga_wall_verified);
+    if(amiga_verify_native_water)printf("[RTG] Native water pixels verified=%u\n",amiga_water_verified);
     if(amiga_verify_native_sprites)printf("[RTG] Native sprite batches verified=%u\n",amiga_sprite_batches_verified);
     printf("[RTG] Native geometry queries=%u verified=%u\n",amiga_geometry_fast_queries,amiga_geometry_verified);
     printf("[RTG] Billboard room cache hits=%u misses=%u verified=%u\n",

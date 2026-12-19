@@ -216,7 +216,8 @@ static int settings_write_menu_options_line(FILE *out,
                                             int *saw_run_default,
                                             int *saw_hud_bars,
                                             int *saw_run_speed,
-                                            int *saw_dos_screen_size)
+                                            int *saw_dos_screen_size,
+                                            int *saw_smooth_water)
 {
     char key[64];
 
@@ -273,6 +274,14 @@ static int settings_write_menu_options_line(FILE *out,
         *saw_hud_bars = 1;
         return fprintf(out, "hud_bars=%d\n", state->cfg_hud_bars ? 1 : 0) >= 0;
     }
+#ifdef AB3D_AMIGA
+    if (strcmp(key, "smooth_water") == 0) {
+        *saw_smooth_water = 1;
+        return fprintf(out, "smooth_water=%d\n", amiga_smooth_water ? 1 : 0) >= 0;
+    }
+#else
+    (void)saw_smooth_water;
+#endif
     if (strcmp(key, "dos_screen_size") == 0) {
         *saw_dos_screen_size = 1;
         return fprintf(out, "dos_screen_size=%d\n", (int)state->cfg_dos_screen_size) >= 0;
@@ -299,10 +308,11 @@ static int settings_append_missing_menu_options(FILE *out,
                                                 int saw_run_default,
                                                 int saw_hud_bars,
                                                 int saw_run_speed,
-                                                int saw_dos_screen_size)
+                                                int saw_dos_screen_size,
+                                                int saw_smooth_water)
 {
     if (saw_mouse_look && saw_invert_mouse && saw_mouse_sensitivity && saw_show_fps && saw_volume &&
-        saw_crosshair && saw_gamepad_look_speed && saw_run_default && saw_hud_bars && saw_run_speed && saw_dos_screen_size) {
+        saw_crosshair && saw_gamepad_look_speed && saw_run_default && saw_hud_bars && saw_run_speed && saw_dos_screen_size && saw_smooth_water) {
         return 1;
     }
     if (fprintf(out, "\n# Runtime menu options\n") < 0) return 0;
@@ -348,6 +358,10 @@ static int settings_append_missing_menu_options(FILE *out,
         fprintf(out, "hud_bars=%d\n", state->cfg_hud_bars ? 1 : 0) < 0) {
         return 0;
     }
+#ifdef AB3D_AMIGA
+    if (!saw_smooth_water &&
+        fprintf(out, "smooth_water=%d\n", amiga_smooth_water ? 1 : 0) < 0) return 0;
+#endif
     if (!saw_run_default &&
         fprintf(out, "run_default=%d\n",
                 state->cfg_run_default ? 1 : 0) < 0) {
@@ -375,6 +389,11 @@ static void settings_save_menu_options_to_ini(const GameState *state)
     int saw_hud_bars = 0;
     int saw_run_speed = 0;
     int saw_dos_screen_size = 0;
+#ifdef AB3D_AMIGA
+    int saw_smooth_water = 0;
+#else
+    int saw_smooth_water = 1;
+#endif
     int ok = 1;
 
     if (!state) return;
@@ -428,7 +447,8 @@ static void settings_save_menu_options_to_ini(const GameState *state)
                                                   &saw_run_default,
                                                   &saw_hud_bars,
                                                   &saw_run_speed,
-                                                  &saw_dos_screen_size)) {
+                                                  &saw_dos_screen_size,
+                                                  &saw_smooth_water)) {
                 ok = 0;
                 break;
             }
@@ -449,7 +469,8 @@ static void settings_save_menu_options_to_ini(const GameState *state)
                                                   saw_run_default,
                                                   saw_hud_bars,
                                                   saw_run_speed,
-                                                  saw_dos_screen_size);
+                                                  saw_dos_screen_size,
+                                                  saw_smooth_water);
     }
     if (fclose(out) != 0) ok = 0;
 
@@ -749,6 +770,10 @@ static void apply_line(GameState *state, char *line)
         state->cfg_weapon_draw = parse_bool(val) ? true : false;
     } else if (strcmp(key, "post_tint") == 0) {
         state->cfg_post_tint = parse_bool(val) ? true : false;
+#ifdef AB3D_AMIGA
+    } else if (strcmp(key, "smooth_water") == 0) {
+        amiga_smooth_water = parse_bool(val) ? true : false;
+#endif
     } else if (strcmp(key, "weapon_post_gl") == 0) {
         state->cfg_weapon_post_gl = parse_bool(val) ? true : false;
     }
@@ -886,6 +911,9 @@ static int try_load_settings_file(GameState *state, const char *path, const char
 
 void settings_load(GameState *state)
 {
+#ifdef AB3D_AMIGA
+    amiga_smooth_water=false;
+#endif
 #if !defined(AB3D_DOS) && !defined(AB3D_AMIGA) && !defined(__EMSCRIPTEN__)
     /* Use the same primary desktop as display_init. Refresh the defaults on
      * every INI load so commenting out a previously set value works too. */

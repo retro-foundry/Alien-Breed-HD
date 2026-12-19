@@ -22,6 +22,8 @@ output.mkdir(parents=True, exist_ok=True)
 shutil.copy2(args.exe, output / 'AB3D-RTG')
 shutil.copy2(source / 'amiga/uae/dh0/ab3d.info', output / 'AB3D-RTG.info')
 shutil.copy2(source / 'ab3d.ini.template', output / 'ab3d.ini')
+with (output / 'ab3d.ini').open('a', encoding='utf-8') as ini:
+    ini.write('\n# Water effect: 0 = original scanline sampling, 1 = smooth refraction.\nsmooth_water=0\n')
 for sub, directory in [('vectorobjects', 'amiga/vectorobjects'), ('sounds', 'amiga/sounds'),
                        ('includes', 'amiga/data/includes'), ('levels', 'amiga/data/levels'),
                        ('gfx', 'amiga/data/gfx'), ('pal', 'amiga/pal'), ('pal', 'amiga/data/pal'),

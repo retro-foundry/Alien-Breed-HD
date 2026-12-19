@@ -87,6 +87,9 @@ enum {
     INGAME_OPTIONS_MENU_FPS_COUNTER,
     INGAME_OPTIONS_MENU_VOLUME,
     INGAME_OPTIONS_MENU_HUD_STYLE,
+#ifdef AB3D_AMIGA
+    INGAME_OPTIONS_MENU_WATER_REFRACTION,
+#endif
 #ifdef AB3D_DOS
     INGAME_OPTIONS_MENU_SCREEN_SIZE,
 #endif
@@ -1000,6 +1003,13 @@ static void game_loop_draw_ingame_menu(GameState *state, const GameLoopCtx *ctx)
                  (!state || state->cfg_hud_bars) ? "BARS" : "NUMBERS");
         display_draw_line_of_text(line, INGAME_OPTIONS_MENU_HUD_STYLE + 2);
 
+#ifdef AB3D_AMIGA
+        snprintf(line, sizeof(line), "%c WATER EFFECT : %s",
+                 (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_WATER_REFRACTION) ? '>' : ' ',
+                 amiga_smooth_water ? "SMOOTH" : "ORIGINAL");
+        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_WATER_REFRACTION + 2);
+#endif
+
 #ifdef AB3D_DOS
         snprintf(line, sizeof(line), "%c SCREEN SIZE  : %3d%%",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_SCREEN_SIZE) ? '>' : ' ',
@@ -1262,6 +1272,14 @@ static void game_loop_select_options_menu_item(GameState *state, GameLoopCtx *ct
         state->cfg_hud_bars = !state->cfg_hud_bars;
         settings_save_menu_options(state);
         break;
+
+#ifdef AB3D_AMIGA
+    case INGAME_OPTIONS_MENU_WATER_REFRACTION:
+        amiga_smooth_water = !amiga_smooth_water;
+        if(!ctx->ingame_menu_frontend)renderer_amiga_prepare_water_blends(&state->level);
+        settings_save_menu_options(state);
+        break;
+#endif
 
 #ifdef AB3D_DOS
     case INGAME_OPTIONS_MENU_SCREEN_SIZE:

@@ -377,6 +377,12 @@ void amiga_raster_wall_magnified_320(uint16_t *dst,unsigned count,const uint8_t 
 void amiga_raster_wall_mapped(uint16_t *dst,unsigned count,unsigned stride,
     const uint8_t *column,const uint16_t *palette,uint32_t y,uint32_t dy,unsigned mask)
 {
+    /* Magnified columns already reuse their decoded color. Row-map
+     * preparation for these spans is only useful to the generated sampler. */
+    if(dy<65536 && (!wall_code || stride!=320)) {
+        amiga_raster_wall_decoded(dst,count,stride,column,palette,y,dy,mask);
+        return;
+    }
     if(stride==320 && last_compiled_map && count==last_compiled_map->count &&
        mask==last_compiled_map->mask && last_compiled_map->compiled) {
         unsigned wrap=((mask+1)<<16)-1;
@@ -1143,6 +1149,8 @@ void amiga_raster_prepare_gameplay_caches(void)
     amiga_prepare_floor_span_cache();
     printf("[RTG] Gameplay caches: %u wall row maps, %u shaded columns, generated wall code %s\n",
         row_offsets?map_slots:0,shade_colors?shade_slots:0,wall_code?"enabled":"disabled");
+    printf("[RTG] Water rendering: %s\n",
+        amiga_direct_rtg && amiga_direct_water_raster?"direct RTG when available":"Fast RAM");
 }
 
 static void report_floor_cache(void)

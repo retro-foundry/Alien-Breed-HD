@@ -3076,6 +3076,10 @@ static WaterSourceView g_water_source;
 static uint8_t g_water_file_level_max = 0;
 #ifdef AB3D_DOS
 static const uint8_t (*g_water_level_phase_lut)[WATER_PHASE_BYTES];
+#elif defined(AB3D_AMIGA)
+/* Duplicate the first row so the packed U-byte carry can wrap V without
+ * another mask in the native water sampler. */
+static uint16_t g_water_level_phase_lut[8][64 * 64 + 64];
 #else
 static uint8_t g_water_level_phase_lut[8][64 * 64];
 #endif
@@ -3086,7 +3090,7 @@ static inline const uint8_t *renderer_water_phase_data(unsigned phase)
     if(g_water_source.prepared)
         return g_water_source.data+phase*WATER_PHASE_BYTES*sizeof(uint16_t);
 #endif
-    return g_water_level_phase_lut[phase];
+    return (const uint8_t *)g_water_level_phase_lut[phase];
 }
 static inline uint8_t renderer_water_phase_level(const uint8_t *phase,unsigned index)
 {
@@ -3096,7 +3100,11 @@ static inline uint8_t renderer_water_phase_level(const uint8_t *phase,unsigned i
         return (uint8_t)(value>>10);
     }
 #endif
+#ifdef AB3D_AMIGA
+    return (uint8_t)(((const uint16_t *)phase)[index]>>8);
+#else
     return phase[index];
+#endif
 }
 static inline uint8_t renderer_water_source_byte(const uint8_t *data,size_t offset)
 {
@@ -3127,6 +3135,28 @@ static inline RendererPixel renderer_water_color(unsigned row,unsigned sample)
 static uint8_t amiga_water_gb[65536];
 static uint32_t amiga_water_components[WATER_BRIGHTEN_ROW_COUNT][256];
 static uint16_t amiga_water_native[4096];
+typedef struct {
+    uint16_t red[256],green[256],blue[256];
+} AmigaWaterBlend;
+static AmigaWaterBlend *amiga_water_blends;
+static uint8_t amiga_water_u_phase[256];
+static unsigned amiga_water_u_offset=UINT_MAX;
+static RendererPixel *amiga_water_verify_pixels;
+static unsigned amiga_water_verify_capacity,amiga_water_verified;
+static bool amiga_water_drawn;
+
+bool renderer_amiga_water_visible(const GameState *state)
+{
+    /* Use the previous rendered water coverage as well as the current
+     * room's plane, so a drop into a pool switches before the first
+     * submerged frame. A dry room looking into water is caught by the
+     * rendered spans. */
+    if(amiga_water_drawn || g_renderer.last_fill_screen_water!=0)return true;
+    if(!state)return false;
+    const PlayerState *view=state->mode==MODE_SLAVE?&state->plr2:&state->plr1;
+    ZoneInfo room;
+    return level_get_zone_info(&state->level,view->zone,&room)==0 && room.water_y<room.floor_y;
+}
 
 static void renderer_amiga_prepare_water_colors(void)
 {
@@ -3147,7 +3177,9 @@ static inline unsigned renderer_amiga_water_index(uint32_t u,uint32_t v,unsigned
     return ((packed>>2)&0xfc0)|(packed&63);
 }
 
-static void renderer_amiga_water_span(RendererPixel *out,unsigned count,
+/* The original scalar sampler is also our pixel oracle for the optimized
+ * sampler, including the packed U-byte carry and rounded colour blend. */
+static void renderer_amiga_water_reference(RendererPixel *out,unsigned count,
     const RendererPixel *bg0,const RendererPixel *bg1,const uint8_t *phase,
     unsigned shade,unsigned offset,const uint8_t *blend,
     uint32_t u,uint32_t v,uint32_t du,uint32_t dv)
@@ -3155,7 +3187,7 @@ static void renderer_amiga_water_span(RendererPixel *out,unsigned count,
     const RendererPixel (*colors)[256]=g_water_brighten_cw_lut+shade;
     if(!bg1) {
         while(count--) {
-            unsigned row=phase[renderer_amiga_water_index(u,v,offset)];
+            unsigned row=renderer_water_phase_level(phase,renderer_amiga_water_index(u,v,offset));
             *out++=colors[row][amiga_water_gb[*bg0++]];
             u+=du;v+=dv;
         }
@@ -3163,12 +3195,142 @@ static void renderer_amiga_water_span(RendererPixel *out,unsigned count,
     }
     const uint32_t (*components)[256]=amiga_water_components+shade;
     while(count--) {
-        unsigned row=phase[renderer_amiga_water_index(u,v,offset)];
+        unsigned row=renderer_water_phase_level(phase,renderer_amiga_water_index(u,v,offset));
         const uint32_t *palette=components[row];
         unsigned pair=(palette[amiga_water_gb[*bg0++]]<<4)|palette[amiga_water_gb[*bg1++]];
         unsigned rgb=(blend[pair>>16]<<8)|(blend[(pair>>8)&255]<<4)|blend[pair&255];
         *out++=amiga_water_native[rgb];
         u+=du;v+=dv;
+    }
+}
+
+/* Phase entries contain the palette row in their high byte. On 68k the
+ * sampled green/blue index can be moved straight into the low byte,
+ * leaving a complete palette index with no shift, mask or add. */
+static inline void renderer_amiga_water_single_span(RendererPixel *out,unsigned count,
+    const RendererPixel *source,const uint16_t *phase,const uint8_t *colors,
+    uint32_t u,uint32_t v,uint32_t du,uint32_t dv)
+{
+    if(!count)return;
+    unsigned pixel=0,index,row;
+    --count;
+    if(!dv) {
+        phase+=(v>>16)&0xfc0;
+        __asm__ volatile(
+            "1: move.l %[u],%[index]\n\tswap %[index]\n\tand.w #255,%[index]\n\t"
+            "move.b (%[uphase],%[index].w),%[index]\n\t"
+            "move.w (%[phase],%[index].w*2),%[index]\n\t"
+            "move.w (%[source])+,%[pixel]\n\t"
+            "move.b (%[gb],%[pixel].l),%[index]\n\t"
+            "move.w (%[colors],%[index].w*2),(%[out])+\n\t"
+            "add.l %[du],%[u]\n\tdbra %[count],1b"
+            : [u] "+&d"(u),[index] "=&d"(index),[pixel] "+&d"(pixel),[count] "+&d"(count),
+              [source] "+&a"(source),[out] "+&a"(out)
+            : [du] "d"(du),[phase] "a"(phase),[colors] "a"(colors),
+              [uphase] "a"(amiga_water_u_phase),[gb] "a"(amiga_water_gb) : "cc","memory");
+    } else if(!du) {
+        phase+=amiga_water_u_phase[(u>>16)&255];
+        __asm__ volatile(
+            "1: move.l %[v],%[index]\n\tswap %[index]\n\tand.w #0xfc0,%[index]\n\t"
+            "move.w (%[phase],%[index].w*2),%[index]\n\t"
+            "move.w (%[source])+,%[pixel]\n\t"
+            "move.b (%[gb],%[pixel].l),%[index]\n\t"
+            "move.w (%[colors],%[index].w*2),(%[out])+\n\t"
+            "add.l %[dv],%[v]\n\tdbra %[count],1b"
+            : [v] "+&d"(v),[index] "=&d"(index),[pixel] "+&d"(pixel),[count] "+&d"(count),
+              [source] "+&a"(source),[out] "+&a"(out)
+            : [dv] "d"(dv),[phase] "a"(phase),[colors] "a"(colors),
+              [gb] "a"(amiga_water_gb) : "cc","memory");
+    } else {
+        __asm__ volatile(
+            "1: move.l %[u],%[index]\n\tswap %[index]\n\tand.w #255,%[index]\n\t"
+            "move.b (%[uphase],%[index].w),%[index]\n\t"
+            "move.l %[v],%[row]\n\tswap %[row]\n\tand.w #0xfc0,%[row]\n\t"
+            "add.w %[index],%[row]\n\tmove.w (%[phase],%[row].w*2),%[row]\n\t"
+            "move.w (%[source])+,%[pixel]\n\t"
+            "move.b (%[gb],%[pixel].l),%[row]\n\t"
+            "move.w (%[colors],%[row].w*2),(%[out])+\n\t"
+            "add.l %[du],%[u]\n\tadd.l %[dv],%[v]\n\tdbra %[count],1b"
+            : [u] "+&d"(u),[v] "+&d"(v),[index] "=&d"(index),[row] "=&d"(row),
+              [pixel] "+&d"(pixel),[count] "+&d"(count),[source] "+&a"(source),[out] "+&a"(out)
+            : [du] "d"(du),[dv] "d"(dv),[phase] "a"(phase),[colors] "a"(colors),
+              [uphase] "a"(amiga_water_u_phase),[gb] "a"(amiga_water_gb) : "cc","memory");
+    }
+}
+
+static __attribute__((noinline)) void renderer_amiga_water_sample(RendererPixel *out,unsigned count,
+    const RendererPixel *bg0,const RendererPixel *bg1,const uint8_t *phase,
+    unsigned shade,unsigned offset,unsigned alpha,const uint8_t *blend,
+    uint32_t u,uint32_t v,uint32_t du,uint32_t dv)
+{
+    /* Rounded 0RGB interpolation at these endpoints always selects a
+     * single sample, including the largest possible channel difference. */
+    if(bg1 && alpha>=247) { bg0=bg1; bg1=NULL; }
+    else if(alpha<=8)bg1=NULL;
+
+    /* wateroff is an eight-bit bias added to the packed UV word. Cache
+     * its U component and the carry into V once per animation offset.
+     * Shifting V ahead of the loop lets the native sampler extract both
+     * phase coordinates with word swaps and short masks. */
+    if(amiga_water_u_offset!=offset) {
+        for(unsigned i=0;i<256;++i) {
+            unsigned biased=i+offset;
+            amiga_water_u_phase[i]=(biased&63)|((biased>>8)<<6);
+        }
+        amiga_water_u_offset=offset;
+    }
+    v<<=6;
+    dv<<=6;
+    const uint16_t *phase_offsets=(const uint16_t *)phase;
+    const uint8_t *colors=(const uint8_t *)&g_water_brighten_cw_lut+shade*WATER_BRIGHTEN_ROW_BYTES;
+    if(!bg1) {
+        renderer_amiga_water_single_span(out,count,bg0,phase_offsets,colors,u,v,du,dv);
+    } else {
+        const uint8_t *components=(const uint8_t *)&amiga_water_components+shade*256*sizeof(uint32_t);
+        const AmigaWaterBlend *native=amiga_water_blends?amiga_water_blends+alpha:NULL;
+        while(count--) {
+            unsigned row_offset=phase_offsets[((v>>16)&0xfc0)+amiga_water_u_phase[(u>>16)&255]];
+            unsigned first=amiga_water_gb[*bg0++],second=amiga_water_gb[*bg1++];
+            if(first==second) {
+                const RendererPixel *palette=(const RendererPixel *)(colors+row_offset*sizeof *out);
+                *out++=palette[first];
+            } else {
+                const uint32_t *palette=(const uint32_t *)(components+row_offset*sizeof *palette);
+                unsigned pair=(palette[first]<<4)|palette[second];
+                if(native) {
+                    *out++=native->red[pair>>16]|native->green[(pair>>8)&255]|native->blue[pair&255];
+                } else {
+                    unsigned rgb=(blend[pair>>16]<<8)|(blend[(pair>>8)&255]<<4)|blend[pair&255];
+                    *out++=amiga_water_native[rgb];
+                }
+            }
+            u+=du;v+=dv;
+        }
+    }
+}
+
+static void renderer_amiga_water_span(RendererPixel *out,unsigned count,
+    const RendererPixel *bg0,const RendererPixel *bg1,const uint8_t *phase,
+    unsigned shade,unsigned offset,unsigned alpha,const uint8_t *blend,
+    uint32_t u,uint32_t v,uint32_t du,uint32_t dv)
+{
+    if(amiga_verify_native_water) {
+        if(count>amiga_water_verify_capacity) {
+            RendererPixel *pixels=realloc(amiga_water_verify_pixels,(size_t)count*sizeof *pixels);
+            if(!pixels)ab3d_out_of_memory("native water verification",(size_t)count*sizeof *pixels);
+            amiga_water_verify_pixels=pixels;
+            amiga_water_verify_capacity=count;
+        }
+        renderer_amiga_water_reference(amiga_water_verify_pixels,count,bg0,bg1,phase,
+            shade,offset,blend,u,v,du,dv);
+    }
+    renderer_amiga_water_sample(out,count,bg0,bg1,phase,shade,offset,alpha,blend,u,v,du,dv);
+    if(amiga_verify_native_water) {
+        if(memcmp(out,amiga_water_verify_pixels,(size_t)count*sizeof *out)) {
+            fprintf(stderr,"Native water pixel mismatch in %u-pixel span\n",count);
+            exit(1);
+        }
+        amiga_water_verified+=count;
     }
 }
 #endif
@@ -3399,9 +3561,18 @@ static void renderer_build_water_level_phase_lut(const uint8_t *water_file, size
             for (int u = 0; u < 64; u++) {
                 uint16_t d5 = (uint16_t)(((uint16_t)v << 8) | (uint16_t)u);
                 size_t wi = ((size_t)d5 << 2) + phase_off;
-                g_water_level_phase_lut[phase][(v << 6) | u] = (wi < water_file_size) ? water_file[wi] : 0;
+                uint8_t level=(wi < water_file_size) ? water_file[wi] : 0;
+#ifdef AB3D_AMIGA
+                g_water_level_phase_lut[phase][(v << 6) | u]=(uint16_t)level<<8;
+#else
+                g_water_level_phase_lut[phase][(v << 6) | u]=level;
+#endif
             }
         }
+#ifdef AB3D_AMIGA
+        memcpy(g_water_level_phase_lut[phase]+64*64,g_water_level_phase_lut[phase],
+               64*sizeof g_water_level_phase_lut[phase][0]);
+#endif
     }
 #endif
 
@@ -5777,6 +5948,50 @@ void renderer_amiga_prepare_gameplay(void)
     amiga_raster_prepare_gameplay_caches();
     amiga_prepare_flash_luts();
 }
+void renderer_amiga_prepare_water_blends(const LevelState *level)
+{
+    printf("[RTG] Water refraction: %s\n",amiga_smooth_water?"smooth":"original");
+    if(!amiga_smooth_water) {
+        ab3d_aligned_free(amiga_water_blends);amiga_water_blends=NULL;
+        return;
+    }
+    if(amiga_water_blends || !amiga12_blend_nibble_lut_ready)return;
+    bool wet=false;
+    for(int zone=0;zone<level_zone_slot_count(level);++zone) {
+        ZoneInfo room;
+        if(level_get_zone_info(level,(int16_t)zone,&room)==0 && room.water_y<room.floor_y) {
+            wet=true;
+            break;
+        }
+    }
+    size_t bytes=256*sizeof *amiga_water_blends;
+    if(!wet || AvailMem(MEMF_FAST)<bytes+512u*1024)return;
+    amiga_water_blends=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,bytes);
+    if(!amiga_water_blends)return;
+
+    /* Expand each rounded nibble directly into its RGB565PC channel.
+     * Combining the three lookups eliminates the separate 0RGB conversion
+     * for interpolated water pixels. Allocate only after required level
+     * assets and the other gameplay caches are ready. */
+    uint16_t red[16],green[16],blue[16];
+    for(unsigned n=0;n<16;++n) {
+        red[n]=renderer_pixel_from_c12(n<<8);
+        green[n]=renderer_pixel_from_c12(n<<4);
+        blue[n]=renderer_pixel_from_c12(n);
+    }
+    for(unsigned alpha=0;alpha<256;++alpha) {
+        AmigaWaterBlend *native=&amiga_water_blends[alpha];
+        const uint8_t *blend=amiga12_blend_nibble_lut[alpha];
+        for(unsigned pair=0;pair<256;++pair) {
+            unsigned n=blend[pair];
+            native->red[pair]=red[n];
+            native->green[pair]=green[n];
+            native->blue[pair]=blue[n];
+        }
+    }
+    if(amiga_coarse_profile)printf("[RTG] Native water blend tables: %lu KiB Fast RAM\n",
+        (unsigned long)(bytes/1024));
+}
 void renderer_amiga_release_gameplay(void)
 {
     amiga_raster_clear_prepared_sprites();
@@ -5784,6 +5999,7 @@ void renderer_amiga_release_gameplay(void)
     renderer_amiga_release_floor_rows();
     amiga_raster_release_gameplay_caches();
     amiga_release_flash_luts();
+    ab3d_aligned_free(amiga_water_blends);amiga_water_blends=NULL;
     renderer_amiga_release_gun_frames();
     ab3d_aligned_free(amiga_wall_depth);amiga_wall_depth=NULL;
 }
@@ -9576,6 +9792,105 @@ static void renderer_amiga_floor_polygon(RenderSliceContext *ctx,const FloorDraw
 }
 #endif
 
+typedef struct {
+    int first,second;
+    unsigned fraction;
+} WaterRefractionRows;
+
+static inline WaterRefractionRows renderer_water_refraction_rows(int y,int height,int row_dist,int32_t dist)
+{
+    /* AB3DI texturedwater computes a vertical offset in its 80-line view.
+     * The sine table here is half scale, so double it to match bigsine. */
+    int sin_idx=((dist<<7)+(int32_t)g_water_wtan_draw)&8191;
+    int32_t sine=(int32_t)sin_lookup((int16_t)sin_idx)*2;
+    int32_t den=dist+300;
+    int amiga_y=(y*80)/height;
+    int disttobot=79-amiga_y;
+    if(disttobot<1)disttobot=1;
+#ifdef AB3D_AMIGA
+    if(!amiga_smooth_water) {
+        /* Original texturedwater divides the sine by distance+300,
+         * shifts the integer quotient by six, then clamps in the
+         * 80-line view. Scale that whole-row offset to the RTG height
+         * and sample one scanline, as the original copper renderer did. */
+        int32_t lines=(den?sine/den:0)>>6;
+        lines+=2;
+        if(lines>=disttobot)lines=disttobot-1;
+        int32_t scaled=lines*height;
+        int offset=scaled>=0?(scaled+40)/80:(scaled-40)/80;
+        if(row_dist<0)offset=-offset;
+        int row=y+offset;
+        if(row<0)row=0;
+        if(row>=height)row=height-1;
+        return (WaterRefractionRows){.first=row,.second=row,.fraction=0};
+    }
+#endif
+    int32_t offset=0;
+    if(den!=0) {
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        offset=renderer_water_vertical_refraction(sine,dist);
+#else
+        offset=(int32_t)(((int64_t)sine<<8)/((int64_t)den<<6));
+#endif
+    }
+    offset+=2<<8;
+    if(offset>=(disttobot<<8))offset=(disttobot<<8)-1;
+    if(row_dist<0)offset=-offset;
+    if(height!=80) {
+#ifdef AB3D_AMIGA
+        /* The floor distance is positive, so the offset is bounded by
+         * 2^11 and fits a signed 32-bit product at every native height. */
+        int32_t scaled=offset*height/80;
+        if(amiga_verify_native_water && scaled!=(int32_t)(((int64_t)offset*height)/80)) {
+            fprintf(stderr,"Native water refraction scale mismatch\n");exit(1);
+        }
+        offset=scaled;
+#else
+        offset=(int32_t)(((int64_t)offset*height)/80);
+#endif
+    }
+    int32_t refr_y_fp=(y<<8)+offset;
+    WaterRefractionRows rows={.first=refr_y_fp>>8,.fraction=(unsigned)refr_y_fp&255};
+    rows.second=rows.first+1;
+    if(rows.first<0)rows.first=0;
+    if(rows.first>=height)rows.first=height-1;
+    if(rows.second<0)rows.second=0;
+    if(rows.second>=height)rows.second=height-1;
+    return rows;
+}
+
+#ifdef AB3D_AMIGA
+typedef struct {
+    int y,height,dist;
+    uint16_t phase;
+    bool ceiling,smooth,ready;
+    WaterRefractionRows rows;
+} AmigaWaterRefraction;
+static AmigaWaterRefraction amiga_water_refraction_rows[512];
+
+static WaterRefractionRows renderer_amiga_water_refraction(int y,int height,int row_dist,int32_t dist)
+{
+    /* Adjacent water polygons often share the same plane and scanlines.
+     * Reuse their exact refraction coordinates, including the clamped
+     * source rows and fractional blend, without another pair of divides. */
+    AmigaWaterRefraction *entry=&amiga_water_refraction_rows[(unsigned)y&511];
+    bool ceiling=row_dist<0;
+    if(!entry->ready || entry->y!=y || entry->height!=height || entry->dist!=dist ||
+       entry->phase!=g_water_wtan_draw || entry->ceiling!=ceiling || entry->smooth!=amiga_smooth_water) {
+        *entry=(AmigaWaterRefraction){.y=y,.height=height,.dist=dist,
+            .phase=g_water_wtan_draw,.ceiling=ceiling,.smooth=amiga_smooth_water,.ready=true,
+            .rows=renderer_water_refraction_rows(y,height,row_dist,dist)};
+    } else if(amiga_verify_native_water) {
+        WaterRefractionRows reference=renderer_water_refraction_rows(y,height,row_dist,dist);
+        if(reference.first!=entry->rows.first || reference.second!=entry->rows.second ||
+           reference.fraction!=entry->rows.fraction) {
+            fprintf(stderr,"Native water refraction cache mismatch\n");exit(1);
+        }
+    }
+    return entry->rows;
+}
+#endif
+
 static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
                                          int16_t y, int16_t x_left, int16_t x_right,
                                          int16_t shade_x_left, int16_t shade_x_right,
@@ -9641,6 +9956,35 @@ static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
     }
 
     renderer_pick_mark_row_span(ctx, y, xl, xr, renderer_pick_zone_encode(ctx->pick_zone_id));
+
+#ifdef AB3D_AMIGA
+    if(is_water && !g_renderer_rgb_raster_expand && g_water_file && g_water_file_size>=65536u &&
+       g_water_brighten_cw_lut_ready && g_water_file_level_max<=9u &&
+       g_water_level_phase_lut_ready && amiga12_blend_nibble_lut_ready &&
+       (!ctx->active_floor_trace_stats || !ctx->active_floor_trace_stats->active)) {
+        int row_dist=renderer_floor_row_dist_from_screen_y(y,renderer_view_center_y());
+        renderer_floor_prepare_row_math(&row_math,rs,floor_common,row_dist);
+        WaterRefractionRows refr=renderer_amiga_water_refraction(y,rs->height,row_dist,row_math.dist);
+        unsigned count=xr-xl+1;
+        unsigned shade=((uint32_t)row_math.dist&0xff00u)>>8;
+        if(shade>12)shade=12;
+        uint32_t u=row_math.u_base+(uint32_t)xl*(uint32_t)row_math.u_step;
+        uint32_t v=row_math.v_base+(uint32_t)xl*(uint32_t)row_math.v_step;
+        const RendererPixel *bg0=cwbuf+(size_t)refr.first*rs->width+xl;
+        const RendererPixel *bg1=refr.fraction && refr.first!=refr.second
+            ?cwbuf+(size_t)refr.second*rs->width+xl:NULL;
+        amiga_water_drawn=true;
+        if(ctx->profile_collect_stats) {
+            ctx->workload_stats.floor_spans++;
+            ctx->workload_stats.floor_pixels+=count;
+            ctx->workload_stats.water_pixels+=count;
+        }
+        renderer_amiga_water_span(cwbuf+(size_t)y*rs->width+xl,count,bg0,bg1,
+            renderer_water_phase_data(g_water_src_phase&7u),shade,g_water_off,refr.fraction,
+            bg1?renderer_blend_lut(refr.fraction):NULL,u,v,row_math.u_step,row_math.v_step);
+        return;
+    }
+#endif
 
 #if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     /* pastfloorbright/GOURSEL with the already-native palette: keep water
@@ -9772,47 +10116,10 @@ static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
         v_fp += (uint32_t)((int64_t)xl * (int64_t)v_step);
     }
 
-    int32_t water_refr_y_off_fp = 0;
-    if (is_water) {
-        /* AB3DI texturedwater computes vertical refraction once per scanline. */
-        int sin_idx = (((dist << 7) + (int32_t)g_water_wtan_draw) & 8191);
-        /* AB3DI texturedwater reads directly from bigsine (range ~[-32767,32767]).
-         * Our shared sin_lookup table is half-scale (~[-16384,16384]), so double
-         * here to match Amiga water wobble without affecting non-water systems. */
-        int32_t sine = (int32_t)sin_lookup((int16_t)sin_idx) << 1;
-        int32_t den = dist + 300;
-        /* AB3DI texturedwater:
-         *   d0 = ((sin(dst*128 + wtan) / (dst+300)) >> 6) + 2 */
-        int32_t refr_y_off_fp = 0;
-        if (den != 0) {
-#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
-            refr_y_off_fp = renderer_water_vertical_refraction(sine, dist);
-#else
-            refr_y_off_fp = (int32_t)(((int64_t)sine << 8) / ((int64_t)den << 6));
-#endif
-        }
-        refr_y_off_fp += (2 << 8);
-
-        /* AB3DI disttobot clamp is in 80-line view space:
-         *   if (d0 >= disttobot) d0 = disttobot-1 */
-        {
-            int amiga_y = (int)((y * 80) / ((rs->height > 0) ? rs->height : 1));
-            int disttobot = 79 - amiga_y;
-            if (disttobot < 1) disttobot = 1;
-            if (refr_y_off_fp >= (disttobot << 8))
-                refr_y_off_fp = (disttobot << 8) - 1;
-        }
-        if (row_dist < 0) refr_y_off_fp = -refr_y_off_fp; /* AB3DI: if (above) d0 = -d0 */
-
-        /* Convert Amiga 80-line offset to current render height. */
-        if (rs->height != 80) {
-            refr_y_off_fp = (int32_t)(((int64_t)refr_y_off_fp * rs->height) / 80);
-        }
-
-        water_refr_y_off_fp = refr_y_off_fp;
-    }
-
     const int span_len = xr - xl + 1;
+#ifdef AB3D_AMIGA
+    if(is_water)amiga_water_drawn=true;
+#endif
     if (ctx && ctx->profile_collect_stats) {
         ctx->workload_stats.floor_spans++;
         ctx->workload_stats.floor_pixels += (uint64_t)span_len;
@@ -9856,14 +10163,9 @@ static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
     int water_refr_frac = 0;
     int water_has_next_refr = 0;
     if (is_water) {
-        int32_t refr_y_fp = ((int32_t)y << 8) + water_refr_y_off_fp;
-        int refr_y = (int)(refr_y_fp >> 8);
-        water_refr_frac = (int)(refr_y_fp & 0xFF);
-        int refr_y_next = refr_y + 1;
-        if (refr_y < 0) refr_y = 0;
-        if (refr_y >= rs->height) refr_y = rs->height - 1;
-        if (refr_y_next < 0) refr_y_next = 0;
-        if (refr_y_next >= rs->height) refr_y_next = rs->height - 1;
+        WaterRefractionRows refr=renderer_water_refraction_rows(y,rs->height,row_dist,dist);
+        int refr_y=refr.first,refr_y_next=refr.second;
+        water_refr_frac=(int)refr.fraction;
         water_has_next_refr = (water_refr_frac > 0 && refr_y_next != refr_y);
         water_refr_base0 = (size_t)refr_y * (size_t)rs->width;
         water_refr_base1 = (size_t)refr_y_next * (size_t)rs->width;
@@ -10117,7 +10419,7 @@ static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
             if(shade>12)shade=12;
             renderer_amiga_water_span(row16,span_len,cwbuf+bg_cw_i0,
                 water_has_next_refr?cwbuf+bg_cw_i1:NULL,water_phase_lut,shade,
-                (uint16_t)g_water_off,water_blend_nibble_lut,u_fp,v_fp,u_step,v_step);
+                (uint16_t)g_water_off,water_refr_frac,water_blend_nibble_lut,u_fp,v_fp,u_step,v_step);
             return;
         }
 #endif
@@ -16716,6 +17018,10 @@ static void renderer_reset_level_sky_cache_internal(void)
     memset(amiga_point_reciprocal_frame,0,sizeof amiga_point_reciprocal_frame);
     renderer_amiga_scene_reset();
     ab3d_aligned_free(amiga_wall_verify);amiga_wall_verify=NULL;
+    free(amiga_water_verify_pixels);amiga_water_verify_pixels=NULL;
+    amiga_water_verify_capacity=amiga_water_verified=0;
+    ab3d_aligned_free(amiga_water_blends);amiga_water_blends=NULL;
+    amiga_water_drawn=false;
     amiga_motion_zone_door_data=amiga_motion_zone_lift_data=NULL;
     memset(amiga_motion_door_zones,0,sizeof amiga_motion_door_zones);
     memset(amiga_motion_lift_zones,0,sizeof amiga_motion_lift_zones);
@@ -19984,7 +20290,13 @@ static void renderer_draw_display_impl(GameState *state)
         }
 #endif
         if (!used_threaded_tint) {
+#ifdef AB3D_AMIGA
+            uint64_t water_tint_start=tint_water>0 && amiga_profile_active()?SDL_GetPerformanceCounter():0;
+#endif
             renderer_apply_underwater_tint(tint_water);
+#ifdef AB3D_AMIGA
+            if(water_tint_start)amiga_profile_stage(AMIGA_STAGE_WATER_TINT,water_tint_start);
+#endif
             tint_workers = (tint_water > 0) ? 1 : 0;
         } else {
 #ifndef AB3D_NO_THREADS
@@ -20092,6 +20404,9 @@ static void renderer_draw_display_impl(GameState *state)
 }
 
 void renderer_draw_display(GameState *state) {
+#ifdef AB3D_AMIGA
+    amiga_water_drawn=false;
+#endif
 #ifdef AB3D_DOS
     dos_profile_begin(DOS_RENDER);
 #endif

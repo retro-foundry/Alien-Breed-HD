@@ -199,6 +199,35 @@ static bool verify_amiga_water_filter(GameState *state, GameLoopCtx *ctx)
     audio_stop_all();
     return amiga_paula_filter_state()==0;
 }
+
+/* Start above the deep pool near the beginning of Level C and let the
+ * normal player gravity and water physics bring the camera to the floor. */
+static bool prepare_amiga_water_drop(GameState *state)
+{
+    const int zone=20, x=-976, z=-752;
+    const uint8_t *room=level_get_zone_data_ptr(&state->level,zone);
+    if(state->current_level!=2 || !room || obj_w(room)!=zone ||
+       level_find_zone_for_point(&state->level,x,z,zone)!=zone) {
+        fprintf(stderr,"[RTG BENCH] Water drop requires the original level C pool\n");
+        return false;
+    }
+    PlayerState *p=&state->plr1;
+    int32_t water=obj_l(room+ZONE_OFF_WATER);
+    int32_t floor=obj_l(room+ZONE_OFF_FLOOR);
+    int32_t offset=(int32_t)(room-state->level.data);
+    p->xoff=p->s_xoff=p->oldxoff=p->p_xoff=p->s_oldxoff=x*65536;
+    p->zoff=p->s_zoff=p->oldzoff=p->p_zoff=p->s_oldzoff=z*65536;
+    p->yoff=p->s_yoff=p->oldyoff=p->p_yoff=water-4096;
+    p->tyoff=p->s_tyoff=floor-PLAYER_HEIGHT;
+    p->yvel=p->s_yvel=0;
+    p->zone=p->s_zone=zone;
+    p->roompt=p->s_roompt=p->old_roompt=p->s_old_roompt=offset;
+    p->list_of_graph_rooms=p->s_list_of_graph_rooms=offset+ZONE_OFF_LIST_OF_GRAPH;
+    p->points_to_rotate_ptr=p->s_points_to_rotate_ptr=offset+obj_w(room+ZONE_OFF_PTS);
+    p->angpos=p->s_angpos=p->oldangpos=0;
+    state->infinite_health=true;
+    return true;
+}
 #endif
 
 /*
@@ -326,6 +355,10 @@ int main(int argc, char *argv[])
             bool pass=renderer_amiga_verify_gun_frames(&g_state);
             tear_down_game(&g_state);
             return pass?0:1;
+        }
+        if(amiga_benchmark_water_drop && !prepare_amiga_water_drop(&g_state)) {
+            tear_down_game(&g_state);
+            return 1;
         }
         srand(1);
         int initial_angle=g_state.plr1.angpos;

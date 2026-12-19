@@ -62,12 +62,29 @@ then rotate in the next part of the level. `--profile-coarse` also reports
 rendering, presentation, and actual FPS samples during normal gameplay.
 Both profiling options add timing overhead. Omit them when measuring FPS. `--fast-ram-raster` forces drawing in Fast RAM
 when using an RTG board whose video memory is slower for CPU rendering.
+On PiStorm/Emu68, the game automatically renders water-visible frames in Fast
+RAM, then uploads the finished frame to RTG. `--direct-rtg` forces direct
+RTG drawing when available, including water, for performance comparisons.
 
 On PiStorm and other Emu68 systems exposing `devicetree.resource`, the
 game automatically uses its static wall sampling routines. This avoids
 the translated-code cache flushes caused by generated wall routines on
 Emu68 1.0.x. The `--no-generated-wall-code` argument also disables wall
 code generation on other systems for testing.
+
+`--benchmark 180 --level 3 --water-drop --turn --width 320 --height 240 --depth 16 --profile-coarse`
+replays the drop into the deep pool in the original third level while
+turning. Omit `--turn` to measure a fixed view as the player falls and
+settles. `--verify-native-water` compares each optimized water span to the
+original scalar sampler. Native refraction uses cached phase and row
+coordinates and optional precomputed RGB565 blend tables when Fast RAM
+is available.
+
+The default Water Effect in the Amiga Options menu uses the original
+Amiga's single-scanline refraction. Choose Smooth for the HD two-row
+interpolated effect. The choice is saved as `smooth_water` in `ab3d.ini`
+(0 for Original, 1 for Smooth). `--original-water` and `--smooth-water`
+select the respective effect for benchmark comparisons.
 
 `--benchmark 720 --level 1 --route --hit-flash --fire --width 320 --height 240 --depth 16`
 exercises walking, turning, damage flashes and sustained firing. Omit

@@ -664,6 +664,7 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
     renderer_amiga_prepare_scene_cache();
     renderer_amiga_prepare_gun_frames();
     amiga_raster_prepare_small_wall_cache();
+    renderer_amiga_prepare_water_blends(&state->level);
 #endif
     (void)map_ready;
 
