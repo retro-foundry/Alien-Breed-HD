@@ -2433,6 +2433,9 @@ typedef AB3D_CACHELINE_ALIGN struct {
     int16_t wall_top_clip;
     int16_t wall_bot_clip;
     const int16_t *foreground_floor_occlude_top;
+#ifdef AB3D_AMIGA
+    int16_t foreground_floor_min_top,foreground_floor_max_top;
+#endif
     RendererZoneTraceFloorStats *active_floor_trace_stats;
     int16_t slice_left;
     int16_t slice_right;
@@ -2483,6 +2486,10 @@ static void render_slice_context_reset(RenderSliceContext *ctx,
     ctx->wall_top_clip = -1;
     ctx->wall_bot_clip = -1;
     ctx->foreground_floor_occlude_top = NULL;
+#ifdef AB3D_AMIGA
+    ctx->foreground_floor_min_top=0;
+    ctx->foreground_floor_max_top=INT16_MAX;
+#endif
     ctx->active_floor_trace_stats = NULL;
     ctx->slice_left = left;
     ctx->slice_right = right;
@@ -3139,11 +3146,21 @@ typedef struct {
     uint16_t red[256],green[256],blue[256];
 } AmigaWaterBlend;
 static AmigaWaterBlend *amiga_water_blends;
+/* Four copies of each phase's 64-texel row preserve the original packed
+ * U-byte wrap/carry. A single table fetch also supplies the color-row
+ * offset for an already expanded green/blue RGB565 sample. */
+typedef struct {
+    uint16_t phase[8][64*256+64];
+    uint16_t colors[WATER_BRIGHTEN_ROW_COUNT][2048];
+} AmigaWaterSingleLookup;
+static AmigaWaterSingleLookup *amiga_water_single_lookup;
 static uint8_t amiga_water_u_phase[256];
 static unsigned amiga_water_u_offset=UINT_MAX;
 static RendererPixel *amiga_water_verify_pixels;
 static unsigned amiga_water_verify_capacity,amiga_water_verified;
 static bool amiga_water_drawn;
+static unsigned amiga_water_spans,amiga_water_pixels,amiga_water_wide_rows;
+static unsigned amiga_floor_poly_rejects;
 
 bool renderer_amiga_water_visible(const GameState *state)
 {
@@ -3258,8 +3275,68 @@ static inline void renderer_amiga_water_single_span(RendererPixel *out,unsigned 
     }
 }
 
+static inline void renderer_amiga_water_packed_span(RendererPixel *out,unsigned count,
+    const RendererPixel *source,const uint16_t *phase,const uint16_t *colors,
+    uint32_t u,uint32_t v,uint32_t du,uint32_t dv)
+{
+    if(!count)return;
+    unsigned row,index,pixel;
+#define WATER_PACKED_COLOR \
+    "move.w (%[phase],%[row].w*2),%[row]\n\t" \
+    "move.w (%[source])+,%[pixel]\n\t" \
+    "ror.w #8,%[pixel]\n\tand.w #0x7ff,%[pixel]\n\t" \
+    "or.w %[pixel],%[row]\n\t" \
+    "move.w (%[colors],%[row].w*2),(%[out])+\n\t"
+    if(!dv) {
+        phase+=((v>>16)&63)*256;
+        --count;
+        __asm__ volatile(
+            "1: move.l %[u],%[row]\n\tswap %[row]\n\tand.w #255,%[row]\n\t"
+            WATER_PACKED_COLOR "add.l %[du],%[u]\n\tdbra %[count],1b"
+            : [u] "+&d"(u),[row] "=&d"(row),[pixel] "=&d"(pixel),[count] "+&d"(count),
+              [source] "+&a"(source),[out] "+&a"(out)
+            : [du] "d"(du),[phase] "a"(phase),[colors] "a"(colors):"cc","memory");
+        return;
+    }
+    v<<=8;dv<<=8;
+    if(!du) {
+        phase+=(u>>16)&255;
+        --count;
+        __asm__ volatile(
+            "1: move.l %[v],%[row]\n\tswap %[row]\n\tand.w #0x3f00,%[row]\n\t"
+            WATER_PACKED_COLOR "add.l %[dv],%[v]\n\tdbra %[count],1b"
+            : [v] "+&d"(v),[row] "=&d"(row),[pixel] "=&d"(pixel),[count] "+&d"(count),
+              [source] "+&a"(source),[out] "+&a"(out)
+            : [dv] "d"(dv),[phase] "a"(phase),[colors] "a"(colors):"cc","memory");
+        return;
+    }
+#define WATER_PACKED_SAMPLE \
+    "move.l %[v],%[row]\n\tswap %[row]\n\t" \
+    "move.l %[u],%[index]\n\tswap %[index]\n\t" \
+    "move.b %[index],%[row]\n\tand.w #0x3fff,%[row]\n\t" \
+    WATER_PACKED_COLOR "add.l %[du],%[u]\n\tadd.l %[dv],%[v]\n\t"
+    unsigned groups=count/4;
+    if(groups) {
+        --groups;
+        __asm__ volatile("1: " WATER_PACKED_SAMPLE WATER_PACKED_SAMPLE WATER_PACKED_SAMPLE WATER_PACKED_SAMPLE
+            "dbra %[groups],1b"
+            : [u] "+&d"(u),[v] "+&d"(v),[row] "=&d"(row),[index] "=&d"(index),
+              [pixel] "=&d"(pixel),[groups] "+&d"(groups),[source] "+&a"(source),[out] "+&a"(out)
+            : [du] "d"(du),[dv] "d"(dv),[phase] "a"(phase),[colors] "a"(colors):"cc","memory");
+    }
+    if(count&3) {
+        unsigned tail=(count&3)-1;
+        __asm__ volatile("1: " WATER_PACKED_SAMPLE "dbra %[tail],1b"
+            : [u] "+&d"(u),[v] "+&d"(v),[row] "=&d"(row),[index] "=&d"(index),
+              [pixel] "=&d"(pixel),[tail] "+&d"(tail),[source] "+&a"(source),[out] "+&a"(out)
+            : [du] "d"(du),[dv] "d"(dv),[phase] "a"(phase),[colors] "a"(colors):"cc","memory");
+    }
+#undef WATER_PACKED_SAMPLE
+#undef WATER_PACKED_COLOR
+}
+
 static __attribute__((noinline)) void renderer_amiga_water_sample(RendererPixel *out,unsigned count,
-    const RendererPixel *bg0,const RendererPixel *bg1,const uint8_t *phase,
+    const RendererPixel *bg0,const RendererPixel *bg1,unsigned phase_index,
     unsigned shade,unsigned offset,unsigned alpha,const uint8_t *blend,
     uint32_t u,uint32_t v,uint32_t du,uint32_t dv)
 {
@@ -3267,6 +3344,14 @@ static __attribute__((noinline)) void renderer_amiga_water_sample(RendererPixel 
      * single sample, including the largest possible channel difference. */
     if(bg1 && alpha>=247) { bg0=bg1; bg1=NULL; }
     else if(alpha<=8)bg1=NULL;
+
+    if(!bg1 && amiga_water_single_lookup) {
+        renderer_amiga_water_packed_span(out,count,bg0,
+            amiga_water_single_lookup->phase[phase_index]+offset,
+            amiga_water_single_lookup->colors[shade],u,v,du,dv);
+        return;
+    }
+    const uint8_t *phase=renderer_water_phase_data(phase_index);
 
     /* wateroff is an eight-bit bias added to the packed UV word. Cache
      * its U component and the carry into V once per animation offset.
@@ -3310,7 +3395,7 @@ static __attribute__((noinline)) void renderer_amiga_water_sample(RendererPixel 
 }
 
 static void renderer_amiga_water_span(RendererPixel *out,unsigned count,
-    const RendererPixel *bg0,const RendererPixel *bg1,const uint8_t *phase,
+    const RendererPixel *bg0,const RendererPixel *bg1,unsigned phase_index,
     unsigned shade,unsigned offset,unsigned alpha,const uint8_t *blend,
     uint32_t u,uint32_t v,uint32_t du,uint32_t dv)
 {
@@ -3321,10 +3406,10 @@ static void renderer_amiga_water_span(RendererPixel *out,unsigned count,
             amiga_water_verify_pixels=pixels;
             amiga_water_verify_capacity=count;
         }
-        renderer_amiga_water_reference(amiga_water_verify_pixels,count,bg0,bg1,phase,
+        renderer_amiga_water_reference(amiga_water_verify_pixels,count,bg0,bg1,renderer_water_phase_data(phase_index),
             shade,offset,blend,u,v,du,dv);
     }
-    renderer_amiga_water_sample(out,count,bg0,bg1,phase,shade,offset,alpha,blend,u,v,du,dv);
+    renderer_amiga_water_sample(out,count,bg0,bg1,phase_index,shade,offset,alpha,blend,u,v,du,dv);
     if(amiga_verify_native_water) {
         if(memcmp(out,amiga_water_verify_pixels,(size_t)count*sizeof *out)) {
             fprintf(stderr,"Native water pixel mismatch in %u-pixel span\n",count);
@@ -4872,18 +4957,25 @@ static inline int32_t renderer_floor_compute_cam_scale(int16_t scaleval)
 static inline void renderer_floor_prepare_common(FloorDrawCommon *common,
                                                  const RendererState *rs,
                                                  int32_t floor_height,
-                                                 int16_t scaleval)
+                                                 int16_t scaleval,
+                                                 bool fractional_height)
 {
     /* Keep the established Floor Parallax Fix 2x distance scale, but quantize
      * view-height changes to the same 1/256 world-Y unit used by wall/floor edge
      * projection. AB3DI.s DrawDisplay builds flooryoff from yoff>>8 before
      * itsafloordraw, so sub-unit bob must not move floor UVs ahead of walls. */
-    int32_t fh_8 = (floor_height >> WORLD_Y_FRAC_BITS) << 1;
     uint64_t dist_num_abs;
-    int64_t dist_num = (int64_t)fh_8 * (int64_t)rs->proj_y_scale * (int64_t)RENDER_SCALE;
-
-    if (dist_num < 0) dist_num_abs = (uint64_t)(-dist_num);
-    else dist_num_abs = (uint64_t)dist_num;
+    if(fractional_height) {
+        /* Water retains its fractional height on both sides of the eye.
+         * Use that exact distance as the scanline cache key too. */
+        int64_t height=floor_height;
+        if(height<0)height=-height;
+        dist_num_abs=(uint64_t)(height*2*rs->proj_y_scale*RENDER_SCALE/(1<<WORLD_Y_FRAC_BITS));
+    } else {
+        int32_t fh_8=(floor_height>>WORLD_Y_FRAC_BITS)*2;
+        int64_t dist_num=(int64_t)fh_8*rs->proj_y_scale*RENDER_SCALE;
+        dist_num_abs=dist_num<0?(uint64_t)(-dist_num):(uint64_t)dist_num;
+    }
 
     common->width = (rs->width > 0) ? rs->width : 1;
     common->base_w = renderer_clamp_base_width(g_proj_base_width);
@@ -4951,16 +5043,16 @@ static inline int32_t renderer_floor_compute_dist(const RendererState *rs,
     if (abs_row_dist <= g_floor_row_abs_recip_limit && g_floor_row_abs_recip_fp[abs_row_dist] != 0u) {
 #ifdef AB3D_AMIGA
         /* The reciprocal is at most 2^22 (the near-plane rows have
-         * already returned). For the ordinary height range, split the
+         * already returned). Split a 32-bit distance numerator's
          * 24-bit-rounded product into 16-bit partial products so a
          * software 64-bit multiply and shift are unnecessary on the 060. */
-        if(common->dist_num_abs<=0x00ffffffu) {
+        if(common->dist_num_abs<=UINT32_MAX) {
             uint32_t a=(uint32_t)common->dist_num_abs;
             uint32_t b=g_floor_row_abs_recip_fp[abs_row_dist];
             uint32_t ah=a>>16,bh=b>>16,al=a&65535,bl=b&65535;
-            uint32_t low=al*bl,cross=ah*bl+al*bh;
-            uint32_t fraction=(low&0xffffff)+((cross&255)<<16)+(1u<<23);
-            uint32_t distance=(ah*bh<<8)+(cross>>8)+(low>>24)+(fraction>>24);
+            uint32_t low=al*bl,cross1=ah*bl,cross2=al*bh;
+            uint32_t fraction=(low&0xffffff)+((cross1&255)<<16)+((cross2&255)<<16)+(1u<<23);
+            uint32_t distance=(ah*bh<<8)+(cross1>>8)+(cross2>>8)+(low>>24)+(fraction>>24);
             if(distance<16)distance=16;
             if(distance>(uint32_t)rs->floor_uv_dist_max)distance=rs->floor_uv_dist_max;
             return (int32_t)distance;
@@ -4978,23 +5070,25 @@ static inline int32_t renderer_floor_compute_dist(const RendererState *rs,
 }
 
 #ifdef AB3D_AMIGA
-/* At 320x240 the height-relative projection base is 853 and the floor
- * step denominator is 320*512 = 5*32768. Split off the low 15 bits before
+/* At 320x240/640x480 the height-relative projection base is 853 and the
+ * floor step denominator is 5*2^15 or 5*2^16. Split off the low bits before
  * multiplying so the exact rounded quotient uses only 32-bit arithmetic. */
-static inline int32_t renderer_amiga_floor_step_320(int32_t value)
+static inline int32_t renderer_amiga_floor_step_853(int32_t value,unsigned shift)
 {
     uint32_t magnitude=value<0?0u-(uint32_t)value:(uint32_t)value;
-    uint32_t scaled=(magnitude>>15)*853u+(((magnitude&32767)*853u+81920u)>>15);
+    uint32_t mask=(1u<<shift)-1;
+    uint32_t scaled=(magnitude>>shift)*853u+(((magnitude&mask)*853u+(5u<<(shift-1)))>>shift);
     int32_t result=(int32_t)(scaled/5);
     return value<0?-result:result;
 }
 
-/* The equivalent base at 320x256 is 800. Cancel 800/(320*512)
- * to 5/1024 and split the product so even extreme signed steps stay exact. */
-static inline int32_t renderer_amiga_floor_step_256(int32_t value)
+/* The equivalent base at 320x256/640x512 is 800. Cancel the ratio
+ * to 5/1024 or 5/2048 and split the product so signed steps stay exact. */
+static inline int32_t renderer_amiga_floor_step_800(int32_t value,unsigned shift)
 {
     uint32_t magnitude=value<0?0u-(uint32_t)value:(uint32_t)value;
-    int32_t result=(int32_t)((magnitude>>10)*5u+(((magnitude&1023)*5u+512u)>>10));
+    uint32_t mask=(1u<<shift)-1;
+    int32_t result=(int32_t)((magnitude>>shift)*5u+(((magnitude&mask)*5u+(1u<<(shift-1)))>>shift));
     return value<0?-result:result;
 }
 
@@ -5080,12 +5174,18 @@ static inline void renderer_floor_prepare_row_math(FloorRowMath *row_math,
         v_step=renderer_round_shift_away_i32(d2,FLOOR_STEP_SHIFT-1);
 #endif
 #ifdef AB3D_AMIGA
-    } else if(common->width==320 && common->base_w==853) {
-        u_step=renderer_amiga_floor_step_320(d1);
-        v_step=renderer_amiga_floor_step_320(d2);
-    } else if(common->width==320 && common->base_w==800) {
-        u_step=renderer_amiga_floor_step_256(d1);
-        v_step=renderer_amiga_floor_step_256(d2);
+    } else if(common->base_w==853 && common->width==320) {
+        u_step=renderer_amiga_floor_step_853(d1,15);
+        v_step=renderer_amiga_floor_step_853(d2,15);
+    } else if(common->base_w==853 && common->width==640) {
+        u_step=renderer_amiga_floor_step_853(d1,16);
+        v_step=renderer_amiga_floor_step_853(d2,16);
+    } else if(common->base_w==800 && common->width==320) {
+        u_step=renderer_amiga_floor_step_800(d1,10);
+        v_step=renderer_amiga_floor_step_800(d2,10);
+    } else if(common->base_w==800 && common->width==640) {
+        u_step=renderer_amiga_floor_step_800(d1,11);
+        v_step=renderer_amiga_floor_step_800(d2,11);
 #endif
     } else {
         int64_t den = ((int64_t)common->width << FLOOR_STEP_SHIFT);
@@ -5568,6 +5668,10 @@ static void renderer_configure_water_assets(const uint8_t *water_file,size_t wat
 #endif
                                )
 {
+#ifdef AB3D_AMIGA
+    ab3d_aligned_free(amiga_water_single_lookup);
+    amiga_water_single_lookup=NULL;
+#endif
 #if defined(AB3D_DOS) && defined(AB3D_NATIVE_RGB565)
     g_water_source=*source;
 #endif
@@ -5948,14 +6052,33 @@ void renderer_amiga_prepare_gameplay(void)
     amiga_raster_prepare_gameplay_caches();
     amiga_prepare_flash_luts();
 }
+static void renderer_amiga_prepare_water_single_lookup(void)
+{
+    if(amiga_water_single_lookup || !g_water_level_phase_lut_ready ||
+       !g_water_brighten_cw_lut_ready || g_water_file_level_max>9)return;
+    size_t bytes=sizeof *amiga_water_single_lookup;
+    if(AvailMem(MEMF_FAST)<bytes+512u*1024)return;
+    AmigaWaterSingleLookup *lookup=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,bytes);
+    if(!lookup)return;
+    for(unsigned phase=0;phase<8;++phase) {
+        for(unsigned v=0;v<64;++v)for(unsigned u=0;u<256;++u) {
+            unsigned level=g_water_level_phase_lut[phase][v*64+(u&63)]>>8;
+            lookup->phase[phase][v*256+u]=(uint16_t)(level<<11);
+        }
+        memcpy(lookup->phase[phase]+64*256,lookup->phase[phase],64*sizeof(uint16_t));
+    }
+    for(unsigned row=0;row<WATER_BRIGHTEN_ROW_COUNT;++row)for(unsigned gb=0;gb<2048;++gb) {
+        unsigned sample=(((gb>>7)&15)<<4)|((gb>>1)&15);
+        lookup->colors[row][gb]=g_water_brighten_cw_lut[row][sample];
+    }
+    amiga_water_single_lookup=lookup;
+    if(amiga_coarse_profile)printf("[RTG] Native single-row water tables: %lu KiB Fast RAM\n",
+        (unsigned long)(bytes/1024));
+}
+
 void renderer_amiga_prepare_water_blends(const LevelState *level)
 {
     printf("[RTG] Water refraction: %s\n",amiga_smooth_water?"smooth":"original");
-    if(!amiga_smooth_water) {
-        ab3d_aligned_free(amiga_water_blends);amiga_water_blends=NULL;
-        return;
-    }
-    if(amiga_water_blends || !amiga12_blend_nibble_lut_ready)return;
     bool wet=false;
     for(int zone=0;zone<level_zone_slot_count(level);++zone) {
         ZoneInfo room;
@@ -5964,6 +6087,13 @@ void renderer_amiga_prepare_water_blends(const LevelState *level)
             break;
         }
     }
+    if(!amiga_smooth_water) {
+        ab3d_aligned_free(amiga_water_blends);amiga_water_blends=NULL;
+        if(wet)renderer_amiga_prepare_water_single_lookup();
+        return;
+    }
+    ab3d_aligned_free(amiga_water_single_lookup);amiga_water_single_lookup=NULL;
+    if(amiga_water_blends || !amiga12_blend_nibble_lut_ready)return;
     size_t bytes=256*sizeof *amiga_water_blends;
     if(!wet || AvailMem(MEMF_FAST)<bytes+512u*1024)return;
     amiga_water_blends=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,bytes);
@@ -6000,6 +6130,7 @@ void renderer_amiga_release_gameplay(void)
     amiga_raster_release_gameplay_caches();
     amiga_release_flash_luts();
     ab3d_aligned_free(amiga_water_blends);amiga_water_blends=NULL;
+    ab3d_aligned_free(amiga_water_single_lookup);amiga_water_single_lookup=NULL;
     renderer_amiga_release_gun_frames();
     ab3d_aligned_free(amiga_wall_depth);amiga_wall_depth=NULL;
 }
@@ -8093,13 +8224,18 @@ static void renderer_wall_flat_rows(RenderSliceContext *ctx, int first, int last
     /* Long, constant-depth strips share one compiled vertical sampling
      * pattern. Reuse that code across the whole wall; short strips retain
      * the contiguous row gather. */
-    if(decoded && width==320 && count>=16 && cb-ct+1>=48) {
-        if((uint32_t)dy<=16384 && cb-ct+1>=64 && cb-ct+1<=256) {
-            AmigaWallRectColumn rect[count];
-            for(int i=0;i<count;++i)
-                rect[i]=(AmigaWallRectColumn){columns[i].strip,shared_palette?shared_palette:columns[i].palette,y,dy};
-            amiga_raster_wall_rect_320(pixels+ct*width+first,count,cb-ct+1,rect,mask,false,false);
-        } else for(int i=0;i<count;++i) {
+    if(decoded && count>=16 && cb-ct+1>=64 && (uint32_t)dy<=16384) {
+        AmigaWallRectColumn rect[320];
+        for(int start=0;start<count;) {
+            int batch=count-start;
+            if(batch>320)batch=320;
+            for(int i=0;i<batch;++i)
+                rect[i]=(AmigaWallRectColumn){columns[start+i].strip,shared_palette?shared_palette:columns[start+i].palette,y,dy};
+            amiga_raster_wall_rect(pixels+ct*width+first+start,width,batch,cb-ct+1,rect,mask,false,false);
+            start+=batch;
+        }
+    } else if(decoded && width==320 && count>=16 && cb-ct+1>=48) {
+        for(int i=0;i<count;++i) {
             const uint16_t *palette=shared_palette?shared_palette:columns[i].palette;
             RendererPixel *out=pixels+ct*width+first+i;
             amiga_raster_wall_mapped(out,cb-ct+1,width,columns[i].strip,palette,y,dy,mask);
@@ -8249,30 +8385,30 @@ typedef struct {
     AmigaWallRectColumn columns[320];
 } AmigaWallRectBatch;
 
-static void renderer_amiga_flush_wall_rect(AmigaWallRectBatch *batch,unsigned mask)
+static void renderer_amiga_flush_wall_rect(AmigaWallRectBatch *batch,unsigned stride,unsigned mask)
 {
     if(batch->width>=16)
-        amiga_raster_wall_rect_320(batch->out,batch->width,batch->height,batch->columns,
+        amiga_raster_wall_rect(batch->out,stride,batch->width,batch->height,batch->columns,
                                     mask,batch->cap_top,batch->cap_bottom);
     else for(unsigned i=0;i<batch->width;++i) {
         const AmigaWallRectColumn *c=&batch->columns[i];
         uint16_t *out=batch->out+i;
-        amiga_raster_wall_mapped(out,batch->height,320,c->column,c->palette,c->y,c->dy,mask);
-        if(batch->cap_top)out[-320]=out[0];
-        if(batch->cap_bottom)out[batch->height*320]=out[(batch->height-1)*320];
+        amiga_raster_wall_mapped(out,batch->height,stride,c->column,c->palette,c->y,c->dy,mask);
+        if(batch->cap_top)out[-(int)stride]=out[0];
+        if(batch->cap_bottom)out[batch->height*stride]=out[(batch->height-1)*stride];
     }
     batch->width=0;
 }
 
-/* Normal 320-pixel opaque wall strips have bounded texture numerators.
+/* Native opaque wall strips have bounded texture numerators.
  * Wider projection products use two 32-bit multiplies when both parts fit. */
-static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext *ctx,int first,int last,
+static __attribute__((noinline)) bool renderer_amiga_wall_columns(RenderSliceContext *ctx,int first,int last,
     const DosWallInterpolants *walk,int32_t top_factor,int32_t bot_factor,uint32_t texture_height,
     const uint8_t *texture,const uint8_t *pal,int rows,unsigned mask,int horand,int fromtile,
     uint32_t yoff,int d6_max)
 {
-    if(g_renderer.width!=320 ||
-       ctx->profile_collect_stats || fromtile<0 ||
+    const int width=g_renderer.width;
+    if(ctx->profile_collect_stats || fromtile<0 ||
        horand<0 || fromtile+horand>=1024 || rows<16 || rows>256)return false;
     const AmigaWallTexture *decoded=amiga_wall_texture_lookup(texture);
     if(!decoded || !decoded->column_offsets)return false;
@@ -8371,62 +8507,62 @@ static __attribute__((noinline)) bool renderer_amiga_wall_320(RenderSliceContext
         uint32_t height=bot-top;
         if(height!=prior_height){prior_height=height;dy=texture_height/height;}
         uint32_t y=(uint32_t)(ct-top)*dy+yoff;
-        uint16_t *out=pixels+ct*320+x;
+        uint16_t *out=pixels+ct*width+x;
         unsigned count=cb-ct+1;
         int left=x==first && x>ctx->slice_left,right=x==last && x+1<ctx->slice_right;
         bool cap_top=ct>ctx->top_clip,cap_bottom=!floor_occluded && cb<ctx->bot_clip;
-        if(rect_enabled && !left && !right && dy<=16384 && count>=64 && count<=256) {
-            if(rect.width && (rect.out+rect.width!=out || rect.height!=count ||
+        if(rect_enabled && !left && !right && dy<=16384 && count>=64) {
+            if(rect.width && (rect.width==320 || rect.out+rect.width!=out || rect.height!=count ||
                rect.cap_top!=cap_top || rect.cap_bottom!=cap_bottom))
-                renderer_amiga_flush_wall_rect(&rect,mask);
+                renderer_amiga_flush_wall_rect(&rect,width,mask);
             if(!rect.width) {
                 rect.out=out;rect.height=count;rect.cap_top=cap_top;rect.cap_bottom=cap_bottom;
             }
             rect.columns[rect.width++]=(AmigaWallRectColumn){strip,palette,y,dy};
         } else {
-            if(rect.width)renderer_amiga_flush_wall_rect(&rect,mask);
+            if(rect.width)renderer_amiga_flush_wall_rect(&rect,width,mask);
             if(amiga_rotation_reused) {
-                amiga_raster_wall_cached(out,count,320,strip,palette,y,dy,mask);
-                if(left)amiga_raster_wall_cached(out-1,count,320,strip,palette,y,dy,mask);
-                if(right)amiga_raster_wall_cached(out+1,count,320,strip,palette,y,dy,mask);
+                amiga_raster_wall_cached(out,count,width,strip,palette,y,dy,mask);
+                if(left)amiga_raster_wall_cached(out-1,count,width,strip,palette,y,dy,mask);
+                if(right)amiga_raster_wall_cached(out+1,count,width,strip,palette,y,dy,mask);
             } else {
-                amiga_raster_wall_mapped(out,count,320,strip,palette,y,dy,mask);
-                if(left)amiga_raster_wall_decoded(out-1,count,320,strip,palette,y,dy,mask);
-                if(right)amiga_raster_wall_decoded(out+1,count,320,strip,palette,y,dy,mask);
+                amiga_raster_wall_mapped(out,count,width,strip,palette,y,dy,mask);
+                if(left)amiga_raster_wall_decoded(out-1,count,width,strip,palette,y,dy,mask);
+                if(right)amiga_raster_wall_decoded(out+1,count,width,strip,palette,y,dy,mask);
             }
-            if(cap_top)out[-320]=out[0];
-            if(cap_bottom)out[count*320]=out[(count-1)*320];
+            if(cap_top)out[-width]=out[0];
+            if(cap_bottom)out[count*width]=out[(count-1)*width];
         }
         if(clip && !amiga_scene_record_clip && !left && !right)
             renderer_column_clip_add_span_prechecked(clip,x,ct>ctx->top_clip?ct-1:ct,cb<ctx->bot_clip?cb+1:cb,z);
         else if(ctx->update_column_clip)renderer_wall_register_column(ctx,x,ct,cb,z,left,right,clip);
     }
-    if(rect.width)renderer_amiga_flush_wall_rect(&rect,mask);
+    if(rect.width)renderer_amiga_flush_wall_rect(&rect,width,mask);
     return true;
 }
 #endif
 
 #ifdef AB3D_AMIGA
-typedef struct {
-    int16_t top[320],bot[320],top2[320],bot2[320];
-    int32_t z[320],z2[320];
-} AmigaWallVerifyClip;
-typedef struct {
-    RendererPixel pixels[320*240];
-    AmigaWallVerifyClip before,after;
-} AmigaWallVerify;
-static AmigaWallVerify *amiga_wall_verify;
+static void *amiga_wall_verify;
+static size_t amiga_wall_verify_bytes;
 static unsigned amiga_wall_verified;
 
-static void renderer_amiga_verify_clip(AmigaWallVerifyClip *saved,bool restore)
+typedef enum { AMIGA_CLIP_SAVE, AMIGA_CLIP_RESTORE, AMIGA_CLIP_COMPARE } AmigaClipCheck;
+
+static bool renderer_amiga_verify_clip(uint8_t *saved,AmigaClipCheck mode)
 {
     ColumnClip *clip=&g_renderer.clip;
+    unsigned width=g_renderer.width;
 #define VERIFY_CLIP(field) do { \
-    if(restore)memcpy(clip->field,saved->field,sizeof saved->field); \
-    else memcpy(saved->field,clip->field,sizeof saved->field); \
+    size_t bytes=width*sizeof *clip->field; \
+    if(mode==AMIGA_CLIP_RESTORE)memcpy(clip->field,saved,bytes); \
+    else if(mode==AMIGA_CLIP_SAVE)memcpy(saved,clip->field,bytes); \
+    else if(memcmp(saved,clip->field,bytes))return false; \
+    saved+=bytes; \
 } while(0)
     VERIFY_CLIP(top);VERIFY_CLIP(bot);VERIFY_CLIP(top2);VERIFY_CLIP(bot2);VERIFY_CLIP(z);VERIFY_CLIP(z2);
 #undef VERIFY_CLIP
+    return true;
 }
 #endif
 
@@ -8554,6 +8690,10 @@ static void renderer_wall_native_columns_reference(RenderSliceContext *ctx, int 
         } else texture_column=reuse_texture?renderer_amiga_texture_column((int32_t)(tex_acc>>16),inv_z):renderer_wall_tex_column(tex_acc>>16,inv_z);
         previous_texture_column=texture_column;
         previous_inverse=(uint32_t)inv_z;
+        if(amiga_verify_native_walls && texture_column!=renderer_wall_tex_column(tex_acc>>16,inv_z)) {
+            fprintf(stderr,"Native wall texture coordinate mismatch at column %d\n",x);
+            exit(1);
+        }
         int col=(texture_column&horand)+fromtile;
 #else
         int col = (renderer_wall_tex_column(tex_acc >> 16, inv_z) & horand) + fromtile;
@@ -8565,6 +8705,12 @@ static void renderer_wall_native_columns_reference(RenderSliceContext *ctx, int 
 #endif
 #ifdef AB3D_AMIGA
         static const uint16_t zero_texel;
+        if(amiga_verify_native_walls && decoded && col>=0 &&
+           (uint64_t)((unsigned)col/3)*rows+mask>=decoded->words) {
+            fprintf(stderr,"Native wall texture column %d exceeds %u words (rows=%d, mask=%u)\n",
+                col,decoded->words,rows,mask);
+            exit(1);
+        }
         const uint8_t *column = col < 0 ? (const uint8_t *)&zero_texel :
             decoded ? amiga_decoded_wall_column(decoded,col,rows) : texture+(col/3)*rows*2;
         unsigned shift = col < 0 ? 0 : (col % 3) * 5;
@@ -8595,7 +8741,15 @@ static void renderer_wall_native_columns_reference(RenderSliceContext *ctx, int 
         uint64_t start = ctx->profile_collect_stats ? SDL_GetPerformanceCounter() : 0;
 #ifdef AB3D_AMIGA
         if(decoded) {
-            if(amiga_rotation_reused) {
+            if(amiga_verify_native_walls) {
+                uint32_t phase=y;
+                for(int row=0;row<=cb-ct;++row,phase+=dy) {
+                    uint16_t color=palette[column[(phase>>16)&row_mask]];
+                    out[row*width]=color;
+                    if(left)out[row*width-1]=color;
+                    if(right)out[row*width+1]=color;
+                }
+            } else if(amiga_rotation_reused) {
                 amiga_raster_wall_cached(out,cb-ct+1,width,column,palette,y,dy,row_mask);
                 if(left)amiga_raster_wall_cached(out-1,cb-ct+1,width,column,palette,y,dy,row_mask);
                 if(right)amiga_raster_wall_cached(out+1,cb-ct+1,width,column,palette,y,dy,row_mask);
@@ -8645,38 +8799,49 @@ static __attribute__((noinline)) void renderer_amiga_wall_verify_dispatch(Render
     int32_t top_factor,int32_t bot_factor,uint32_t texture_height,const uint8_t *texture,
     const uint8_t *pal,int rows,unsigned mask,int horand,int fromtile,uint32_t yoff,int d6_max)
 {
-    bool verify=amiga_verify_native_walls && g_renderer.width==320 && g_renderer.height==240 &&
+    bool verify=amiga_verify_native_walls &&
         !amiga_scene_record_clip && g_renderer.clip.top && g_renderer.clip.bot && g_renderer.clip.top2 &&
         g_renderer.clip.bot2 && g_renderer.clip.z && g_renderer.clip.z2;
+    int width=g_renderer.width,height=g_renderer.height;
     RendererPixel *target=g_renderer.cw_buffer;
-    int verify_left=first>0?first-1:0,verify_right=last<319?last+2:320;
+    int verify_left=first>0?first-1:0,verify_right=last<width-1?last+2:width;
+    RendererPixel *pixels=NULL;
+    uint8_t *before=NULL,*after=NULL;
     if(verify) {
-        if(!amiga_wall_verify)amiga_wall_verify=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,sizeof *amiga_wall_verify);
+        size_t pixel_bytes=(size_t)width*height*sizeof(RendererPixel);
+        size_t clip_bytes=(size_t)width*(4*sizeof(int16_t)+2*sizeof(int32_t));
+        size_t bytes=pixel_bytes+2*clip_bytes;
+        if(amiga_wall_verify_bytes!=bytes) {
+            ab3d_aligned_free(amiga_wall_verify);
+            amiga_wall_verify=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,bytes);
+            amiga_wall_verify_bytes=bytes;
+        }
         if(!amiga_wall_verify){fprintf(stderr,"Native wall verification allocation failed\n");exit(1);}
-        for(int y=0;y<240;++y)memcpy(amiga_wall_verify->pixels+y*320+verify_left,
-            target+y*320+verify_left,(verify_right-verify_left)*2);
-        renderer_amiga_verify_clip(&amiga_wall_verify->before,false);
-        g_renderer.cw_buffer=amiga_wall_verify->pixels;
+        pixels=amiga_wall_verify;
+        before=(uint8_t *)pixels+pixel_bytes;
+        after=before+clip_bytes;
+        for(int y=0;y<height;++y)memcpy(pixels+y*width+verify_left,
+            target+y*width+verify_left,(verify_right-verify_left)*sizeof *pixels);
+        renderer_amiga_verify_clip(before,AMIGA_CLIP_SAVE);
+        g_renderer.cw_buffer=pixels;
     }
-    bool fast=renderer_amiga_wall_320(ctx,first,last,walk,top_factor,bot_factor,texture_height,
+    bool fast=renderer_amiga_wall_columns(ctx,first,last,walk,top_factor,bot_factor,texture_height,
        texture,pal,rows,mask,horand,fromtile,yoff,d6_max);
     if(verify) {
         g_renderer.cw_buffer=target;
         if(fast) {
-            renderer_amiga_verify_clip(&amiga_wall_verify->after,false);
-            renderer_amiga_verify_clip(&amiga_wall_verify->before,true);
+            renderer_amiga_verify_clip(after,AMIGA_CLIP_SAVE);
+            renderer_amiga_verify_clip(before,AMIGA_CLIP_RESTORE);
         } else verify=false;
     }
     if(fast && !verify)return;
     renderer_wall_native_columns_reference(ctx,first,last,walk,top_factor,bot_factor,texture_height,texture,pal,rows,mask,horand,fromtile,yoff,d6_max);
     if(verify) {
-        for(int y=0;y<240;++y)if(memcmp(amiga_wall_verify->pixels+y*320+verify_left,
-            target+y*320+verify_left,(verify_right-verify_left)*2)) {
+        for(int y=0;y<height;++y)if(memcmp(pixels+y*width+verify_left,
+            target+y*width+verify_left,(verify_right-verify_left)*sizeof *pixels)) {
             fprintf(stderr,"Native wall pixel mismatch at row %d, columns %d-%d\n",y,first,last);exit(1);
         }
-        AmigaWallVerifyClip actual;
-        renderer_amiga_verify_clip(&actual,false);
-        if(memcmp(&actual,&amiga_wall_verify->after,sizeof actual)) {
+        if(!renderer_amiga_verify_clip(after,AMIGA_CLIP_COMPARE)) {
             fprintf(stderr,"Native wall clip mismatch, columns %d-%d\n",first,last);exit(1);
         }
         ++amiga_wall_verified;
@@ -8694,7 +8859,7 @@ static inline void renderer_wall_native_columns(RenderSliceContext *ctx,int firs
         renderer_amiga_wall_verify_dispatch(ctx,first,last,walk,top_factor,bot_factor,texture_height,texture,pal,rows,mask,horand,fromtile,yoff,d6_max);
         return;
     }
-    if(renderer_amiga_wall_320(ctx,first,last,walk,top_factor,bot_factor,texture_height,texture,pal,rows,mask,horand,fromtile,yoff,d6_max))return;
+    if(renderer_amiga_wall_columns(ctx,first,last,walk,top_factor,bot_factor,texture_height,texture,pal,rows,mask,horand,fromtile,yoff,d6_max))return;
 #endif
     renderer_wall_native_columns_reference(ctx,first,last,walk,top_factor,bot_factor,texture_height,texture,pal,rows,mask,horand,fromtile,yoff,d6_max);
 }
@@ -8708,12 +8873,38 @@ static inline void renderer_wall_native_columns(RenderSliceContext *ctx,int firs
  * each column runs the vertical strip raster (formerly draw_wall_column).
  * ----------------------------------------------------------------------- */
 #ifdef AB3D_AMIGA
+/* Diagnostic long division in 32-bit pieces. Keep the reference independent
+ * of the optimized quotient and the compiler's wide division routines. */
+static bool renderer_amiga_wall_quotient_matches(int64_t numerator,uint32_t divisor,int64_t actual)
+{
+    uint64_t magnitude=numerator<0?0u-(uint64_t)numerator:(uint64_t)numerator;
+    uint32_t high=magnitude>>32,low=(uint32_t)magnitude;
+    uint32_t quotient_high=high/divisor,remainder=high%divisor,quotient_low=0;
+    for(unsigned bit=32;bit;--bit) {
+        remainder=(remainder<<1)|(low>>31);
+        low<<=1;
+        quotient_low<<=1;
+        if(remainder>=divisor) {
+            remainder-=divisor;
+            ++quotient_low;
+        }
+    }
+    uint64_t expected=((uint64_t)quotient_high<<32)|quotient_low;
+    if(numerator<0)expected=0u-expected;
+    return (uint64_t)actual==expected;
+}
+
 static inline int64_t renderer_amiga_wall_step(int64_t delta,int32_t columns)
 {
     if(delta>=INT32_MIN && delta<=INT32_MAX && columns>0 && columns<=32767) {
         int32_t q=(int32_t)delta,rem;
         __asm__("divsl.l %2,%1:%0" : "+&d"(q),"=&d"(rem) : "dm"(columns) : "cc");
-        return (int64_t)q*65536+(rem*65536)/columns;
+        int64_t step=(int64_t)q*65536+(rem*65536)/columns;
+        if(amiga_verify_native_walls && !renderer_amiga_wall_quotient_matches(delta*65536,(uint32_t)columns,step)) {
+            fprintf(stderr,"Native wall interpolation step mismatch\n");
+            exit(1);
+        }
+        return step;
     }
     return renderer_divide_i64_i32(delta*65536,columns);
 }
@@ -9263,13 +9454,24 @@ static AmigaWallReciprocal renderer_amiga_wall_endpoint(int point,int32_t z)
 static inline int64_t renderer_amiga_wall_texture_z(int16_t tex,int32_t z,AmigaWallReciprocal reciprocal)
 {
     if(!tex)return 0;
+    /* Exact reciprocals, including the clipped near-plane endpoint, need
+     * only a product. Keep the full signed texture numerator when the
+     * product exceeds 32 bits. */
+    if(!reciprocal.remainder)return (int64_t)tex*reciprocal.inverse;
     unsigned magnitude=tex<0?-(int32_t)tex:tex;
     if(magnitude==1)return tex<0?-(int32_t)reciprocal.inverse:(int32_t)reciprocal.inverse;
     if(magnitude<=1024 && reciprocal.inverse<=0x1fffff && reciprocal.remainder<=0x3fffff) {
         uint32_t value=magnitude*reciprocal.inverse + magnitude*reciprocal.remainder/(uint32_t)z;
         return tex<0?-(int32_t)value:(int32_t)value;
     }
-    return renderer_divide_i64_i32((int64_t)tex*INT64_C(4294967296),z);
+    /* For a wide texture coordinate, extend the already computed inverse
+     * and divide only its residual product. The latter's quotient always
+     * fits the original 16-bit texture coordinate. */
+    uint64_t residual=(uint64_t)magnitude*reciprocal.remainder;
+    uint32_t high=(uint32_t)(residual>>32),low=(uint32_t)residual;
+    uint32_t fraction=high?renderer_amiga_divide_low(high,low,(uint32_t)z):low/(uint32_t)z;
+    uint64_t value=(uint64_t)magnitude*reciprocal.inverse+fraction;
+    return tex<0?-(int64_t)value:(int64_t)value;
 }
 #endif
 
@@ -9370,6 +9572,15 @@ static void renderer_draw_wall_ctx(RenderSliceContext *ctx,
     int64_t inv_z1_fp=reciprocal1.inverse,inv_z2_fp=reciprocal2.inverse;
     int64_t tex_over_z1_fp=renderer_amiga_wall_texture_z(ct1,cz1,reciprocal1);
     int64_t tex_over_z2_fp=renderer_amiga_wall_texture_z(ct2,cz2,reciprocal2);
+    if(amiga_verify_native_walls &&
+       (!renderer_amiga_wall_quotient_matches(INVZ_FP_SCALE,(uint32_t)cz1,inv_z1_fp) ||
+        !renderer_amiga_wall_quotient_matches(INVZ_FP_SCALE,(uint32_t)cz2,inv_z2_fp) ||
+        !renderer_amiga_wall_quotient_matches((int64_t)ct1*INVZ_FP_SCALE,(uint32_t)cz1,tex_over_z1_fp) ||
+        !renderer_amiga_wall_quotient_matches((int64_t)ct2*INVZ_FP_SCALE,(uint32_t)cz2,tex_over_z2_fp))) {
+        fprintf(stderr,"Native wall endpoint texture projection mismatch (depths %ld/%ld, texture %d/%d)\n",
+            (long)cz1,(long)cz2,ct1,ct2);
+        exit(1);
+    }
 #else
     int64_t inv_z1_fp = renderer_divide_i64_i32(INVZ_FP_SCALE, cz1);
     int64_t inv_z2_fp = renderer_divide_i64_i32(INVZ_FP_SCALE, cz2);
@@ -9889,6 +10100,143 @@ static WaterRefractionRows renderer_amiga_water_refraction(int y,int height,int 
     }
     return entry->rows;
 }
+
+static inline bool renderer_amiga_water_ready(const RenderSliceContext *ctx)
+{
+    return !g_renderer_rgb_raster_expand && g_water_file && g_water_file_size>=65536u &&
+        g_water_brighten_cw_lut_ready && g_water_file_level_max<=9u &&
+        g_water_level_phase_lut_ready && amiga12_blend_nibble_lut_ready &&
+        (!ctx->active_floor_trace_stats || !ctx->active_floor_trace_stats->active);
+}
+
+/* The viewer's floor occluder is a column heightfield. Reuse its bounds
+ * for all polygons, skipping entire blocks of columns above/below the
+ * occluder instead of testing every pixel of every refracted span. */
+enum { AMIGA_OCCLUDE_BLOCK=8, AMIGA_OCCLUDE_BLOCKS=(RENDER_INTERNAL_MAX_DIM+7)/8 };
+static int16_t amiga_occlude_min[AMIGA_OCCLUDE_BLOCKS],amiga_occlude_max[AMIGA_OCCLUDE_BLOCKS];
+static const int16_t *amiga_occlude_source;
+
+static void renderer_amiga_prepare_occlude_blocks(const int16_t *top,int first,int end)
+{
+    amiga_occlude_source=top;
+    if(!top)return;
+    for(int x=first;x<end;) {
+        unsigned block=(unsigned)x/AMIGA_OCCLUDE_BLOCK;
+        int limit=(block+1)*AMIGA_OCCLUDE_BLOCK;
+        if(limit>end)limit=end;
+        int lo=INT16_MAX,hi=INT16_MIN;
+        for(;x<limit;++x) {
+            if(top[x]<lo)lo=top[x];
+            if(top[x]>hi)hi=top[x];
+        }
+        amiga_occlude_min[block]=lo;
+        amiga_occlude_max[block]=hi;
+    }
+}
+
+static void renderer_amiga_occlude_bounds(RenderSliceContext *ctx)
+{
+    const int16_t *top=ctx->foreground_floor_occlude_top;
+    if(!top || top!=amiga_occlude_source)return;
+    int lo=INT16_MAX,hi=INT16_MIN;
+    for(int x=ctx->left_clip;x<ctx->right_clip;) {
+        int low,high;
+        if(!(x&(AMIGA_OCCLUDE_BLOCK-1)) && x+AMIGA_OCCLUDE_BLOCK<=ctx->right_clip) {
+            unsigned block=(unsigned)x/AMIGA_OCCLUDE_BLOCK;
+            low=amiga_occlude_min[block];high=amiga_occlude_max[block];
+            x+=AMIGA_OCCLUDE_BLOCK;
+        } else {
+            low=high=top[x++];
+        }
+        if(low<lo)lo=low;
+        if(high>hi)hi=high;
+    }
+    ctx->foreground_floor_min_top=lo;
+    ctx->foreground_floor_max_top=hi;
+}
+
+static inline bool renderer_amiga_next_visible_run(const int16_t *top,int y,int *first,int end,int *last)
+{
+    int x=*first;
+    while(x<=end) {
+        if(!(x&(AMIGA_OCCLUDE_BLOCK-1)) && x+AMIGA_OCCLUDE_BLOCK-1<=end &&
+           amiga_occlude_max[(unsigned)x/AMIGA_OCCLUDE_BLOCK]<=y) {
+            x+=AMIGA_OCCLUDE_BLOCK;
+        } else if(top[x]<=y)++x;
+        else break;
+    }
+    if(x>end)return false;
+    *first=x;
+    while(x<=end) {
+        if(!(x&(AMIGA_OCCLUDE_BLOCK-1)) && x+AMIGA_OCCLUDE_BLOCK-1<=end &&
+           amiga_occlude_min[(unsigned)x/AMIGA_OCCLUDE_BLOCK]>y) {
+            x+=AMIGA_OCCLUDE_BLOCK;
+        } else if(top[x]>y)++x;
+        else break;
+    }
+    *last=x-1;
+    return true;
+}
+
+static inline void renderer_amiga_draw_water_row(RenderSliceContext *ctx,const FloorDrawCommon *common,
+    RendererPixel *pixels,int center,int y,int xl,int xr)
+{
+    RendererState *rs=&g_renderer;
+    FloorRowMath math;
+    int row_dist=renderer_floor_row_dist_from_screen_y(y,center);
+    renderer_floor_prepare_row_math(&math,rs,common,row_dist);
+    WaterRefractionRows refr=renderer_amiga_water_refraction(y,rs->height,row_dist,math.dist);
+    unsigned count=xr-xl+1;
+    unsigned shade=((uint32_t)math.dist&0xff00u)>>8;
+    if(shade>12)shade=12;
+    uint32_t u=math.u_base+(uint32_t)xl*(uint32_t)math.u_step;
+    uint32_t v=math.v_base+(uint32_t)xl*(uint32_t)math.v_step;
+    const RendererPixel *bg0=pixels+(size_t)refr.first*rs->width+xl;
+    const RendererPixel *bg1=refr.fraction && refr.first!=refr.second
+        ?pixels+(size_t)refr.second*rs->width+xl:NULL;
+    amiga_water_drawn=true;
+    if(amiga_coarse_profile) {
+        ++amiga_water_spans;
+        amiga_water_pixels+=count;
+    }
+    if(ctx->profile_collect_stats) {
+        ctx->workload_stats.floor_spans++;
+        ctx->workload_stats.floor_pixels+=count;
+        ctx->workload_stats.water_pixels+=count;
+    }
+    renderer_amiga_water_span(pixels+(size_t)y*rs->width+xl,count,bg0,bg1,
+        g_water_src_phase&7u,shade,g_water_off,refr.fraction,
+        bg1?renderer_blend_lut(refr.fraction):NULL,u,v,math.u_step,math.v_step);
+}
+
+/* The normal native surface path already has its clipped polygon edges.
+ * Walk those rows directly, in the original refraction order. */
+static void renderer_amiga_water_polygon(RenderSliceContext *ctx,const FloorDrawCommon *common,
+    const int16_t *left,const int16_t *right,int first,int last,bool ceiling)
+{
+    if(first<ctx->top_clip)first=ctx->top_clip;
+    if(first<0)first=0;
+    if(last>ctx->bot_clip)last=ctx->bot_clip;
+    if(last>=g_renderer.height)last=g_renderer.height-1;
+    if(first>last)return;
+    RendererPixel *pixels=renderer_active_cw();
+    int center=renderer_view_center_y();
+    int row=ceiling?last:first;
+    int step=ceiling?-1:1;
+    uint64_t start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+    uint64_t profile_start=ctx->profile_collect_stats?SDL_GetPerformanceCounter():0;
+    for(int count=last-first+1;count;--count,row+=step) {
+        int xl=left[row]<ctx->left_clip?ctx->left_clip:left[row];
+        int xr=right[row]>=ctx->right_clip?ctx->right_clip-1:right[row];
+        if(xl<=xr)renderer_amiga_draw_water_row(ctx,common,pixels,center,row,xl,xr);
+    }
+    if(start)amiga_profile_stage(AMIGA_STAGE_WATER_SPANS,start);
+    if(profile_start) {
+        uint64_t ticks=SDL_GetPerformanceCounter()-profile_start;
+        ctx->workload_stats.ticks_water+=ticks;
+        ctx->workload_stats.ticks_floor+=ticks;
+    }
+}
 #endif
 
 static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
@@ -9927,8 +10275,26 @@ static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
     int xr = (x_right >= ctx->right_clip) ? ctx->right_clip - 1 : x_right;
     if (xl > xr) return;
 
-    if (ctx->foreground_floor_occlude_top) {
+    if (ctx->foreground_floor_occlude_top
+#ifdef AB3D_AMIGA
+        && y>=ctx->foreground_floor_min_top
+#endif
+    ) {
         const int16_t *foreground_floor_occlude_top = ctx->foreground_floor_occlude_top;
+#ifdef AB3D_AMIGA
+        if(y>=ctx->foreground_floor_max_top)return;
+        if(foreground_floor_occlude_top==amiga_occlude_source) {
+            int first=xl,last;
+            ctx->foreground_floor_occlude_top=NULL;
+            while(renderer_amiga_next_visible_run(foreground_floor_occlude_top,y,&first,xr,&last)) {
+                renderer_draw_floor_span_ctx(ctx,y,(int16_t)first,(int16_t)last,shade_x_left,shade_x_right,
+                    floor_common,texture,floor_pal,brightness,left_brightness,right_brightness,use_gouraud,is_water,water_rows_left);
+                first=last+1;
+            }
+            ctx->foreground_floor_occlude_top=foreground_floor_occlude_top;
+            return;
+        }
+#endif
         int seg_start = -1;
 
         for (int x = xl; x <= xr + 1; x++) {
@@ -9958,30 +10324,8 @@ static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
     renderer_pick_mark_row_span(ctx, y, xl, xr, renderer_pick_zone_encode(ctx->pick_zone_id));
 
 #ifdef AB3D_AMIGA
-    if(is_water && !g_renderer_rgb_raster_expand && g_water_file && g_water_file_size>=65536u &&
-       g_water_brighten_cw_lut_ready && g_water_file_level_max<=9u &&
-       g_water_level_phase_lut_ready && amiga12_blend_nibble_lut_ready &&
-       (!ctx->active_floor_trace_stats || !ctx->active_floor_trace_stats->active)) {
-        int row_dist=renderer_floor_row_dist_from_screen_y(y,renderer_view_center_y());
-        renderer_floor_prepare_row_math(&row_math,rs,floor_common,row_dist);
-        WaterRefractionRows refr=renderer_amiga_water_refraction(y,rs->height,row_dist,row_math.dist);
-        unsigned count=xr-xl+1;
-        unsigned shade=((uint32_t)row_math.dist&0xff00u)>>8;
-        if(shade>12)shade=12;
-        uint32_t u=row_math.u_base+(uint32_t)xl*(uint32_t)row_math.u_step;
-        uint32_t v=row_math.v_base+(uint32_t)xl*(uint32_t)row_math.v_step;
-        const RendererPixel *bg0=cwbuf+(size_t)refr.first*rs->width+xl;
-        const RendererPixel *bg1=refr.fraction && refr.first!=refr.second
-            ?cwbuf+(size_t)refr.second*rs->width+xl:NULL;
-        amiga_water_drawn=true;
-        if(ctx->profile_collect_stats) {
-            ctx->workload_stats.floor_spans++;
-            ctx->workload_stats.floor_pixels+=count;
-            ctx->workload_stats.water_pixels+=count;
-        }
-        renderer_amiga_water_span(cwbuf+(size_t)y*rs->width+xl,count,bg0,bg1,
-            renderer_water_phase_data(g_water_src_phase&7u),shade,g_water_off,refr.fraction,
-            bg1?renderer_blend_lut(refr.fraction):NULL,u,v,row_math.u_step,row_math.v_step);
+    if(is_water && renderer_amiga_water_ready(ctx)) {
+        renderer_amiga_draw_water_row(ctx,floor_common,cwbuf,renderer_view_center_y(),y,xl,xr);
         return;
     }
 #endif
@@ -10418,7 +10762,7 @@ static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
             unsigned shade=((uint32_t)dist&0xff00u)>>8;
             if(shade>12)shade=12;
             renderer_amiga_water_span(row16,span_len,cwbuf+bg_cw_i0,
-                water_has_next_refr?cwbuf+bg_cw_i1:NULL,water_phase_lut,shade,
+                water_has_next_refr?cwbuf+bg_cw_i1:NULL,g_water_src_phase&7u,shade,
                 (uint16_t)g_water_off,water_refr_frac,water_blend_nibble_lut,u_fp,v_fp,u_step,v_step);
             return;
         }
@@ -11207,7 +11551,7 @@ void renderer_draw_floor_span(int16_t y, int16_t x_left, int16_t x_right,
                               int16_t water_rows_left)
 {
     FloorDrawCommon common;
-    renderer_floor_prepare_common(&common, &g_renderer, floor_height, scaleval);
+    renderer_floor_prepare_common(&common, &g_renderer, floor_height, scaleval, false);
     RenderSliceContext ctx;
     render_slice_context_init(&ctx, g_renderer.left_clip, g_renderer.right_clip,
                               g_renderer.top_clip, g_renderer.bot_clip);
@@ -11876,7 +12220,7 @@ static int renderer_draw_floor_columns_ctx_fast(RenderSliceContext *ctx,
         const RendererPixel *gour_cw_levels[FLOOR_PAL_LEVEL_COUNT];
         const uint32_t *gour_rgb_levels[FLOOR_PAL_LEVEL_COUNT];
 
-        renderer_floor_prepare_common(&floor_common, rs, floor_height, scaleval);
+        renderer_floor_prepare_common(&floor_common, rs, floor_height, scaleval, false);
         floor_span_prepare_pal_cache_all_levels(ctx, floor_pal);
         for (int level = 0; level < FLOOR_PAL_LEVEL_COUNT; level++) {
             gour_cw_levels[level] = ctx->floor_pal_cw_levels[level];
@@ -17017,10 +17361,11 @@ static void renderer_reset_level_sky_cache_internal(void)
     memset(amiga_automap_commits,0,sizeof amiga_automap_commits);
     memset(amiga_point_reciprocal_frame,0,sizeof amiga_point_reciprocal_frame);
     renderer_amiga_scene_reset();
-    ab3d_aligned_free(amiga_wall_verify);amiga_wall_verify=NULL;
+    ab3d_aligned_free(amiga_wall_verify);amiga_wall_verify=NULL;amiga_wall_verify_bytes=0;
     free(amiga_water_verify_pixels);amiga_water_verify_pixels=NULL;
     amiga_water_verify_capacity=amiga_water_verified=0;
     ab3d_aligned_free(amiga_water_blends);amiga_water_blends=NULL;
+    ab3d_aligned_free(amiga_water_single_lookup);amiga_water_single_lookup=NULL;
     amiga_water_drawn=false;
     amiga_motion_zone_door_data=amiga_motion_zone_lift_data=NULL;
     memset(amiga_motion_door_zones,0,sizeof amiga_motion_door_zones);
@@ -17121,6 +17466,21 @@ static size_t zone_gfx_entry_data_skip(int16_t entry_type, const uint8_t *data)
         return 0;
     }
 }
+
+#ifdef AB3D_AMIGA
+/* A polygon is visited in increasing screen Y. Once a column has a
+ * coverage value from that polygon, all later rows can only be farther
+ * down the screen. Skip those columns on the remaining scanlines. */
+static uint16_t amiga_occlude_next[RENDER_INTERNAL_MAX_DIM+1];
+static inline int renderer_amiga_uncovered_column(int x)
+{
+    while(amiga_occlude_next[x]!=x) {
+        amiga_occlude_next[x]=amiga_occlude_next[amiga_occlude_next[x]];
+        x=amiga_occlude_next[x];
+    }
+    return x;
+}
+#endif
 
 static int renderer_build_viewer_split_floor_occluder(const GameState *state,
                                                       int16_t viewer_zone,
@@ -17230,10 +17590,15 @@ static int renderer_build_viewer_split_floor_occluder(const GameState *state,
                 if (draw_h_world < zone_roof || draw_h_world > zone_floor) continue;
                 if (floor_y_dist <= 0) continue;
 
+#ifdef AB3D_AMIGA
+                raster_floor_edges_init(left_edge+y_min_clamp,right_edge+y_min_clamp,
+                    y_max_clamp-y_min_clamp+1,renderer_clamp_edge_x_i16(w));
+#else
                 for (int row = 0; row < h; row++) {
                     left_edge[row] = renderer_clamp_edge_x_i16(w);
                     right_edge[row] = -1;
                 }
+#endif
 
                 const int32_t rel_h = draw_h_world - y_off;
                 const int32_t FLOOR_NEAR = ROT_Z_FROM_INT(1);
@@ -17305,14 +17670,30 @@ static int renderer_build_viewer_split_floor_occluder(const GameState *state,
                     if (row_start < y_min_clamp) row_start = y_min_clamp;
                     if (row_end > y_max_clamp) row_end = y_max_clamp;
 
+#ifdef AB3D_AMIGA
+                    if(row_start>row_end)continue;
+                    if(renderer_amiga_floor_edge_narrow(sx1,sx2,sy1_raw,sy2_raw,dy_raw,row_start,row_end,h,
+                        0,0,left_edge,right_edge,NULL,NULL)) {
+                        if(row_start<poly_top)poly_top=row_start;
+                        if(row_end>poly_bot)poly_bot=row_end;
+                        continue;
+                    }
+#endif
+
                     int64_t x_fp = (int64_t)sx1 << 16;
+#ifdef AB3D_AMIGA
+                    int64_t dx_fp = renderer_divide_i64_i32(((int64_t)sx2-sx1)*65536,dy_raw);
+#else
                     int64_t dx_fp = ((int64_t)(sx2 - sx1) << 16) / dy_raw;
+#endif
 
                     if (sy1_raw < sy2_raw) {
                         x_fp += dx_fp * (row_start - sy1_raw);
                     } else {
                         x_fp = (int64_t)sx2 << 16;
+#ifndef AB3D_AMIGA
                         dx_fp = ((int64_t)(sx1 - sx2) << 16) / (-dy_raw);
+#endif
                         x_fp += dx_fp * (row_start - sy2_raw);
                     }
 
@@ -17337,6 +17718,9 @@ static int renderer_build_viewer_split_floor_occluder(const GameState *state,
                 if (poly_bot >= h) poly_bot = h - 1;
                 if (poly_bot < 0) continue;
 
+#ifdef AB3D_AMIGA
+                for(int x=col_start;x<=col_end;++x)amiga_occlude_next[x]=(uint16_t)x;
+#endif
                 for (int row = poly_top; row <= poly_bot; row++) {
                     int cle = left_edge[row];
                     int cre = right_edge[row];
@@ -17344,9 +17728,18 @@ static int renderer_build_viewer_split_floor_occluder(const GameState *state,
                     if (cle < col_start) cle = col_start;
                     if (cre >= col_end) cre = col_end - 1;
                     if (cle > cre) continue;
+#ifdef AB3D_AMIGA
+                    for(int x=renderer_amiga_uncovered_column(cle);x<=cre;) {
+                        if(row<out_top[x])out_top[x]=(int16_t)row;
+                        int next=renderer_amiga_uncovered_column(x+1);
+                        amiga_occlude_next[x]=(uint16_t)next;
+                        x=next;
+                    }
+#else
                     for (int x = cle; x <= cre; x++) {
                         if (row < out_top[x]) out_top[x] = (int16_t)row;
                     }
+#endif
                     active = 1;
                 }
             }
@@ -18592,6 +18985,48 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
             if (y_max_clamp > ctx->bot_clip) y_max_clamp = ctx->bot_clip;
             if (y_min_clamp > y_max_clamp) continue;
 
+            /* Water uses one fractional depth unit at the near plane. */
+            const int32_t FLOOR_NEAR = entry_type == 7 ? 1 : ROT_Z_FROM_INT(1);
+#ifdef AB3D_AMIGA
+            /* Every uncut vertex belongs to two edges. Project it once and
+             * use the polygon's real bounds to reject off-screen geometry
+             * and clear only the scanlines it can cover. Near-clipped
+             * endpoints retain the original interpolation below. */
+            int64_t projected_x[100];
+            int projected_y[100];
+            int64_t y_numerator=(int64_t)(entry_type==7?rel_h:rel_h>>WORLD_Y_FRAC_BITS)*
+                r->proj_y_scale*RENDER_SCALE;
+            if(entry_type!=7)y_numerator*=ROT_Z_ONE;
+            if(!water_at_eye) {
+                bool all_front=sides>0;
+                int64_t min_x=INT64_MAX,max_x=INT64_MIN;
+                int min_y=INT_MAX,max_y=INT_MIN;
+                for(int s=0;s<sides;++s) {
+                    int pt=pt_indices[s];
+                    if(pt<0 || pt>=MAX_POINTS || r->rotated[pt].z<FLOOR_NEAR) {
+                        all_front=false;
+                        continue;
+                    }
+                    int64_t x=project_level_point_x_wide(pt);
+                    int y=renderer_amiga_project_y(y_numerator,r->rotated[pt].z)+center;
+                    projected_x[s]=x;
+                    projected_y[s]=y;
+                    if(x<min_x)min_x=x;
+                    if(x>max_x)max_x=x;
+                    if(y<min_y)min_y=y;
+                    if(y>max_y)max_y=y;
+                }
+                if(all_front && !build_floor_col_bounds) {
+                    if(max_x<(int64_t)ctx->left_clip-1 || min_x>(int64_t)ctx->right_clip) {
+                        if(amiga_coarse_profile)++amiga_floor_poly_rejects;
+                        continue;
+                    }
+                    if(min_y>y_min_clamp)y_min_clamp=min_y>y_max_clamp?y_max_clamp:min_y;
+                    if(max_y<y_max_clamp)y_max_clamp=max_y<y_min_clamp?y_min_clamp:max_y;
+                }
+            }
+#endif
+
 #if defined(AB3D_DOS) || defined(AB3D_AMIGA)
             /* sideloop and the span pass only touch this clamped row band. */
             raster_floor_edges_init(left_edge + y_min_clamp, right_edge_tab + y_min_clamp,
@@ -18605,7 +19040,6 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
              * the edge table doesn't reach the screen sides). */
             /* One fractional Z unit for water: a whole-world-unit near plane
              * cuts away the foreground as the eye approaches the surface. */
-            const int32_t FLOOR_NEAR = entry_type == 7 ? 1 : ROT_Z_FROM_INT(1);
             if (water_at_eye) {
                 poly_top = y_min_clamp;
                 poly_bot = y_max_clamp;
@@ -18668,6 +19102,12 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
                     ez2 = FLOOR_NEAR;
                 }
                 /* Project X from clipped (ex,ez) so values are consistent and safe (no division by zero or negative z). */
+#ifdef AB3D_AMIGA
+                int64_t sx1=ez1==z1?projected_x[s]:project_x_to_pixels_wide(ex1,ez1);
+                int64_t sx2=ez2==z2?projected_x[next]:project_x_to_pixels_wide(ex2,ez2);
+                int sy1_raw=ez1==z1?projected_y[s]:renderer_amiga_project_y(y_numerator,ez1)+center;
+                int sy2_raw=ez2==z2?projected_y[next]:renderer_amiga_project_y(y_numerator,ez2)+center;
+#else
                 int64_t sx1 = ez1 == z1 ? project_level_point_x_wide(i1) : project_x_to_pixels_wide(ex1, ez1);
                 int64_t sx2 = ez2 == z2 ? project_level_point_x_wide(i2) : project_x_to_pixels_wide(ex2, ez2);
 
@@ -18679,6 +19119,7 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
                 int sy2_raw = entry_type == 7
                     ? project_water_y_to_pixels(rel_h, ez2, r->proj_y_scale, center)
                     : project_y_to_pixels_round(rel_h_8, ez2, r->proj_y_scale, center);
+#endif
 
                 if (build_floor_col_bounds) {
                     renderer_floor_column_bounds_add_edge(col_top_tab,
@@ -18777,6 +19218,9 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
                     if (row_end > poly_bot) poly_bot = row_end;
                     continue;
                 }
+#endif
+#ifdef AB3D_AMIGA
+                if(amiga_coarse_profile && entry_type==7)amiga_water_wide_rows+=row_end-row_start+1;
 #endif
                 for (int row = row_start; row <= row_end; row++) {
                     if (row < 0 || row >= h) { x_fp += dx_fp; b_fp += db_fp; continue; }
@@ -18925,23 +19369,20 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
             /* AB3DI.s pastfloorbright: projection/camera setup is constant
              * across this polygon, including spans split by foreground clipping. */
             FloorDrawCommon span_common;
-            renderer_floor_prepare_common(&span_common, r, rel_h, scaleval);
-            if (entry_type == 7) {
-#ifdef AB3D_AMIGA
-                span_common.cache=NULL;
-#endif
-                /* Same distance scale as pastfloorbright, retaining fractional
-                 * height on both sides of the waterline. */
-                int64_t water_height = rel_h;
-                if (water_height < 0) water_height = -water_height;
-                span_common.dist_num_abs = (uint64_t)(water_height * 2 *
-                    r->proj_y_scale * RENDER_SCALE / (1 << WORLD_Y_FRAC_BITS));
-            }
+            renderer_floor_prepare_common(&span_common, r, rel_h, scaleval, entry_type==7);
 
 #ifdef AB3D_AMIGA
+            bool unobscured=!ctx->foreground_floor_occlude_top || poly_bot<ctx->foreground_floor_min_top;
+            if(entry_type==7 && !g_pick_capture_active && unobscured &&
+               renderer_amiga_water_ready(ctx)) {
+                renderer_amiga_water_polygon(ctx,&span_common,left_edge,right_edge_tab,
+                    poly_top,poly_bot,floor_y_dist<0);
+                ctx->active_floor_trace_stats=saved_floor_trace_stats;
+                break;
+            }
             if(entry_type!=7 && floor_tex && floor_pal && !g_debug_floor_gouraud_only &&
                !g_renderer_rgb_raster_expand && !g_pick_capture_active &&
-               !ctx->foreground_floor_occlude_top && !floor_trace_stats.active) {
+               unobscured && !floor_trace_stats.active) {
                 const AmigaFloorShade *shades=amiga_floor_texture_lookup(floor_tex,floor_pal);
                 if(shades) {
                     renderer_amiga_floor_polygon(ctx,&span_common,shades,left_edge,right_edge_tab,
@@ -18966,6 +19407,9 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
                     row_step = -1;
                 }
             }
+#ifdef AB3D_AMIGA
+            uint64_t water_span_start=entry_type==7 && amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
             for (int row = row_start;
                  (row_step > 0) ? (row <= row_end) : (row >= row_end);
                  row += row_step) {
@@ -19023,6 +19467,9 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
                                                  water_rows_left);
                 }
             }
+#ifdef AB3D_AMIGA
+            if(water_span_start)amiga_profile_stage(AMIGA_STAGE_WATER_SPANS,water_span_start);
+#endif
             renderer_zone_trace_floor_stats_finalize(&floor_trace_stats,
                                                      ctx,
                                                      left_edge,
@@ -19643,12 +20090,19 @@ static void renderer_draw_world_slice(GameState *state,
     const int trace_zone = (g_renderer_zone_trace_active && cs == 0 && ce == w) ? 1 : 0;
 
     uint64_t occlude_start = frame_ctx.profile_collect_stats ? SDL_GetPerformanceCounter() : 0;
+#ifdef AB3D_AMIGA
+    uint64_t amiga_occlude_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
     viewer_floor_occlude_top = renderer_viewer_floor_occlude_get_scratch(w);
     if (viewer_floor_occlude_top) {
         have_viewer_floor_occlude = renderer_build_viewer_split_floor_occluder(state, plr->zone,
                                                                                (int16_t)cs, (int16_t)ce,
                                                                                viewer_floor_occlude_top);
     }
+#ifdef AB3D_AMIGA
+    renderer_amiga_prepare_occlude_blocks(have_viewer_floor_occlude?viewer_floor_occlude_top:NULL,cs,ce);
+    if(amiga_occlude_start)amiga_profile_stage(AMIGA_STAGE_OCCLUDER,amiga_occlude_start);
+#endif
 
     if (frame_ctx.profile_collect_stats)
         frame_ctx.workload_stats.ticks_occluder += SDL_GetPerformanceCounter() - occlude_start;
@@ -19756,6 +20210,9 @@ static void renderer_draw_world_slice(GameState *state,
         frame_ctx.right_clip = (int16_t)right_clip_px;
         frame_ctx.foreground_floor_occlude_top =
             (have_viewer_floor_occlude && !level_same_draw_room(&state->level, zone_id, plr->zone)) ? viewer_floor_occlude_top : NULL;
+#ifdef AB3D_AMIGA
+        renderer_amiga_occlude_bounds(&frame_ctx);
+#endif
         if (trace_clip) {
             printf("[CLIP][frame %u] zone=%d slice_clip_px=[%d,%d)\n",
                    (unsigned)frame_idx, (int)zone_id, left_clip_px, right_clip_px);

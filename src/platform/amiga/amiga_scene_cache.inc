@@ -97,6 +97,10 @@ void renderer_amiga_invalidate_scene_cache(void)
 void renderer_amiga_scene_report(void)
 {
     if(amiga_coarse_profile)
+        printf("[RTG WATER] spans=%u pixels=%u wide edge rows=%u\n",
+            amiga_water_spans,amiga_water_pixels,amiga_water_wide_rows);
+    if(amiga_coarse_profile)printf("[RTG FLOOR] offscreen polygons rejected=%u\n",amiga_floor_poly_rejects);
+    if(amiga_coarse_profile)
         printf("[RTG WALL] fast columns=%u reference columns=%u projection rejects=%u texture rejects=%u narrow divisions=%u\n",
             amiga_wall_fast_columns,amiga_wall_reference_columns,amiga_wall_projection_reject,
             amiga_wall_texture_reject,amiga_wall_divisions);

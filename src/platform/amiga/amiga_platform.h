@@ -21,6 +21,7 @@ extern bool amiga_benchmark_route;
 extern bool amiga_benchmark_hit_flash;
 extern bool amiga_benchmark_fire;
 extern bool amiga_benchmark_water_drop;
+extern bool amiga_benchmark_fixed_ticks;
 extern int amiga_benchmark_barrel;
 extern int amiga_benchmark_barrel_distance;
 extern bool amiga_disable_gun_cache;
@@ -53,7 +54,7 @@ enum {
     AMIGA_STAGE_BILLBOARD, AMIGA_STAGE_BILLBOARD_CLIP, AMIGA_STAGE_BILLBOARD_INDEX,
     AMIGA_STAGE_BLAST, AMIGA_STAGE_OBJECT_SELECT, AMIGA_STAGE_BILLBOARD_NARROW,
     AMIGA_STAGE_SPRITE_GROUPS, AMIGA_STAGE_SPRITE_ROWS, AMIGA_STAGE_SPRITE_COLUMNS,
-    AMIGA_STAGE_POLYGON, AMIGA_STAGE_WATER_TINT,
+    AMIGA_STAGE_POLYGON, AMIGA_STAGE_WATER_TINT, AMIGA_STAGE_WATER_SPANS, AMIGA_STAGE_OCCLUDER,
     AMIGA_STAGE_COUNT
 };
 void amiga_profile_stage(unsigned stage,uint64_t start);

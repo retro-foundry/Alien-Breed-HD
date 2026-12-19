@@ -1734,6 +1734,8 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
             Uint32 now = SDL_GetTicks();
 #ifdef AB3D_DOS
             if(dos_fixed_test_ticks)now=ctx->last_ticks+20;
+#elif defined(AB3D_AMIGA)
+            if(amiga_benchmark_frames>0 && amiga_benchmark_fixed_ticks)now=ctx->last_ticks+20;
 #endif
             state->current_ticks_ms = (uint32_t)now;
             Uint32 elapsed = now - ctx->last_ticks;

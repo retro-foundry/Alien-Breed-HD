@@ -32,7 +32,7 @@ typedef struct {
     uint32_t y,dy;
 } AmigaWallRectColumn;
 
-void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
+void amiga_raster_wall_rect(uint16_t *dst,unsigned stride,unsigned width,unsigned height,
     const AmigaWallRectColumn *columns,unsigned mask,bool cap_top,bool cap_bottom);
 void amiga_raster_wall_magnified_320(uint16_t *dst,unsigned count,const uint8_t *column,
     const uint16_t *palette,uint32_t y,uint32_t dy,unsigned mask);

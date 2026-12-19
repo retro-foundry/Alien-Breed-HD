@@ -62,6 +62,7 @@ bool amiga_benchmark_route;
 bool amiga_benchmark_hit_flash;
 bool amiga_benchmark_fire;
 bool amiga_benchmark_water_drop;
+bool amiga_benchmark_fixed_ticks;
 int amiga_benchmark_barrel;
 int amiga_benchmark_barrel_distance=128;
 bool amiga_disable_gun_cache;
@@ -150,6 +151,7 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--hit-flash") == 0) amiga_benchmark_hit_flash = true;
         else if (strcmp(argv[i], "--fire") == 0) amiga_benchmark_fire = true;
         else if (strcmp(argv[i], "--water-drop") == 0) amiga_benchmark_water_drop = true;
+        else if (strcmp(argv[i], "--fixed-ticks") == 0) amiga_benchmark_fixed_ticks = true;
         else if (strcmp(argv[i], "--smooth-water") == 0) water_refraction_override = 1;
         else if (strcmp(argv[i], "--original-water") == 0) water_refraction_override = 0;
         else if (strcmp(argv[i], "--barrel-blast") == 0) amiga_benchmark_barrel = 1;
@@ -519,7 +521,7 @@ void amiga_report_profile(void)
         printf("[RTG HUD FPS] minimum=%u samples=%u below30=%u (excluding first sample)\n",
             hud_min_fps,hud_samples-1,hud_below_30);
     if(amiga_coarse_profile && render_count && clock_frequency) {
-        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI","history","flash","water","floor raster","yield","benchmark audio","audio calls","billboard draw","billboard clip","billboard index","blast","object select","billboard narrowing","sprite groups","sprite rows","sprite columns","polygon","water tint"};
+        static const char *names[AMIGA_STAGE_COUNT]={"setup","world","backdrop","wall","floor","object","hud+copy","logic","zone order","AI","history","flash","water","floor raster","yield","benchmark audio","audio calls","billboard draw","billboard clip","billboard index","blast","object select","billboard narrowing","sprite groups","sprite rows","sprite columns","polygon","water tint","water spans","viewer occluder"};
         for(unsigned i=0;i<AMIGA_STAGE_COUNT;i++)
             printf("[RTG STAGE] %s=%lu us/frame\n",names[i],
                 (unsigned long)(coarse_ticks[i]*1000000/((uint64_t)render_count*clock_frequency)));

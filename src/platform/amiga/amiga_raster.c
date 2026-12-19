@@ -58,6 +58,8 @@ static uint16_t *shade_colors;
 static unsigned mapped_pixels,mapped_pair_pixels,compiled_pixels,compiled_maps,magnified_pixels;
 static unsigned rect_pixels,rect_batches,rect_changes;
 static uint16_t *wall_code;
+static WallRowMap *last_row_map;
+static const uint8_t *last_row_offsets;
 static WallRowMap *last_compiled_map;
 static const uint16_t *last_compiled_code;
 static WallShadeKey *last_shade_key;
@@ -68,6 +70,11 @@ static const uint8_t *wall_row_map(unsigned count,uint32_t y,uint32_t dy,unsigne
     uint32_t wrap=((mask+1)<<16)-1;
     y&=wrap;
     dy&=wrap;
+    if(last_row_map && last_row_map->ready && last_row_map->count==count &&
+       last_row_map->mask==mask && last_row_map->y==y && last_row_map->dy==dy) {
+        ++last_row_map->uses;
+        return last_row_offsets;
+    }
     unsigned hash=(y>>5)^(dy>>2)^(count*29u)^mask;
     unsigned bucket=(hash^(hash>>11)^(hash>>22))&(map_slots/2-1);
     unsigned slot=bucket*2;
@@ -101,6 +108,8 @@ static const uint8_t *wall_row_map(unsigned count,uint32_t y,uint32_t dy,unsigne
         key->ready=true;
     }
     ++key->uses;
+    last_row_map=key;
+    last_row_offsets=offsets;
     return offsets;
 }
 
@@ -244,6 +253,10 @@ bool amiga_raster_wall_mapped_pair(uint16_t *dst,unsigned count,unsigned stride,
 static inline void wall_rect_copy_row(uint16_t *dst,const uint16_t *src,unsigned width)
 {
 #if defined(__mc68040__) || defined(__mc68060__)
+    if(((uintptr_t)dst^(uintptr_t)src)&15) {
+        amiga_raster_copy_words(dst,src,width);
+        return;
+    }
     unsigned head=((16u-(uintptr_t)dst)&15u)/2u;
     if(head>width)head=width;
     if(head) {
@@ -266,8 +279,8 @@ static inline void wall_rect_copy_row(uint16_t *dst,const uint16_t *src,unsigned
  * row in a 256-pixel column. Schedule those changes by screen row and copy
  * the live colors from Fast RAM in display order. This replaces strided
  * word writes with contiguous longword writes even at varying depth. */
-void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
-    const AmigaWallRectColumn *columns,unsigned mask,bool cap_top,bool cap_bottom)
+static void amiga_raster_wall_rect_chunk(uint16_t *dst,unsigned stride,unsigned width,unsigned height,
+    const AmigaWallRectColumn *columns,unsigned mask,unsigned start,bool cap_top,bool cap_bottom)
 {
     /* Each column can contribute at most one event to any row. Store
      * those events contiguously in display order for the scanline pass. */
@@ -277,13 +290,12 @@ void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
     uint16_t *colors=color_storage+((uintptr_t)dst&15u)/2u;
     unsigned event_count=0;
     for(unsigned row=0;row<height;++row)ends[row]=events[row];
-    rect_pixels+=width*height;
-    ++rect_batches;
     uint32_t prior_dy=UINT32_MAX;
     unsigned base=0,remainder=0;
     for(unsigned x=0;x<width;++x) {
         const AmigaWallRectColumn *c=&columns[x];
-        unsigned row=(c->y>>16)&mask;
+        uint32_t y=c->y+start*c->dy;
+        unsigned row=(y>>16)&mask;
         uint16_t previous=c->palette[c->column[row]];
         colors[x]=previous;
         if(!c->dy)continue;
@@ -292,7 +304,7 @@ void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
             base=65536u/c->dy;
             remainder=65536u-base*c->dy;
         }
-        unsigned fraction=c->y&65535;
+        unsigned fraction=y&65535;
         unsigned next=(65536u-fraction+c->dy-1)/c->dy;
         unsigned phase=fraction+next*c->dy-65536u;
         while(next<height) {
@@ -310,7 +322,7 @@ void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
         }
     }
     rect_changes+=event_count;
-    if(cap_top)wall_rect_copy_row(dst-320,colors,width);
+    if(cap_top)wall_rect_copy_row(dst-stride,colors,width);
     for(unsigned row=0;row<height;++row) {
         const uint32_t *source=events[row];
         unsigned count=ends[row]-source;
@@ -324,9 +336,26 @@ void amiga_raster_wall_rect_320(uint16_t *dst,unsigned width,unsigned height,
                 : [colors] "a"(colors):"cc","memory");
         }
         wall_rect_copy_row(dst,colors,width);
-        dst+=320;
+        dst+=stride;
     }
     if(cap_bottom)wall_rect_copy_row(dst,colors,width);
+}
+
+void amiga_raster_wall_rect(uint16_t *dst,unsigned stride,unsigned width,unsigned height,
+    const AmigaWallRectColumn *columns,unsigned mask,bool cap_top,bool cap_bottom)
+{
+    /* Keep the existing bounded event storage at every display resolution.
+     * Start each vertical chunk at exactly the same texture phase as a
+     * single column draw. */
+    rect_pixels+=width*height;
+    ++rect_batches;
+    for(unsigned start=0;start<height;) {
+        unsigned count=height-start;
+        if(count>256)count=256;
+        amiga_raster_wall_rect_chunk(dst+start*stride,stride,width,count,columns,mask,start,
+            cap_top && !start,cap_bottom && start+count==height);
+        start+=count;
+    }
 }
 
 /* Close walls can repeat a single source texel over many screen rows.
@@ -412,6 +441,24 @@ void amiga_raster_wall_mapped(uint16_t *dst,unsigned count,unsigned stride,
             const uint16_t *shade=wall_shaded_column(column,palette,mask);
             unsigned index=0;
             mapped_pixels+=count;
+            if((stride==320 || stride==640) && count>=8) {
+                unsigned groups=count/8-1;
+#define MAP_WALL_SAMPLE(offset) \
+                "move.b (%[map])+,%[index]\n\t" \
+                "move.w (%[shade],%[index].w*2)," offset "(%[dst])\n\t"
+#define MAP_WALL_GROUP(a,b,c,d,e,f,g,step) \
+                __asm__ volatile("1: " MAP_WALL_SAMPLE("") MAP_WALL_SAMPLE(a) MAP_WALL_SAMPLE(b) \
+                    MAP_WALL_SAMPLE(c) MAP_WALL_SAMPLE(d) MAP_WALL_SAMPLE(e) MAP_WALL_SAMPLE(f) MAP_WALL_SAMPLE(g) \
+                    "lea " step "(%[dst]),%[dst]\n\tdbra %[groups],1b" \
+                    : [dst] "+&a"(dst),[map] "+&a"(map),[index] "+&d"(index),[groups] "+&d"(groups) \
+                    : [shade] "a"(shade):"cc","memory")
+                if(stride==320)MAP_WALL_GROUP("640","1280","1920","2560","3200","3840","4480","5120");
+                else MAP_WALL_GROUP("1280","2560","3840","5120","6400","7680","8960","10240");
+#undef MAP_WALL_GROUP
+#undef MAP_WALL_SAMPLE
+                count&=7;
+                if(!count)return;
+            }
             --count;
             stride*=2;
             __asm__ volatile(
@@ -883,6 +930,7 @@ static void amiga_wall_cache_reset(void)
 {
     memset(wall_span_keys,0,sizeof wall_span_keys);
     wall_cache_hits=wall_cache_misses=wall_pair_pixels=0;
+    last_row_map=NULL;last_row_offsets=NULL;
     last_compiled_map=NULL;last_shade_key=NULL;
     memset(row_maps,0,sizeof row_maps);
     memset(shade_keys,0,sizeof shade_keys);

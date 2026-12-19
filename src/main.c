@@ -419,7 +419,8 @@ int main(int argc, char *argv[])
             }
         }
         for (int i = 0; i < amiga_benchmark_frames && g_state.running; ++i) {
-            unsigned elapsed_ms=(unsigned)((amiga_clock_us()-start)/1000);
+            unsigned elapsed_ms=amiga_benchmark_fixed_ticks?(unsigned)i*20:
+                (unsigned)((amiga_clock_us()-start)/1000);
             if(amiga_benchmark_route && route_phase<sizeof route_ms/sizeof route_ms[0] && elapsed_ms>=route_ms[route_phase]) {
                 amiga_push_key(route_keys[route_phase],false);
                 ++route_phase;
