@@ -284,9 +284,8 @@ static const uint8_t *amiga_gun_wad;
 static void renderer_amiga_release_gun_frames(void);
 #endif
 #if defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED))
-static SDL_Surface *g_dos_gun_frames[32],*g_dos_gun_targets[2];
 #ifdef AB3D_NATIVE_RGB565
-static SDL_Palette *g_dos_gun_palette;
+static RendererPixel g_dos_gun_palette[32];
 #define DOS_GUN_CACHE_KEY 0
 #else
 #define DOS_GUN_CACHE_KEY DOS_PIXEL_KEY
@@ -295,27 +294,14 @@ static SDL_Rect g_dos_gun_crops[32];
 static uint8_t *g_dos_gun_pixels;
 static size_t g_dos_gun_capacity;
 static unsigned char g_dos_gun_empty[32];
-static RendererPixel *g_dos_gun_target_pixels[2];
-static int g_dos_gun_width,g_dos_gun_height,g_dos_gun_next_target,g_dos_gun_cached_slot=-1;
-static void renderer_dos_clear_gun_surfaces(void)
+static int g_dos_gun_width,g_dos_gun_height,g_dos_gun_cached_slot=-1;
+static void renderer_dos_invalidate_gun_cache(void)
 {
-    for(int i=0;i<32;i++) {
-        if(g_dos_gun_frames[i])SDL_DestroySurface(g_dos_gun_frames[i]);
-        g_dos_gun_frames[i]=NULL;
-    }
     g_dos_gun_cached_slot=-1;
 }
 void renderer_dos_release_gun_frames(void)
 {
-    renderer_dos_clear_gun_surfaces();
-    for(int i=0;i<2;i++) {
-        if(g_dos_gun_targets[i])SDL_DestroySurface(g_dos_gun_targets[i]);
-        g_dos_gun_targets[i]=NULL;g_dos_gun_target_pixels[i]=NULL;
-    }
-#ifdef AB3D_NATIVE_RGB565
-    SDL_DestroyPalette(g_dos_gun_palette);g_dos_gun_palette=NULL;
-#endif
-    g_dos_gun_next_target=0;
+    renderer_dos_invalidate_gun_cache();
     free(g_dos_gun_pixels);g_dos_gun_pixels=NULL;
     g_dos_gun_capacity=0;
     g_dos_gun_width=g_dos_gun_height=0;
@@ -2190,6 +2176,7 @@ bool renderer_automap_preallocate_for_level(LevelState *level)
 
     automap_lock();
     bool walls_ready = automap_ensure_walls(level, want_walls) != 0;
+    bool full_reservation = walls_ready;
 #ifdef AB3D_DOS
     /* Large levels can exhaust a fragmented 4 MB heap with a full-map
      * reservation. Start with enough room for nearby walls and let the
@@ -2213,6 +2200,7 @@ bool renderer_automap_preallocate_for_level(LevelState *level)
     }
 
     bool hash_ready = automap_ensure_hash(level, want_hash) != 0;
+    full_reservation = full_reservation && hash_ready;
 #ifdef AB3D_DOS
     if (!hash_ready) {
         want_hash = RENDERER_DOS_AUTOMAP_INITIAL_HASH;
@@ -2230,7 +2218,9 @@ bool renderer_automap_preallocate_for_level(LevelState *level)
 
     /* Force a fresh per-frame recompute when the first frame for this level renders. */
     automap_key_mask_cache_reset();
-    return walls_ready && hash_ready && stage_ready;
+    /* A compact reservation is sufficient to begin exploring, but leave
+     * the rest of that tight heap available for gameplay and map growth. */
+    return full_reservation && walls_ready && hash_ready && stage_ready;
 }
 
 static int automap_view_offset(int32_t value, int32_t divisor, int height)
@@ -13033,7 +13023,7 @@ static int renderer_gun_scaled_size(int *out_w,int *out_h)
 #if defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED))
 /* Cache exact nearest-neighbor weapon samples once per animation frame/size.
  * One reusable source-index bitmap bounds the full-height view's live memory.
- * SDL converts the original weapon palette exactly to the native surface. */
+ * Copy its opaque samples directly to the native framebuffer. */
 /* Original PTR column packing and palette, sampled without a temporary RGBA image. */
 static unsigned renderer_dos_gun_source(int slot,int x,int y)
 {
@@ -13053,7 +13043,7 @@ void renderer_dos_prepare_gun_cache(void)
     if(!renderer_gun_scaled_size(&w,&h) || !g_renderer.gun_ptr ||
        !g_renderer.gun_pal || !g_renderer.gun_wad)return;
     if(g_dos_gun_pixels && w==g_dos_gun_width && h==g_dos_gun_height)return;
-    renderer_dos_clear_gun_surfaces();
+    renderer_dos_invalidate_gun_cache();
     int edge_x[GUN_COLS+1],edge_y[GUN_LINES+1];
     for(int i=0;i<=GUN_COLS;i++)edge_x[i]=(i*w+GUN_COLS-1)/GUN_COLS;
     for(int i=0;i<=GUN_LINES;i++)edge_y[i]=(i*h+GUN_LINES-1)/GUN_LINES;
@@ -13087,6 +13077,10 @@ void renderer_dos_prepare_gun_cache(void)
         if(!pixels){fprintf(stderr,"DOS weapon cache %lu-byte reservation failed\n",(unsigned long)needed);exit(1);}
         g_dos_gun_pixels=pixels;g_dos_gun_capacity=needed;
     }
+#ifdef AB3D_NATIVE_RGB565
+    for(unsigned i=0;i<32;i++)
+        g_dos_gun_palette[i]=renderer_pixel_from_be(g_renderer.gun_pal+i*2);
+#endif
     g_dos_gun_width=w;g_dos_gun_height=h;
     printf("[DOS VIDEO] weapon cache: %lu bytes, exact source indices\n",(unsigned long)capacity);
 }
@@ -13097,13 +13091,10 @@ static void renderer_dos_draw_gun_cached(GameState *state)
     if(!renderer_get_gun_draw_info(state,&slot,&x,&y,&w,&h))return;
     if(!g_dos_gun_pixels || w!=g_dos_gun_width || h!=g_dos_gun_height)
         renderer_dos_prepare_gun_cache();
-    if(slot!=g_dos_gun_cached_slot) {
-        renderer_dos_clear_gun_surfaces();
-        g_dos_gun_cached_slot=slot;
-    }
-    SDL_Surface *gun=g_dos_gun_frames[slot];
     if(g_dos_gun_empty[slot])return;
-    if(!gun) {
+    SDL_Rect crop=g_dos_gun_crops[slot];
+    int pitch=(crop.w+3)&~3;
+    if(slot!=g_dos_gun_cached_slot) {
         const int sw=GUN_COLS,sh=GUN_LINES;
         if(!g_renderer.gun_ptr || !g_renderer.gun_pal || !g_renderer.gun_wad) {
             fprintf(stderr,"DOS weapon frame %d allocation/decode failed\n",slot);exit(1);
@@ -13111,32 +13102,8 @@ static void renderer_dos_draw_gun_cached(GameState *state)
         int edge_x[GUN_COLS+1],edge_y[GUN_LINES+1];
         for(int i=0;i<=sw;i++)edge_x[i]=(i*w+sw-1)/sw;
         for(int i=0;i<=sh;i++)edge_y[i]=(i*h+sh-1)/sh;
-        SDL_Rect crop=g_dos_gun_crops[slot];
-        /* The source weapon has only 32 colors. Retain those exact indices,
-         * even for RGB565 output, to halve live animation-cache storage. */
-        gun=SDL_CreateSurfaceFrom(crop.w,crop.h,SDL_PIXELFORMAT_INDEX8,
-            g_dos_gun_pixels,(crop.w+3)&~3u);
-        if(!gun){fprintf(stderr,"DOS weapon frame %d (%dx%d) allocation failed: %s\n",slot,crop.w,crop.h,SDL_GetError());exit(1);}
-#ifdef AB3D_NATIVE_RGB565
-        if(!g_dos_gun_palette) {
-            SDL_Color colors[32];
-            for(unsigned i=0;i<32;i++) {
-                unsigned c=(g_renderer.gun_pal[i*2]<<8)|g_renderer.gun_pal[i*2+1];
-                colors[i]=(SDL_Color){((c>>8)&15)*17,((c>>4)&15)*17,(c&15)*17,255};
-            }
-            g_dos_gun_palette=SDL_CreatePalette(32);
-            if(!g_dos_gun_palette || !SDL_SetPaletteColors(g_dos_gun_palette,colors,0,32)) {
-                fprintf(stderr,"DOS weapon palette allocation failed: %s\n",SDL_GetError());exit(1);
-            }
-        }
-        if(!SDL_SetSurfacePalette(gun,g_dos_gun_palette)) {
-            fprintf(stderr,"DOS weapon palette attachment failed: %s\n",SDL_GetError());exit(1);
-        }
-#else
-        dos_palette_attach(gun);
-#endif
         /* Retain every opaque sampled pixel, without storing empty margins. */
-        SDL_FillSurfaceRect(gun,NULL,DOS_GUN_CACHE_KEY);
+        memset(g_dos_gun_pixels,DOS_GUN_CACHE_KEY,(size_t)pitch*crop.h);
         for(int sy=0;sy<sh;sy++)for(int sx=0;sx<sw;sx++) {
             unsigned color=renderer_dos_gun_source(slot,sx,sy);
             if(!color || edge_x[sx+1]<=edge_x[sx] || edge_y[sy+1]<=edge_y[sy])continue;
@@ -13146,33 +13113,27 @@ static void renderer_dos_draw_gun_cached(GameState *state)
             Uint8 pixel=renderer_pixel_from_c12((uint16_t)(color&0xfff));
 #endif
             for(int dy=edge_y[sy];dy<edge_y[sy+1];dy++) {
-                Uint8 *out=(Uint8 *)gun->pixels+(dy-crop.y)*gun->pitch;
+                Uint8 *out=g_dos_gun_pixels+(dy-crop.y)*pitch;
                 for(int dx=edge_x[sx];dx<edge_x[sx+1];dx++)out[dx-crop.x]=pixel;
             }
         }
-        if(!SDL_SetSurfaceColorKey(gun,true,DOS_GUN_CACHE_KEY) || !SDL_SetSurfaceBlendMode(gun,SDL_BLENDMODE_NONE)) {
-            fprintf(stderr,"DOS weapon color key setup failed: %s\n",SDL_GetError());exit(1);
-        }
-        g_dos_gun_frames[slot]=gun;
+        g_dos_gun_cached_slot=slot;
     }
-    RendererPixel *pixels=renderer_active_cw();int target_slot;
-    if(g_dos_gun_target_pixels[0]==pixels)target_slot=0;
-    else if(g_dos_gun_target_pixels[1]==pixels)target_slot=1;
-    else {target_slot=g_dos_gun_next_target;g_dos_gun_next_target^=1;}
-    SDL_Surface *target=g_dos_gun_targets[target_slot];
-    if(!target || g_dos_gun_target_pixels[target_slot]!=pixels ||
-       target->w!=g_renderer.width || target->h!=g_renderer.height) {
-        if(target)SDL_DestroySurface(target);
-        target=SDL_CreateSurfaceFrom(g_renderer.width,g_renderer.height,DOS_PIXEL_FORMAT,pixels,g_renderer.width*DOS_PIXEL_BYTES);
-        if(!target){fprintf(stderr,"DOS weapon target failed: %s\n",SDL_GetError());exit(1);}
-#ifdef AB3D_DOS_INDEXED
-        dos_palette_attach(target);
+    /* Draw info fits the scaled weapon into the view, and crop is a subset
+     * of that rectangle. No SDL surface or blit map is allocated here. */
+    const uint8_t *in=g_dos_gun_pixels;
+    RendererPixel *out=renderer_active_cw()+(y+crop.y)*g_renderer.width+x+crop.x;
+    for(int row=0;row<crop.h;row++,in+=pitch,out+=g_renderer.width) {
+        for(int col=0;col<crop.w;col++) {
+            unsigned pixel=in[col];
+            if(pixel==DOS_GUN_CACHE_KEY)continue;
+#ifdef AB3D_NATIVE_RGB565
+            out[col]=g_dos_gun_palette[pixel];
+#else
+            out[col]=(RendererPixel)pixel;
 #endif
-        g_dos_gun_targets[target_slot]=target;g_dos_gun_target_pixels[target_slot]=pixels;
+        }
     }
-    SDL_Rect crop=g_dos_gun_crops[slot];
-    SDL_Rect dst={x+crop.x,y+crop.y,crop.w,crop.h};
-    if(!SDL_BlitSurface(gun,NULL,target,&dst)) { fprintf(stderr,"DOS weapon blit failed: %s\n",SDL_GetError());exit(1); }
 }
 #endif
 
@@ -13406,7 +13367,7 @@ void renderer_dos_check_gun_frames(GameState *state, RendererPixel *expected, in
         checked++;
     }
     state->mode=mode;state->plr1.gun_selected=gun;state->plr1.gun_frame=frame;
-    printf("[DOSCHECK] %d scaled weapon frames: SDL pixels match original draws\n",checked);
+    printf("[DOSCHECK] %d scaled weapon frames: cached pixels match original draws\n",checked);
 }
 #endif
 
@@ -20149,7 +20110,7 @@ void renderer_palette_changed(void)
 {
     renderer_indexed_wall_palettes_changed();
     dos_raster_indexed_floor_palette_changed();
-    renderer_dos_clear_gun_surfaces();
+    renderer_dos_invalidate_gun_cache();
     s_clear_rows_inited=0;
     renderer_build_water_brighten_cw_lut(g_water_brighten,g_water_brighten_size);
     for(int i=0;i<256;i++)s_sky_cw[i]=argb_to_amiga12(s_sky_argb[i]);

@@ -7069,3 +7069,9 @@ together at level transitions. If a full-map reservation cannot fit, the
 automap starts with 64 wall entries and a 128-entry hash table and grows
 as the player explores. Full saves reconstruct the hash at the smaller
 initial size when possible.
+When the compact map reservation is needed, optional HUD samples are
+left unallocated to preserve gameplay headroom. Cached DOS weapons
+retain their one-byte source samples and draw opaque pixels directly
+into the framebuffer, eliminating the SDL allocation on animation
+changes. The existing weapon comparison checks the cached output
+against the original draws in both native and indexed modes.

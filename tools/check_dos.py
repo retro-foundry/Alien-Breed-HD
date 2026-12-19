@@ -280,7 +280,7 @@ exit
                     raise SystemExit(f'DOS indexed diagnostic missing: {check}; see {run}')
         for check in ['wall texture divisions match original fixed-point expression',
                       'pixel tag buffers absent (0 bytes)',
-                      'scaled weapon frames: SDL pixels match original draws',
+                      'scaled weapon frames: cached pixels match original draws',
                       'level-point projection cache cases match uncached results',
                       'frame zone-order cases match linear search',
                       'four keys/underlines, 9999 FPS, crosshair and map fit 320x200/240',
