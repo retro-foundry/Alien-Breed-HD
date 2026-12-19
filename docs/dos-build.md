@@ -10,6 +10,32 @@ in both DOS video modes. Selecting Smooth enables two-row interpolation.
 The preference is saved as `smooth_water` in `AB3D.INI` (0 for Original,
 1 for Smooth). Existing INI files without this setting use Original.
 
+### Water performance
+
+The original-water renderer uses the prepared RGB565 phase offsets directly,
+with a packed fixed-point sampler for angled spans. The indexed renderer
+prepares a direct Brighten lookup for each VGA source colour. Water polygons
+reuse scanline projection and refraction across visible spans. Viewer-floor
+clipping skips covered column blocks, and the final underwater tint uses
+packed RGB565 words or an indexed colour lookup.
+
+A fixed 64-frame drop and turn in the Level C deep pool was replayed on
+DOSBox Staging's 486 core at 40,000 fixed cycles, with audio disabled and
+20 ms simulation steps. The two lower-resolution tests used 4 MB RAM and
+the 640x480 test used 16 MB RAM. Both builds used Original water.
+
+| Video mode | Previous FPS | Updated FPS | FPS gain | Mean render time (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| RGB565 VESA 640x480 | 3.61 | 4.62 | 28.0% | 250.63 to 189.97 |
+| RGB565 VESA 320x240 | 11.99 | 14.72 | 22.8% | 74.98 to 59.48 |
+| Indexed VGA 320x200 | 10.30 | 10.87 | 5.5% | 87.91 to 82.86 |
+
+All 64 full-frame checksums matched in each video mode. A separate
+32-frame Smooth water comparison also matched in both renderers. The
+native and indexed raster oracles passed, including the prepared phase
+carry and overlapping-source cases. Both 4 MB builds passed the weapon
+and water replays, menu exercise and audio checks.
+
 ## Build from Windows
 
 Install CMake 3.16+, a native C compiler (MSVC on Windows), Ninja, Git,

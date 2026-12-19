@@ -82,12 +82,17 @@ settles. Add `--fixed-ticks` to advance the simulation by exactly 20 ms
 per benchmark frame, so comparisons follow the same camera path even at
 different rendering speeds. Reported frame times still measure real
 elapsed time. `--verify-native-water` compares each optimized water span
-to the original scalar sampler. Native refraction reuses the floor's
-scanline calculations, with optional expanded phase and RGB565 color
-tables when Fast RAM is available. Viewer-floor clipping reuses column
+to the original scalar sampler and exercises 768 packed-coordinate
+carry, wraparound and overlapping-source cases. Native refraction reuses
+the floor's scanline calculations across visible spans. Original water
+uses packed fixed-point coordinates and a native RGB565PC Brighten lookup,
+with 388 KiB of optional Fast RAM for the expanded phase and colour tables.
+Systems with tighter Fast RAM use the compact native sampler when the
+expanded tables cannot be allocated. Viewer-floor clipping reuses column
 visibility bounds, and the optimized wall projection supports all RTG
 widths, including 640 pixels. Wall texture coordinates retain their full
-precision at the near clipping plane.
+precision at the near clipping plane. Exact reduced-width floor projection
+divisions also accelerate wider resolutions.
 
 The default Water Effect in the Amiga Options menu uses the original
 Amiga's single-scanline refraction. Choose Smooth for the HD two-row
@@ -115,6 +120,30 @@ verified 13,411,474 water pixels, 6,212 wall strips, 278,528 floor rows and
 28,129 floor edges. The same timed route at 320x240 improved from 16.92 to
 19.37 FPS, with the slowest steady frame reduced from 77.3 to 65.1 ms.
 Actual PiStorm performance depends on the accelerator and graphics driver.
+
+The packed water and wider floor-projection changes improve the same
+fixed-tick pool route further. The measurements below use Original
+water and the same cycle-timed 50 MHz 68060 configuration, with audio
+disabled. Water rendering time measures the surface stage before the
+final underwater tint.
+
+| Resolution | Frames | Previous FPS | Updated FPS | Previous water time | Updated water time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 320x240 | 240 | 19.37 | 19.97 | 7.34 ms | 5.79 ms |
+| 640x480 | 240 | 8.37 | 8.84 | 20.76 ms | 14.43 ms |
+| 1024x768 | 120 | 3.50 | 3.91 | 72.21 ms | 46.04 ms |
+
+The whole-frame FPS gains are 3.1% at 320x240, 5.6% at 640x480 and
+11.4% at 1024x768.
+The mean water surface cost at 1024x768 falls by 36.3%. The slowest
+steady frame at 640x480 is now 138.3 ms. All 240 framebuffer hashes at
+640x480 and all 120 at 1024x768 match the preceding source build. The
+diagnostics check 13,411,474 and 26,527,413 water pixels respectively.
+Additional native water, floor and wall checks pass at 800x600 and
+1280x720, and a 64-frame Smooth water replay matches at 640x480.
+Including the earlier switch from Smooth to Original water and the
+subsequent renderer optimizations, the same pool route improves from
+5.24 to 8.84 FPS at 640x480 and from 2.00 to 3.91 FPS at 1024x768.
 
 `--benchmark 720 --level 1 --route --hit-flash --fire --width 320 --height 240 --depth 16`
 exercises walking, turning, damage flashes and sustained firing. Omit
