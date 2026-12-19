@@ -66,6 +66,7 @@ bool amiga_no_audio;
 static bool profile_render;
 bool amiga_coarse_profile;
 bool amiga_static_scene_cache=true;
+bool amiga_generated_wall_code=true;
 bool amiga_verify_scene_cache;
 bool amiga_verify_native_walls;
 bool amiga_verify_native_sprites;
@@ -108,6 +109,10 @@ static unsigned blast_trace_count;
 
 void amiga_parse_args(int argc, char **argv)
 {
+    /* Emu68 supplies devicetree.resource, which is also required by its
+     * VideoCore RTG driver. Emu68 1.0.x discards all translated code on an
+     * instruction cache flush, making the generated wall sampler costly. */
+    if (OpenResource("devicetree.resource")) amiga_generated_wall_code = false;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) request_width = atoi(argv[++i]);
         else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) request_height = atoi(argv[++i]);
@@ -118,6 +123,7 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--profile-render") == 0) profile_render = true;
         else if (strcmp(argv[i], "--profile-coarse") == 0) amiga_coarse_profile = true;
         else if (strcmp(argv[i], "--no-static-scene-cache") == 0) amiga_static_scene_cache = false;
+        else if (strcmp(argv[i], "--no-generated-wall-code") == 0) amiga_generated_wall_code = false;
         else if (strcmp(argv[i], "--verify-static-scene-cache") == 0) amiga_verify_scene_cache = true;
         else if (strcmp(argv[i], "--verify-native-walls") == 0) amiga_verify_native_walls = true;
         else if (strcmp(argv[i], "--verify-native-sprites") == 0) amiga_verify_native_sprites = true;

@@ -63,6 +63,12 @@ rendering, presentation, and actual FPS samples during normal gameplay.
 Both profiling options add timing overhead. Omit them when measuring FPS. `--fast-ram-raster` forces drawing in Fast RAM
 when using an RTG board whose video memory is slower for CPU rendering.
 
+On PiStorm and other Emu68 systems exposing `devicetree.resource`, the
+game automatically uses its static wall sampling routines. This avoids
+the translated-code cache flushes caused by generated wall routines on
+Emu68 1.0.x. The `--no-generated-wall-code` argument also disables wall
+code generation on other systems for testing.
+
 `--benchmark 720 --level 1 --route --hit-flash --fire --width 320 --height 240 --depth 16`
 exercises walking, turning, damage flashes and sustained firing. Omit
 `--fire` for the movement route. The benchmark accumulates frame latency

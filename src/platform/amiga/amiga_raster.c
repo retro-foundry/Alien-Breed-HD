@@ -1028,32 +1028,32 @@ static void amiga_prepare_wall_caches(void)
     }
     if(!row_offsets)row_offsets=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,map_slots*WALL_CACHE_HEIGHT);
     if(!shade_colors)shade_colors=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,shade_slots*WALL_CACHE_HEIGHT*sizeof *shade_colors);
-    if(!wall_code)wall_code=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,map_slots*MAP_CODE_WORDS*sizeof *wall_code);
-    if(map_slots==4096 && (!row_offsets || !shade_colors || !wall_code)) {
+    if(amiga_generated_wall_code && !wall_code)wall_code=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,map_slots*MAP_CODE_WORDS*sizeof *wall_code);
+    if(map_slots==4096 && (!row_offsets || !shade_colors || (amiga_generated_wall_code && !wall_code))) {
         ab3d_aligned_free(row_offsets);ab3d_aligned_free(shade_colors);ab3d_aligned_free(wall_code);
         row_offsets=NULL;shade_colors=NULL;wall_code=NULL;
         map_slots=shade_slots=2048;
         amiga_wall_cache_reset();
         row_offsets=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,map_slots*WALL_CACHE_HEIGHT);
         shade_colors=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,shade_slots*WALL_CACHE_HEIGHT*sizeof *shade_colors);
-        wall_code=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,map_slots*MAP_CODE_WORDS*sizeof *wall_code);
+        if(amiga_generated_wall_code)wall_code=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,map_slots*MAP_CODE_WORDS*sizeof *wall_code);
     }
 }
 
-/* Smaller systems can still benefit from compiled vertical samples.
+/* Smaller systems can still benefit from cached vertical samples.
  * Try a compact cache only after the level and required buffers exist.
  * Keep the ordinary sampler available if a Fast RAM allocation fails. */
 void amiga_raster_prepare_small_wall_cache(void)
 {
     if(map_size_chosen)return;
     for(unsigned slots=1024;slots>=128;slots/=2) {
-        size_t bytes=(size_t)slots*(WALL_CACHE_HEIGHT+
-            WALL_CACHE_HEIGHT*sizeof *shade_colors+MAP_CODE_WORDS*sizeof *wall_code);
+        size_t bytes=(size_t)slots*(WALL_CACHE_HEIGHT+WALL_CACHE_HEIGHT*sizeof *shade_colors);
+        if(amiga_generated_wall_code)bytes+=(size_t)slots*MAP_CODE_WORDS*sizeof *wall_code;
         if(AvailMem(MEMF_FAST)<bytes+512u*1024)continue;
         row_offsets=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,slots*WALL_CACHE_HEIGHT);
         shade_colors=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,slots*WALL_CACHE_HEIGHT*sizeof *shade_colors);
-        wall_code=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,slots*MAP_CODE_WORDS*sizeof *wall_code);
-        if(row_offsets && shade_colors && wall_code) {
+        if(amiga_generated_wall_code)wall_code=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,slots*MAP_CODE_WORDS*sizeof *wall_code);
+        if(row_offsets && shade_colors && (!amiga_generated_wall_code || wall_code)) {
             map_slots=shade_slots=slots;
             map_size_chosen=true;
             amiga_wall_cache_reset();
@@ -1141,8 +1141,8 @@ void amiga_raster_prepare_gameplay_caches(void)
     if(map_size_chosen && map_slots<2048)amiga_release_wall_caches();
     amiga_prepare_wall_caches();
     amiga_prepare_floor_span_cache();
-    printf("[RTG] Gameplay caches: %u wall row maps, %u shaded columns\n",
-        row_offsets && wall_code?map_slots:0,shade_colors?shade_slots:0);
+    printf("[RTG] Gameplay caches: %u wall row maps, %u shaded columns, generated wall code %s\n",
+        row_offsets?map_slots:0,shade_colors?shade_slots:0,wall_code?"enabled":"disabled");
 }
 
 static void report_floor_cache(void)
