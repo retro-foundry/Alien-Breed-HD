@@ -379,6 +379,19 @@ static void check_water_phase_output_alias(void)
         assert(!memcmp(actual,expected,sizeof(actual)) && actual[0]==4096 && actual[1]==8192);
     }
     puts("PASS: UV phase/output alias preserves both source directions, eight-pixel groups and tails");
+    /* A single-row draw can also overwrite its phase word with native
+     * colour bits that do not encode a valid prepared run hint. */
+    for(unsigned row=0;row<22;row++)for(unsigned sample=0;sample<256;sample++) {
+        unsigned color=row==1?1:(sample+row*19)&255;
+        brighten[(row*256+sample)*2]=(uint8_t)(color>>8);
+        brighten[(row*256+sample)*2+1]=(uint8_t)color;
+    }
+    prepare_water(brighten);
+    for(unsigned i=0;i<4096;i++)actual[i]=expected[i]=1024|48;
+    dos_raster_water_prepared(actual,17,adjacent,NULL,actual,0,0,0,0,0,1,1);
+    for(unsigned i=0;i<17;i++)expected[i]=reference_water_pixel(adjacent[i],adjacent[i],brighten,expected[0]>>10,0);
+    assert(!memcmp(actual,expected,sizeof(actual)) && actual[0]!=0 && actual[1]==0);
+    puts("PASS: original UV sampling rereads aliased phase words and ignores overwritten hint bits");
 }
 
 static void check_water_packed_uv(unsigned hinted)

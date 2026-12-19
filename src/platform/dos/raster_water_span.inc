@@ -14,6 +14,9 @@ void WATER_FUNCTION(water_span)(RendererPixel *out,unsigned count,
      * unsigned overflow then supplies the exact modulo-64 wrap. */
     if(one_row){u=(u+((uint32_t)offset<<16))<<10;du<<=10;}
     if(!background1) {
+#ifdef AB3D_DOS_INDEXED
+        const RendererPixel (*colors)[256]=water_indexed_source+(brighten-water_brighten);
+#endif
         for(unsigned x=0;x<count;x++,u+=du,v+=dv) {
             unsigned level;
             if(one_row)level=WATER_LEVEL(phase[u>>26]);
@@ -23,8 +26,7 @@ void WATER_FUNCTION(water_span)(RendererPixel *out,unsigned count,
                 level=WATER_LEVEL(phase[((uv>>2)&0xfc0)|(uv&63)]);
             }
 #ifdef AB3D_DOS_INDEXED
-            unsigned row=(unsigned)(brighten-water_brighten)+level;
-            out[x]=water_unblended[row][water_gb_index[background0[x]]];
+            out[x]=colors[level][background0[x]];
 #else
             out[x]=(RendererPixel)WATER_SAMPLE(brighten,level,background0[x]);
 #endif
@@ -284,6 +286,58 @@ void WATER_FUNCTION(water_span_blended_row)(RendererPixel *out,unsigned count,co
 #include "raster_water_uv.inc"
 #undef WATER_UV_FUNCTION
 #undef WATER_UV_SOURCE_OFFSET
+
+/* Original refraction needs a single Brighten lookup. The prepared phase
+ * word already contains the row offset, with any run hint occupying the
+ * duplicated green/blue lookup slots. Keep the UV accumulators entirely
+ * in registers and preserve forward reads/writes for overlapping rows. */
+static void WATER_FUNCTION(water_span_single_uv)(RendererPixel *out,unsigned count,
+    const RendererPixel *source0,const WATER_PHASE_TYPE *phase,
+    const WATER_BRIGHTEN_TYPE (*brighten)[WATER_BRIGHTEN_SAMPLES],
+    unsigned offset,uint32_t u,uint32_t v,uint32_t du,uint32_t dv)
+{
+    uintptr_t delta=(uintptr_t)out-(uintptr_t)source0;
+    uintptr_t brighten_half=(uintptr_t)brighten>>1;
+    /* Use the same rotated fixed-point accumulators and byte carries as
+     * the adjacent-row blending kernels. */
+    u<<=8;du<<=8;v=(v<<16)|((v>>16)&255);dv=(dv<<16)|((dv>>16)&255);
+#define WATER_SINGLE_UV_AT(OFFSET) \
+    WATER_UV_PACKED_SAMPLE \
+    "movzwl " #OFFSET "(%[source0]),%%eax\n\t" \
+    WATER_MASK0 \
+    "addl %[brighten],%%edx\n\t" \
+    WATER_BRIGHTEN0 \
+    "movw %%ax," #OFFSET "(%[source0],%[delta])\n\t" \
+    "addl %[du],%[u]\n\t" \
+    "addl %[dv],%[v]\n\t" \
+    "adcl $0,%[v]\n\t"
+    unsigned full=count&~7u;
+    if(full) {
+        const RendererPixel *end=source0+full;
+        __asm__ volatile(
+            "1:\n\t"
+            WATER_SINGLE_UV_AT(0) WATER_SINGLE_UV_AT(2) WATER_SINGLE_UV_AT(4) WATER_SINGLE_UV_AT(6)
+            WATER_SINGLE_UV_AT(8) WATER_SINGLE_UV_AT(10) WATER_SINGLE_UV_AT(12) WATER_SINGLE_UV_AT(14)
+            "andl $0xffff00ff,%[v]\n\t"
+            "addl $16,%[source0]\n\tcmpl %[end],%[source0]\n\tjne 1b"
+            : [source0] "+&S"(source0),[u] "+&r"(u),[v] "+&b"(v)
+            : [phase] "D"(phase),[delta] "c"(delta),[offset] "m"(offset),
+              [brighten] "m"(brighten_half),[du] "m"(du),[dv] "m"(dv),[end] "m"(end)
+            : "eax","edx","memory","cc");
+    }
+    count&=7u;
+    if(count) {
+        const RendererPixel *end=source0+count;
+        __asm__ volatile(
+            "1:\n\t" WATER_SINGLE_UV_AT(0)
+            "addl $2,%[source0]\n\tcmpl %[end],%[source0]\n\tjne 1b"
+            : [source0] "+&S"(source0),[u] "+&r"(u),[v] "+&b"(v)
+            : [phase] "D"(phase),[delta] "c"(delta),[offset] "m"(offset),
+              [brighten] "m"(brighten_half),[du] "m"(du),[dv] "m"(dv),[end] "m"(end)
+            : "eax","edx","memory","cc");
+    }
+#undef WATER_SINGLE_UV_AT
+}
 #undef WATER_UV_PACKED_SAMPLE
 #undef WATER_UV_PACKED_DIFFERENCE
 #endif
@@ -417,7 +471,7 @@ void WATER_FUNCTION(dos_raster_water)(RendererPixel *out,unsigned count,
 #else
     const int8_t *blend=background1?water_blend_delta[alpha]:NULL;
 #endif
-    if(!dv && du && du<=65536u && count<=320) {
+    if(!dv && du && du<=65536u && count<=65536u) {
         /* AB3DI texturedwater adds wateroff to the packed 16-bit UV word.
          * With constant V, only the low U-byte carry can change its phase
          * row. Split at that carry or the U-byte wrap, preserving both. */
@@ -426,7 +480,7 @@ void WATER_FUNCTION(dos_raster_water)(RendererPixel *out,unsigned count,
             unsigned low=u&0xffffffu,carry=((low>>16)+bias)>>8;
             unsigned limit=carry?0x1000000u:((256-bias)<<16);
             unsigned run=count;
-            /* At most 319 one-texel steps keep this product in 32 bits.
+            /* At most 65535 one-texel steps keep this product in 32 bits.
              * A span ending before the boundary needs no division. */
             if((count-1)*du>=limit-low)run=(limit-1-low)/du+1;
             WATER_FUNCTION(water_span_row)(out,run,background0,background1,phase+(((base+carry)&63)*64),
@@ -436,6 +490,12 @@ void WATER_FUNCTION(dos_raster_water)(RendererPixel *out,unsigned count,
         }
     }
     else if(background1)WATER_FUNCTION(water_span_blended_uv)(out,count,background0,background1,phase,brighten,blend,offset,u,v,du,dv);
+#ifdef WATER_PACKED_UV
+    else if((uintptr_t)out-(uintptr_t)phase>=4096*sizeof(*phase) &&
+            (uintptr_t)phase-(uintptr_t)out>=count*sizeof(*out)) {
+        WATER_FUNCTION(water_span_single_uv)(out,count,background0,phase,brighten,offset,u,v,du,dv);
+    }
+#endif
     else WATER_FUNCTION(water_span)(out,count,background0,background1,phase,brighten,blend,offset,u,v,du,dv,0);
 }
 

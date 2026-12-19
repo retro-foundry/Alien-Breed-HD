@@ -31,6 +31,7 @@ static uint32_t water_brighten[22][256];
 #endif
 #ifdef AB3D_DOS_INDEXED
 static RendererPixel water_unblended[22][256];
+static RendererPixel water_indexed_source[22][256];
 #endif
 #ifdef AB3D_NATIVE_RGB565
 /* Keep the delta table first: assembly reads alpha at byte offset 32. */
@@ -54,7 +55,7 @@ static int water_native_tables_ready;
 static RendererPixel water_lanes[16384];
 #endif
 #ifdef AB3D_DOS_INDEXED
-static uint8_t water_gb_index[2048];
+static uint8_t water_gb_index[256];
 #endif
 
 #ifdef AB3D_NATIVE_RGB565
@@ -125,7 +126,9 @@ void dos_raster_prepare_water(const uint8_t *brighten)
     for(unsigned alpha=0;alpha<128;alpha++)water_blend_delta[alpha].alpha=alpha;
 #endif
 #ifdef AB3D_DOS_INDEXED
-    for(unsigned i=0;i<2048;i++)water_gb_index[i]=(uint8_t)renderer_pixel_gb_index((uint16_t)i);
+    for(unsigned i=0;i<256;i++)water_gb_index[i]=(uint8_t)renderer_pixel_gb_index((uint16_t)i);
+    for(unsigned row=0;row<22;row++)for(unsigned pixel=0;pixel<256;pixel++)
+        water_indexed_source[row][pixel]=water_unblended[row][water_gb_index[pixel]];
 #endif
 #ifndef AB3D_NATIVE_RGB565
     for(unsigned i=0;i<16384;i++)water_lanes[i]=renderer_pixel_from_c12(
