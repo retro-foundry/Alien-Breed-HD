@@ -83,6 +83,7 @@ void display_dos_check_text_screen(const char *label, int allow_pages);
 void display_dos_check_hud_bounds(GameState *state);
 void display_dos_check_hit_flash(GameState *state);
 void display_dos_prepare_gameplay_ui(GameState *state);
+void display_dos_prepare_level_hud(bool map_ready);
 /* Native video/HUD stay full size; percent changes the reserved 3D view. */
 void display_dos_set_screen_size(GameState *state, int percent);
 void display_dos_check_screen_sizes(GameState *state);

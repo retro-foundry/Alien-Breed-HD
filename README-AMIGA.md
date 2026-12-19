@@ -413,6 +413,44 @@ with all 180 frames presented directly and no Paula underruns. Eighteen
 deterministic HUD combinations match the independent presentation path
 exactly and retain the original clean world pixels.
 
+The prepared gameplay HUD now combines the translucent bar track and fill
+into one pass using deduplicated RGB565 component tables. Keys and digits
+retain their visible samples at gameplay resolution, including both key
+ownership states and every numeral. Level key metadata is cached until the
+object data changes. The world preservation copies use longword transfers
+for the wider rectangles.
+
+On the cycle-timed 50 MHz 68060 WinUAE setup with 40 MB Fast RAM, 320x240
+16-bit RTG and the FPS counter enabled, a 180-frame Level 1 benchmark gives
+the following mean HUD and presentation times.
+
+| HUD | Previous | Current | Reduction |
+| --- | ---: | ---: | ---: |
+| Bars | 1.781 ms | 1.076 ms | 39.6% |
+| Numbers | 1.106 ms | 0.790 ms | 28.6% |
+
+All frames use direct RTG presentation and Paula reports zero underruns.
+The 192 deterministic HUD combinations at 320x240, 320x256 and 640x480,
+including the 32-bit upload path at 320x240, match the reference pixels and
+retain the clean world framebuffer. The component-table oracle also checks
+76,283,904 successive track/fill blends against the original RGB565 rounding.
+
+The RTG automap uses single-pixel wall strokes at every gameplay resolution.
+Important edges have one adjacent dark shadow pixel. The player heading
+marker retains its size in screen pixels when the map zoom changes.
+Integer projection and clipped line rasterization prepare a sparse overlay,
+reusing the affected pixels until the projected segments or their colors
+change. Direct RTG rasterization stays enabled while the map is visible.
+
+With the map open during a 90-frame Level 1 turning benchmark at 320x240,
+the cycle-timed 50 MHz 68060 setup above reduced mean HUD and presentation
+time from 31.08 ms to 1.71 ms. Both runs discovered 82 wall segments and
+the current build presented all 90 frames directly.
+The map presentation oracle matches eight clipped and overlapping map/HUD
+frames in the independent, borrowed and direct RTG paths at 320x200,
+320x240, 320x256 and 640x480. The borrowed and independent 32-bit upload
+paths also match at 320x240. All checks retain the original world pixels.
+
 ## Building
 
 Use CMake, Ninja, Python 3, FFmpeg with libopenmpt, and

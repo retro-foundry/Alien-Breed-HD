@@ -421,7 +421,7 @@ void renderer_automap_lock(void);
 void renderer_automap_unlock(void);
 /* Reserve automap seen-wall/hash capacity for a level up front (reduces
  * runtime reallocs while exploring). */
-void renderer_automap_preallocate_for_level(LevelState *level);
+bool renderer_automap_preallocate_for_level(LevelState *level);
 /* Collect line segments in internal render pixel coords (for SDL overlay in display.c). */
 /* c12 uses low 12 bits for Amiga color and optional segment flags in high bits. */
 #define RENDERER_AUTOMAP_SEGFLAG_INTERNAL 0x8000u
@@ -433,8 +433,10 @@ int renderer_automap_collect_line_segments(GameState *state,
 uint16_t renderer_key_condition_bit_color_c12(const GameState *state, int bit_index);
 /* HUD: key sprite frame index 0..3 for condition bit (from level key objects / fallback). */
 int renderer_key_sprite_frame_for_condition_bit(const GameState *state, int bit_index);
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
 void renderer_key_sprite_condition_frames(const GameState *state,int frames[4]);
+/* Level object replacement or conversion of an enemy into a key. */
+void renderer_invalidate_key_mapping(void);
 #endif
 uintptr_t renderer_key_sprite_hud_cache_tag(const GameState *state);
 /* Rasterize key sprite frame to 32 rows; stride_pixels >= 32; ARGB with alpha 0 = transparent. */
@@ -473,7 +475,6 @@ void renderer_draw_gun(GameState *state);
 #if defined(AB3D_DOS) && (defined(AB3D_NATIVE_RGB565) || defined(AB3D_DOS_INDEXED))
 void renderer_dos_release_gun_frames(void);
 void renderer_dos_prepare_gun_cache(void);
-void renderer_key_sprite_condition_frames(const GameState *state,int frames[4]);
 void renderer_dos_check_gun_frames(GameState *state, RendererPixel *expected, int pitch_pixels);
 void renderer_dos_check_projection_cache(void);
 void renderer_dos_check_zone_order_cache(const GameState *live_state);

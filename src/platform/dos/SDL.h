@@ -513,6 +513,7 @@ static inline SDL_Texture *Ab3dDos_CreateTexture(SDL_Renderer *r,SDL_PixelFormat
 #define SDL_CreateRenderer Ab3dDos_CreateRendererPtr
 #define SDL_RenderCopy Ab3dDos_RenderCopy
 #define SDL_RenderFillRect Ab3dDos_RenderFillRect
+#define SDL_RenderFillRects dos_ui_fill_rects
 #define SDL_RenderDrawRect Ab3dDos_RenderDrawRect
 #define SDL_RenderDrawLine Ab3dDos_RenderDrawLine
 #define SDL_LockTexture Ab3dDos_LockTexture

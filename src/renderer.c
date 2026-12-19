@@ -860,6 +860,10 @@ static int32_t g_automap_units_per_px = 8;
 
 /* Cached key-bit -> automap color mapping (derived from key sprites). */
 static uintptr_t g_automap_key_cache_tag = 0;
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+static const uint8_t *g_automap_key_objects;
+static bool g_automap_key_mapping_valid;
+#endif
 static uint16_t g_automap_key_bit_to_c12[8]; /* bits 0..7 -> color; 0 = unknown */
 static uint8_t  g_automap_key_bit_frame_idx[8]; /* bits 0..7 -> key sprite frame 0..3 */
 static uint8_t  g_automap_key_bit_valid_mask = 0;
@@ -1046,6 +1050,10 @@ static int automap_stage_ensure_slot_capacity(int stage_slot, uint32_t need_coun
 
     nw = (AutomapStagedWall *)realloc(g_automap_stage_walls[stage_slot],
                                       (size_t)cap * sizeof(*nw));
+#ifdef AB3D_DOS
+    if (!nw && dos_ui_release_hud_blits())
+        nw = (AutomapStagedWall *)realloc(g_automap_stage_walls[stage_slot],(size_t)cap * sizeof(*nw));
+#endif
     if (!nw) return 0;
 
     g_automap_stage_walls[stage_slot] = nw;
@@ -1328,7 +1336,17 @@ static void automap_key_mask_cache_reset(void)
     g_automap_key_mask_level = NULL;
     g_automap_key_mask_cached = 0;
     g_automap_key_mask_frame_idx = UINT32_MAX;
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    g_automap_key_mapping_valid = false;
+#endif
 }
+
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+void renderer_invalidate_key_mapping(void)
+{
+    automap_key_mask_cache_reset();
+}
+#endif
 
 static void automap_refresh_key_mask_cache_for_frame(const LevelState *level, uint32_t frame_idx)
 {
@@ -1398,6 +1416,10 @@ static int automap_ensure_hash(LevelState *level, uint32_t want_cap_pow2)
         return 1;
 
     uint32_t *new_tab = (uint32_t *)calloc((size_t)want_cap_pow2, sizeof(uint32_t));
+#ifdef AB3D_DOS
+    if (!new_tab && dos_ui_release_hud_blits())
+        new_tab = (uint32_t *)calloc((size_t)want_cap_pow2, sizeof(uint32_t));
+#endif
     if (!new_tab) return 0;
 
     /* Rehash existing entries if any. Table stores wall index + 1, 0 = empty. */
@@ -1439,14 +1461,26 @@ static int automap_ensure_walls(LevelState *level, uint32_t want_cap)
     uint32_t new_cap = (level->automap_seen_cap > 0) ? level->automap_seen_cap : 256u;
     while (new_cap < want_cap) new_cap *= 2u;
     AutomapSeenWall *nw = (AutomapSeenWall *)realloc(level->automap_seen_walls, (size_t)new_cap * sizeof(AutomapSeenWall));
+#ifdef AB3D_DOS
+    if (!nw && dos_ui_release_hud_blits())
+        nw = (AutomapSeenWall *)realloc(level->automap_seen_walls,(size_t)new_cap * sizeof(AutomapSeenWall));
+#endif
     if (!nw) return 0;
     level->automap_seen_walls = nw;
     level->automap_seen_cap = new_cap;
     return 1;
 }
 
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+static void automap_refresh_key_bit_colors(const LevelState *level);
+#endif
+
 static uint8_t automap_level_key_mask(const LevelState *level)
 {
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    automap_refresh_key_bit_colors(level);
+    return g_automap_key_bit_valid_mask;
+#else
     /* Derive which condition bits correspond to keys by scanning key pickup objects.
      * Keys store their condition bit(s) in obj.can_see (int8). */
     if (!level || !level->object_data) return 0;
@@ -1458,6 +1492,7 @@ static uint8_t automap_level_key_mask(const LevelState *level)
         mask |= (uint8_t)obj->obj.can_see;
     }
     return mask;
+#endif
 }
 
 /* Key sprite (type 5) layout matches frames_keys[] below. */
@@ -1579,8 +1614,20 @@ static uintptr_t automap_key_cache_tag_for_level(const LevelState *level)
 static void automap_refresh_key_bit_colors(const LevelState *level)
 {
     /* Recompute when level or key sprite assets change. */
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    /* Key pickup only changes the zone and ownership bits. The mapping is
+     * invalidated on level replacement, save restoration and boss-to-key
+     * conversion, so HUD and door colors can share a single object scan. */
+    const uint8_t *objects = level ? level->object_data : NULL;
+    uintptr_t tag = automap_key_cache_tag_for_level(NULL);
+    if (g_automap_key_mapping_valid && g_automap_key_objects == objects && tag == g_automap_key_cache_tag)
+        return;
+    g_automap_key_objects = objects;
+    g_automap_key_mapping_valid = true;
+#else
     uintptr_t tag = automap_key_cache_tag_for_level(level);
     if (tag == g_automap_key_cache_tag) return;
+#endif
     g_automap_key_cache_tag = tag;
     memset(g_automap_key_bit_to_c12, 0, sizeof(g_automap_key_bit_to_c12));
     memset(g_automap_key_bit_frame_idx, 0, sizeof(g_automap_key_bit_frame_idx));
@@ -2115,17 +2162,17 @@ static uint32_t automap_prealloc_estimate_walls(const LevelState *level)
 #endif
 }
 
-void renderer_automap_preallocate_for_level(LevelState *level)
+bool renderer_automap_preallocate_for_level(LevelState *level)
 {
     uint32_t want_walls;
     uint32_t want_hash;
 
-    if (!level) return;
+    if (!level) return false;
 
     want_walls = automap_prealloc_estimate_walls(level);
     if (want_walls < level->automap_seen_count)
         want_walls = level->automap_seen_count;
-    if (want_walls == 0) return;
+    if (want_walls == 0) return false;
 
     /* Keep hash load factor <= ~0.6 to match runtime insert policy. */
     want_hash = 1024u;
@@ -2139,20 +2186,42 @@ void renderer_automap_preallocate_for_level(LevelState *level)
     }
 
     automap_lock();
-    (void)automap_ensure_walls(level, want_walls);
-    (void)automap_ensure_hash(level, want_hash);
+    bool walls_ready = automap_ensure_walls(level, want_walls) != 0;
+    bool hash_ready = automap_ensure_hash(level, want_hash) != 0;
     (void)automap_door_lookup_rebuild_locked(level);
+#ifdef AB3D_DOS
+    /* Reserve the first stage before the optional HUD samples use the
+     * remaining level heap. Later growth can also reclaim those samples. */
+    bool stage_ready = automap_stage_ensure_slot_capacity(RENDERER_AUTOMAP_STAGE_MAIN_SLOT,64) != 0;
+#else
+    bool stage_ready = true;
+#endif
     automap_unlock();
 
     /* Force a fresh per-frame recompute when the first frame for this level renders. */
     automap_key_mask_cache_reset();
+    return walls_ready && hash_ready && stage_ready;
 }
 
 static int automap_view_offset(int32_t value, int32_t divisor, int height)
 {
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    /* Native wall coordinates are differences of two signed map words.
+     * At supported heights their scaled product fits in a CPU longword. */
+    if ((unsigned)height <= RENDER_INTERNAL_MAX_DIM && value >= -65535 && value <= 65535)
+        return (value * height) / (divisor * RENDER_DEFAULT_HEIGHT);
+#endif
     return (int)renderer_divide_i64_i32((int64_t)value * height,
                                         divisor * RENDER_DEFAULT_HEIGHT);
 }
+
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+static int automap_marker_offset(int32_t component,int length)
+{
+    int32_t scaled = component * length;
+    return (scaled + (scaled < 0 ? -16384 : 16384)) / 32768;
+}
+#endif
 
 int renderer_automap_collect_line_segments(GameState *state,
                                            int *x0, int *y0, int *x1, int *y1,
@@ -2171,6 +2240,13 @@ int renderer_automap_collect_line_segments(GameState *state,
 
     int32_t map_scale = g_automap_units_per_px;
     if (map_scale < 1) map_scale = 1;
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    /* Reject wholly offscreen segments in world space before projecting
+     * their four coordinates. Allow two display pixels for the shadow. */
+    int64_t denominator = (int64_t)map_scale * RENDER_DEFAULT_HEIGHT;
+    int32_t x_limit = (int32_t)(((w/2+2)*denominator + h-1)/h);
+    int32_t y_limit = (int32_t)(((h/2+2)*denominator + h-1)/h);
+#endif
 
     int n = 0;
     /* Reserve last 3 slots for the player arrow so overlay draws walls first, player on top. */
@@ -2207,6 +2283,10 @@ int renderer_automap_collect_line_segments(GameState *state,
         int32_t az0 = (int32_t)sw->z1 - (int32_t)pz;
         int32_t ax1 = (int32_t)sw->x2 - (int32_t)px;
         int32_t az1 = (int32_t)sw->z2 - (int32_t)pz;
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        if ((ax0 < -x_limit && ax1 < -x_limit) || (ax0 > x_limit && ax1 > x_limit) ||
+            (az0 < -y_limit && az1 < -y_limit) || (az0 > y_limit && az1 > y_limit)) continue;
+#endif
         int wx0 = cx + automap_view_offset(ax0, map_scale, h);
         int wy0 = cy + automap_view_offset(az0, map_scale, h);
         int wx1 = cx + automap_view_offset(ax1, map_scale, h);
@@ -2234,20 +2314,36 @@ int renderer_automap_collect_line_segments(GameState *state,
         int ang = (int)(plr->angpos & 0x1FFF);
         int32_t fx = (int32_t)sin_lookup(ang);
         int32_t fz = (int32_t)cos_lookup(ang);
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        /* Keep the player's heading legible at every native zoom level. */
+        int len = h / 30;
+        if (len < 5) len = 5;
+        int tipx = cx + automap_marker_offset(fx,len);
+        int tipy = cy + automap_marker_offset(fz,len);
+#else
         int32_t len = 40;
         int tipx = cx + automap_view_offset(fx * len, 32768, h);
         int tipy = cy + automap_view_offset(fz * len, 32768, h);
+#endif
         int aL = (ang + (ANGLE_FULL * 3) / 8) & ANGLE_MASK;
         int aR = (ang + (ANGLE_FULL * 5) / 8) & ANGLE_MASK;
         int32_t lx = (int32_t)sin_lookup(aL);
         int32_t lz = (int32_t)cos_lookup(aL);
         int32_t rx = (int32_t)sin_lookup(aR);
         int32_t rz = (int32_t)cos_lookup(aR);
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        int wing = len * 3 / 4;
+        int lox = tipx + automap_marker_offset(lx,wing);
+        int loy = tipy + automap_marker_offset(lz,wing);
+        int rox = tipx + automap_marker_offset(rx,wing);
+        int roy = tipy + automap_marker_offset(rz,wing);
+#else
         int wing = 20;
         int lox = tipx + automap_view_offset(lx * wing, 32768, h);
         int loy = tipy + automap_view_offset(lz * wing, 32768, h);
         int rox = tipx + automap_view_offset(rx * wing, 32768, h);
         int roy = tipy + automap_view_offset(rz * wing, 32768, h);
+#endif
 
         x0[n] = mx - cx; y0[n] = cy; x1[n] = mx - tipx; y1[n] = tipy; c12[n] = cw; n++;
         x0[n] = mx - tipx; y0[n] = tipy; x1[n] = mx - lox; y1[n] = loy; c12[n] = cw; n++;

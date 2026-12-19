@@ -21,7 +21,8 @@ def main():
         subprocess.run([str(djgpp/'bin/i586-pc-msdosdjgpp-gcc.exe'),'-O2','-flto','-fwhole-program',
             '-march=i486','-mtune=i486','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
             '-DAB3D_DOS','-DAB3D_NATIVE_RGB565','-DSDL_MAIN_HANDLED','-Isrc',
-            '-I'+str(sdl/'SDL/include'),'tests/dos_video.c','src/platform/dos/ui_surface_dos.c','src/platform/dos/video_dos.c',
+            '-I'+str(sdl/'SDL/include'),'tests/dos_video.c','src/platform/dos/ui_surface_dos.c',
+            'src/platform/dos/ui_dos.c','src/platform/dos/video_dos.c',
             str(sdl/'SDL-build/libSDL3.a'),'-lm','-lemu','-o',str(work/'VIDEO.EXE')],
             cwd=root,env=env,stdout=output,stderr=subprocess.STDOUT,check=True)
     subprocess.run([str(djgpp/'i586-pc-msdosdjgpp/bin/stubedit.exe'),str(work/'VIDEO.EXE'),'minstack=128K'],check=True)
@@ -53,7 +54,9 @@ exit
             stdout=output,stderr=subprocess.STDOUT,startupinfo=startup,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0,timeout=120,check=True)
     log=(work/'VIDEO.LOG').read_text(errors='replace')
-    if '3538944 clipped tint pixels' not in log or 'all 4096 colors preserved' not in log:
+    if ('3538944 clipped tint pixels' not in log or 'all 4096 colors preserved' not in log or
+            '768 clipped/full HUD bar and key cases' not in log or
+            'one-pixel map outlines, pen priority and 3584 clipped line cases passed' not in log):
         raise RuntimeError(f'DOS video checks failed: {log}; see {work}')
     print(log.strip())
 

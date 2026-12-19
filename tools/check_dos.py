@@ -327,6 +327,13 @@ exit
         for name in ['SAVEGAME.BIN', 'AUTOSAVE.BIN', 'AUTO1.BIN', 'AUTO2.BIN', 'AUTO3.BIN', 'AUTO4.BIN']:
             if (run / name).read_bytes()[:4] != b'AB3S':
                 raise SystemExit(f'DOS save header check failed: {name}')
+        if args.level == 4:
+            # The authored Level D starting view exposes walls immediately.
+            # FullSaveHeader includes automap_seen_bytes after workspace_bytes.
+            # Optional UI caches must leave room for the discovered map at 4 MB.
+            save = (run / 'SAVEGAME.BIN').read_bytes()
+            if len(save) < 76 or struct.unpack_from('<I', save, 72)[0] == 0:
+                raise SystemExit(f'DOS Level D exercise lost its discovered automap walls; see {run}')
     image = (run / 'FRAME.BMP').read_bytes()
     if '[DOS VIDEO] full-surface world' in log and struct.unpack_from('<ii', image, 18) != (actual_w, actual_h):
         raise SystemExit(f'DOS world dimensions differ from the physical screen; see {run}')

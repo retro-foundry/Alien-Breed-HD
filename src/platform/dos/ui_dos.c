@@ -22,6 +22,22 @@ static void refresh_indexed(DosUiImage *i)
 
 static DosUiImage *images;
 static SDL_Palette *grey_palette;
+static bool hud_blits_enabled;
+
+typedef struct {
+    Uint16 offset,color;
+} DosHudPixel;
+
+typedef struct DosHudBlit {
+    SDL_Rect area;
+    int pitch;
+    unsigned capacity,count;
+    DosHudPixel *pixels;
+    bool valid,grey;
+#ifdef AB3D_DOS_INDEXED
+    unsigned palette_epoch;
+#endif
+} DosHudBlit;
 
 static void ui_fail(const char *operation)
 {
@@ -78,6 +94,8 @@ void dos_ui_texture_destroy(DosUiImage *texture)
 #endif
             SDL_DestroySurface(i->normal);
             SDL_DestroySurface(i->grey);
+            for (unsigned n = 0; n < i->hud_blit_count; n++) free(i->hud_blits[n].pixels);
+            free(i->hud_blits);
             if(i->strips)for(int n=0;n<i->strip_count;n++)SDL_DestroySurface(i->strips[n]);
             free(i->strips);free(i);
             if(!images){SDL_DestroyPalette(grey_palette);grey_palette=NULL;}
@@ -96,6 +114,7 @@ void dos_ui_texture_upload(DosUiImage *image, const SDL_Rect *rect, const void *
     if (!src || src->format!=SDL_PIXELFORMAT_RGB565) ui_fail("native texture surface");
     if(rect || !pixels || pitch<src->w*4)ui_fail("expected full ARGB8888 UI upload");
     SDL_DestroySurface(image->grey);image->grey=NULL;
+    for (unsigned n = 0; n < image->hud_blit_count; n++) image->hud_blits[n].valid = false;
     if (!SDL_LockSurface(src)) ui_fail("upload lock");
     if(!SDL_SetSurfaceColorKey(src,false,0))ui_fail("reset mask");
     unsigned char used[65536 / 8] = {0};
@@ -172,6 +191,149 @@ SDL_Surface *dos_ui_prepare_grey_image(DosUiImage *image)
         !SDL_SetSurfaceBlendMode(image->grey, SDL_BLENDMODE_NONE)) ui_fail("opaque grey cache");
     return image->grey;
 }
+
+void dos_ui_mark_hud_image(DosUiImage *image,unsigned slots)
+{
+    image->hud = true;
+    if (slots && !image->hud_blits) {
+        image->hud_blits = calloc(slots,sizeof *image->hud_blits);
+        if (image->hud_blits) image->hud_blit_count = slots;
+    }
+}
+
+void dos_ui_enable_hud_blits(void)
+{
+    hud_blits_enabled = true;
+}
+
+/* The 4 MB target must be able to grow its discovered map and load any
+ * level. Release the optional duplicate samples before competing for memory. */
+bool dos_ui_release_hud_blits(void)
+{
+    if (!hud_blits_enabled) return false;
+    hud_blits_enabled = false;
+    bool released = false;
+    for (DosUiImage *image = images; image; image = image->next) {
+        for (unsigned n = 0; n < image->hud_blit_count; n++) {
+            DosHudBlit *blit = &image->hud_blits[n];
+            if (blit->pixels) {
+                free(blit->pixels);
+                released = true;
+            }
+            *blit = (DosHudBlit){0};
+        }
+    }
+    return released;
+}
+
+static SDL_Surface *dos_ui_image_pixels(DosUiImage *image, bool grey)
+{
+    SDL_Surface *pixels = grey ? dos_ui_prepare_grey_image(image) : image->normal;
+#ifdef AB3D_DOS_INDEXED
+    refresh_indexed(image);
+    SDL_Surface **native = grey ? &image->indexed_grey : &image->indexed_normal;
+    if (!*native) {
+        *native = dos_palette_convert(pixels);
+        /* HUD images are tiny, so direct native copies avoid the RLE setup
+         * and SDL surface blit dispatch for every digit and key. */
+        if (image->hud && !SDL_SetSurfaceRLE(*native, false)) ui_fail("HUD native cache");
+    }
+    pixels = *native;
+#endif
+    return pixels;
+}
+
+static DosHudBlit *dos_ui_hud_blit(DosUiImage *image,SDL_Rect area,int pitch,bool grey,unsigned slot)
+{
+    if (!hud_blits_enabled || slot >= image->hud_blit_count || area.w <= 0 || area.h <= 0 || area.x < 0 || area.y < 0 ||
+        area.x+area.w > image->width || area.y+area.h > image->height) return NULL;
+#ifdef AB3D_DOS_INDEXED
+    enum { PIXEL_BYTES = 1 };
+#else
+    enum { PIXEL_BYTES = 2 };
+#endif
+    if ((unsigned)(area.h-1)*pitch + (area.w-1)*PIXEL_BYTES > UINT16_MAX) return NULL;
+    DosHudBlit *blit = &image->hud_blits[slot];
+    if (blit->valid && blit->pitch == pitch && blit->grey == grey &&
+        blit->area.x == area.x && blit->area.y == area.y && blit->area.w == area.w && blit->area.h == area.h
+#ifdef AB3D_DOS_INDEXED
+        && blit->palette_epoch == dos_palette_epoch
+#endif
+        ) return blit;
+
+    SDL_Surface *source = dos_ui_image_pixels(image,grey);
+    Uint32 key = 0;
+    bool masked = SDL_SurfaceHasColorKey(source);
+    if (masked && !SDL_GetSurfaceColorKey(source,&key)) ui_fail("HUD sample mask");
+    if (!SDL_LockSurface(source)) ui_fail("HUD sample lock");
+    bool bytes = source->format == SDL_PIXELFORMAT_INDEX8;
+    unsigned count = 0;
+    for (int y = 0; y < area.h; y++) {
+        const Uint8 *row = (const Uint8 *)source->pixels + (area.y+y)*source->pitch;
+        for (int x = area.x; x < area.x+area.w; x++) {
+            unsigned pixel = bytes ? row[x] : ((const Uint16 *)row)[x];
+            count += !masked || pixel != key;
+        }
+    }
+    blit->valid = false;
+    if (count > blit->capacity) {
+        DosHudPixel *pixels = realloc(blit->pixels,count*sizeof *pixels);
+        if (!pixels) {
+            SDL_UnlockSurface(source);
+            dos_ui_release_hud_blits();
+            return NULL;
+        }
+        blit->pixels = pixels;
+        blit->capacity = count;
+    }
+    blit->count = 0;
+    blit->area = area;
+    blit->pitch = pitch;
+    blit->grey = grey;
+#ifdef AB3D_DOS_INDEXED
+    blit->palette_epoch = dos_palette_epoch;
+#endif
+    for (int y = 0; y < area.h; y++) {
+        const Uint8 *row = (const Uint8 *)source->pixels + (area.y+y)*source->pitch;
+        for (int x = 0; x < area.w; x++) {
+            int sx = area.x+x;
+            unsigned pixel = bytes ? row[sx] : ((const Uint16 *)row)[sx];
+            if (masked && pixel == key) continue;
+#ifndef AB3D_DOS_INDEXED
+            if (bytes) pixel = rgb565((Uint8)pixel,(Uint8)pixel,(Uint8)pixel);
+#endif
+            blit->pixels[blit->count++] = (DosHudPixel){(Uint16)(y*pitch+x*PIXEL_BYTES),(Uint16)pixel};
+        }
+    }
+    SDL_UnlockSurface(source);
+    blit->valid = true;
+    return blit;
+}
+
+void dos_ui_prepare_hud_blit(DosUiRenderer *renderer,DosUiImage *image,const SDL_Rect *src,unsigned slot)
+{
+    if (!image || !renderer) return;
+#ifndef AB3D_DOS_INDEXED
+    if (renderer->surface->format != SDL_PIXELFORMAT_RGB565) return;
+#endif
+    SDL_Rect area = src ? *src : (SDL_Rect){0,0,image->width,image->height};
+    dos_ui_hud_blit(image,area,renderer->surface->pitch,image->alpha != 255,slot);
+}
+
+#ifdef AB3D_DOS_INDEXED
+void dos_ui_prepare_hud_palette(void)
+{
+    for (DosUiImage *image = images; image; image = image->next) {
+        if (!image->hud) continue;
+        dos_ui_image_pixels(image, false);
+        if (image->grey) dos_ui_image_pixels(image, true);
+        for (unsigned n = 0; n < image->hud_blit_count; n++) {
+            DosHudBlit *blit = &image->hud_blits[n];
+            if (blit->pitch) dos_ui_hud_blit(image,blit->area,blit->pitch,blit->grey,n);
+        }
+    }
+}
+#endif
 
 #ifndef AB3D_DOS_INDEXED
 void dos_ui_prepare_blits(DosUiRenderer *renderer)
@@ -273,11 +435,7 @@ void dos_ui_check_indexed_images(void)
 }
 #endif
 
-#ifndef AB3D_DOS_INDEXED
-/* The common native HUD/text blit is an in-bounds, 1:1 opaque or cutout
- * copy between ordinary RAM surfaces. Preserve the SDL path for clipping,
- * format conversion and surfaces requiring a lock. */
-static bool dos_ui_copy_pixels(SDL_Surface *source,SDL_Rect area,SDL_Surface *screen,SDL_Rect target)
+static bool dos_ui_direct_bounds(SDL_Surface *source,SDL_Rect area,SDL_Surface *screen,SDL_Rect target)
 {
     if(!source || !screen || SDL_MUSTLOCK(source) || SDL_MUSTLOCK(screen) ||
        ((source->flags|screen->flags)&SDL_SURFACE_LOCKED) || !source->pixels || !screen->pixels ||
@@ -286,10 +444,28 @@ static bool dos_ui_copy_pixels(SDL_Surface *source,SDL_Rect area,SDL_Surface *sc
     SDL_Rect clip;
     if(!SDL_GetSurfaceClipRect(screen,&clip) || target.x<clip.x || target.y<clip.y ||
        target.x+area.w>clip.x+clip.w || target.y+area.h>clip.y+clip.h)return false;
+    return true;
+}
 
+/* The common native HUD/text blit is an in-bounds, 1:1 opaque or cutout
+ * copy between ordinary RAM surfaces. Preserve the SDL path for clipping,
+ * format conversion and surfaces requiring a lock. */
+static bool dos_ui_copy_pixels(SDL_Surface *source,SDL_Rect area,SDL_Surface *screen,SDL_Rect target)
+{
+    if (!dos_ui_direct_bounds(source, area, screen, target)) return false;
     Uint32 key=0;
     bool masked=SDL_SurfaceHasColorKey(source);
     if(masked && !SDL_GetSurfaceColorKey(source,&key))return false;
+#ifdef AB3D_DOS_INDEXED
+    if (source->format != SDL_PIXELFORMAT_INDEX8 || screen->format != SDL_PIXELFORMAT_INDEX8 ||
+        SDL_GetSurfacePalette(source) != SDL_GetSurfacePalette(screen)) return false;
+    const Uint8 *in = (const Uint8 *)source->pixels + area.y * source->pitch + area.x;
+    Uint8 *out = (Uint8 *)screen->pixels + target.y * screen->pitch + target.x;
+    for (int y = 0; y < area.h; y++, in += source->pitch, out += screen->pitch) {
+        if (!masked) memcpy(out, in, (size_t)area.w);
+        else for (int x = 0; x < area.w; x++) if (in[x] != key) out[x] = in[x];
+    }
+#else
     if(screen->format!=SDL_PIXELFORMAT_RGB565)return false;
     Uint8 *out=(Uint8 *)screen->pixels+target.y*screen->pitch+target.x*2;
     if(source->format==SDL_PIXELFORMAT_RGB565) {
@@ -317,9 +493,79 @@ static bool dos_ui_copy_pixels(SDL_Surface *source,SDL_Rect area,SDL_Surface *sc
             for(int x=0;x<area.w;x++)if(!masked || in[x]!=key)dst[x]=grey[in[x]];
         }
     } else return false;
+#endif
     return true;
 }
+
+/* Prepared key and digit samples are compact (one word offset and one word
+ * native color). Both the palette conversion and cutout test are cold work. */
+int dos_ui_copy_hud_texture(DosUiRenderer *renderer,DosUiImage *image,const SDL_Rect *src,
+                            const SDL_Rect *dst,unsigned slot)
+{
+    if (!renderer || !image || !dst) return -1;
+    if (!image->alpha) return 0;
+#ifdef AB3D_NATIVE_RGB565
+    dos_ui_materialize_canvas(renderer);
+    if (renderer->surface->format != SDL_PIXELFORMAT_RGB565) return dos_ui_blit(renderer,image,src,dst);
 #endif
+    SDL_Rect area = src ? *src : (SDL_Rect){0,0,image->width,image->height};
+    SDL_Rect target = *dst;
+    target.x += renderer->viewport.x;
+    target.y += renderer->viewport.y;
+    SDL_Surface *screen = renderer->surface;
+    if (target.w != area.w || target.h != area.h ||
+        !dos_ui_direct_bounds(image->normal,area,screen,target)) return dos_ui_blit(renderer,image,src,dst);
+    DosHudBlit *blit = dos_ui_hud_blit(image,area,screen->pitch,image->alpha != 255,slot);
+    if (!blit) return dos_ui_blit(renderer,image,src,dst);
+    const DosHudPixel *pixels = blit->pixels;
+#ifdef AB3D_DOS_INDEXED
+    Uint8 *out = (Uint8 *)screen->pixels + target.y*screen->pitch + target.x;
+    for (unsigned i = 0; i < blit->count; i++) out[pixels[i].offset] = (Uint8)pixels[i].color;
+#else
+    Uint8 *out = (Uint8 *)screen->pixels + target.y*screen->pitch + target.x*2;
+    for (unsigned i = 0; i < blit->count; i++) *(Uint16 *)(out+pixels[i].offset) = pixels[i].color;
+#endif
+    return 0;
+}
+
+/* One opaque 10x130 image contains every shaded fill row and its border.
+ * Read the first (empty) row until the filled part begins, then copy the
+ * corresponding bottom rows. Each destination pixel is written just once. */
+void dos_ui_draw_hud_bar(DosUiRenderer *renderer,DosUiImage *image,const SDL_Rect *outer,int rows)
+{
+    if (!renderer || !image || !outer || outer->w != 10 || outer->h != image->height ||
+        image->width != outer->w || rows < 0 || rows >= outer->h - 1) ui_fail("HUD bar geometry");
+#ifdef AB3D_NATIVE_RGB565
+    dos_ui_materialize_canvas(renderer);
+#endif
+    SDL_Surface *source = dos_ui_image_pixels(image, false), *screen = renderer->surface;
+    SDL_Rect target = *outer;
+    target.x += renderer->viewport.x;
+    target.y += renderer->viewport.y;
+    int empty = target.h - rows - 1;
+    SDL_Rect area = {0, 0, target.w, target.h};
+    if (source->format == screen->format && dos_ui_direct_bounds(source, area, screen, target)) {
+#ifdef AB3D_DOS_INDEXED
+        enum { PIXEL_BYTES = 1 };
+#else
+        enum { PIXEL_BYTES = 2 };
+#endif
+        const Uint8 *first = source->pixels;
+        Uint8 *out = (Uint8 *)screen->pixels + target.y * screen->pitch + target.x * PIXEL_BYTES;
+        for (int y = 0; y < empty; y++, out += screen->pitch)
+            memcpy(out, first, 10 * PIXEL_BYTES);
+        const Uint8 *in = first + empty * source->pitch;
+        for (int y = empty; y < target.h; y++, in += source->pitch, out += screen->pitch)
+            memcpy(out, in, 10 * PIXEL_BYTES);
+        return;
+    }
+    /* SDL retains clipping and RGB555/RGB444 surface conversion. */
+    SDL_Rect top = {outer->x, outer->y, outer->w, empty};
+    SDL_Rect src = {0, empty, outer->w, outer->h - empty};
+    SDL_Rect bottom = {outer->x, outer->y + empty, src.w, src.h};
+    if (dos_ui_color(renderer, 12, 12, 12, 255) || dos_ui_fill(renderer, &top) ||
+        dos_ui_blit(renderer, image, &src, &bottom)) ui_fail("draw HUD bar");
+}
 
 int dos_ui_blit(DosUiRenderer *renderer, DosUiImage *image,
                 const SDL_Rect *src, const SDL_Rect *dst)
@@ -355,13 +601,7 @@ int dos_ui_blit(DosUiRenderer *renderer, DosUiImage *image,
         }
         return 0;
     }
-    SDL_Surface *pixels = alpha == 255 ? image->normal : dos_ui_prepare_grey_image(image);
-#ifdef AB3D_DOS_INDEXED
-    refresh_indexed(image);
-    SDL_Surface **native=alpha==255?&image->indexed_normal:&image->indexed_grey;
-    if(!*native)*native=dos_palette_convert(pixels);
-    pixels=*native;
-#endif
+    SDL_Surface *pixels = dos_ui_image_pixels(image, alpha != 255);
     SDL_Rect area = src ? *src : (SDL_Rect){0, 0, pixels->w, pixels->h};
     if (!dst || dst->w != area.w || dst->h != area.h) ui_fail("UI must be 1:1");
     SDL_Surface *screen = renderer?renderer->surface:NULL;
@@ -374,7 +614,9 @@ int dos_ui_blit(DosUiRenderer *renderer, DosUiImage *image,
         ) ui_fail("native DOS target");
     SDL_Rect target = *dst;
     target.x+=renderer->viewport.x;target.y+=renderer->viewport.y;
-#ifndef AB3D_DOS_INDEXED
+#ifdef AB3D_DOS_INDEXED
+    if(image->hud && dos_ui_copy_pixels(pixels,area,screen,target))return 0;
+#else
     if(dos_ui_copy_pixels(pixels,area,screen,target))return 0;
 #endif
     if (!SDL_BlitSurface(pixels, &area, screen, &target)) {

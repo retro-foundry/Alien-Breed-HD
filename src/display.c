@@ -1724,10 +1724,9 @@ static void display_gl_solid_triangles_xy(const float *xy, int nverts, Uint8 r, 
     g_gl_draw_arrays(GL_TRIANGLES, 0, nverts);
 }
 
-static void display_overlay_copy(SDL_Texture *tex, const SDL_Rect *src_opt, const SDL_Rect *dst)
-{
-    if (!g_sdl_ren || !tex || !dst) return;
 #ifdef AB3D_DOS
+static void display_dos_check_overlay_copy(SDL_Texture *tex,const SDL_Rect *src_opt,const SDL_Rect *dst)
+{
     if(dos_check_enabled && !dos_benchmark_frames) {
         int w,h;
         if(src_opt){w=src_opt->w;h=src_opt->h;}
@@ -1744,6 +1743,14 @@ static void display_overlay_copy(SDL_Texture *tex, const SDL_Rect *src_opt, cons
                 g_present_width,g_present_height,dst->x,dst->y,dst->w,dst->h);exit(1);
         }
     }
+}
+#endif
+
+static void display_overlay_copy(SDL_Texture *tex, const SDL_Rect *src_opt, const SDL_Rect *dst)
+{
+    if (!g_sdl_ren || !tex || !dst) return;
+#ifdef AB3D_DOS
+    display_dos_check_overlay_copy(tex,src_opt,dst);
 #endif
     if (g_gl_unpack_ok && g_gl_hud_ok)
         display_gl_texture_blit(tex, src_opt, dst);
@@ -1751,6 +1758,17 @@ static void display_overlay_copy(SDL_Texture *tex, const SDL_Rect *src_opt, cons
         SDL_RenderCopy(g_sdl_ren, tex, src_opt, dst);
 }
 
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+static void display_copy_hud_texture(SDL_Texture *tex,const SDL_Rect *src,const SDL_Rect *dst,unsigned slot)
+{
+#ifdef AB3D_DOS
+    display_dos_check_overlay_copy(tex,src,dst);
+    dos_ui_copy_hud_texture(g_sdl_ren,tex,src,dst,slot);
+#else
+    amiga_copy_hud_texture(g_sdl_ren,tex,src,dst,slot);
+#endif
+}
+#endif
 
 static void display_overlay_fill_rect_abs(const SDL_Rect *rect, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
 {
@@ -4006,6 +4024,7 @@ static void display_automap_amiga12_to_rgb(uint16_t cw, Uint8 *r, Uint8 *g, Uint
     *b = (Uint8)((c & 0xFu) * 17u);
 }
 
+#if !defined(AB3D_AMIGA) && !defined(AB3D_DOS)
 static void display_automap_map_pt(int x, int y, int iw, int ih, int *ox, int *oy)
 {
     if (iw < 1) iw = 1;
@@ -4019,12 +4038,6 @@ static void display_automap_line_stroked_sdl(SDL_Renderer *ren,
                                              Uint8 fr, Uint8 fg, Uint8 fb, Uint8 alpha,
                                              int black_k_max, int fg_k_max)
 {
-#ifdef AB3D_DOS
-    SDL_SetRenderDrawBlendMode(ren,SDL_BLENDMODE_NONE);
-    SDL_SetRenderDrawColor(ren,fr*alpha/255,fg*alpha/255,fb*alpha/255,255);
-    SDL_RenderDrawLine(ren,ax0,ay0,ax1,ay1);
-    return;
-#endif
     int dx = ax1 - ax0;
     int dy = ay1 - ay0;
     double len = hypot((double)dx, (double)dy);
@@ -4101,12 +4114,6 @@ static void display_automap_draw_line_outlined(SDL_Renderer *ren,
 static void display_automap_player_arrow_fill(int axb, int ayb, int axl, int ayl, int axt, int ayt,
                                               int axr, int ayr)
 {
-#ifdef AB3D_DOS
-    int dos_xy[4][2]={{axb,ayb},{axl,ayl},{axt,ayt},{axr,ayr}};
-    SDL_SetRenderDrawBlendMode(g_sdl_ren,SDL_BLENDMODE_NONE);
-    dos_ui_solid_quad(g_sdl_ren,dos_xy,18,60,82);
-    return;
-#endif
     float xy[12] = {
         (float)axb, (float)ayb, (float)axl, (float)ayl, (float)axt, (float)ayt,
         (float)axb, (float)ayb, (float)axt, (float)ayt, (float)axr, (float)ayr,
@@ -4132,6 +4139,7 @@ static void display_automap_player_arrow_fill(int axb, int ayb, int axl, int ayl
     }
 #endif
 }
+#endif
 
 /* Letterbox-relative coords (same space as hud_key_row_layout). */
 static void display_key_hud_fill_rect(SDL_Renderer *ren, int lx, int ly, int lw, int lh,
@@ -4247,6 +4255,11 @@ static SDL_Texture *display_key_hud_texture_for_frame(int frame_idx)
         return NULL;
     }
     SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+#ifdef AB3D_DOS
+    dos_ui_mark_hud_image(t,2);
+#elif defined(AB3D_AMIGA)
+    amiga_prepare_hud_texture(t, 2);
+#endif
 #if SDL_VERSION_ATLEAST(2, 0, 12)
     SDL_SetTextureScaleMode(t, SDL_ScaleModeNearest);
     display_hud_texture_mipmaps(t, GL_NEAREST);
@@ -4398,6 +4411,12 @@ static void display_hud_digits_ensure_loaded(void)
         SDL_Texture *t=display_load_ui_image_asset(g_hud_digit_paths[i],&w,&h,"HUD digits");
         if(!t)continue;
         g_hud_digit_tex[i]=t;g_hud_digit_tex_w[i]=w;g_hud_digit_tex_h[i]=h;
+#ifdef AB3D_DOS
+        dos_ui_mark_hud_image(t,10);
+#elif defined(AB3D_AMIGA)
+        /* The ammo atlas also serves the independently sized FPS counter. */
+        amiga_prepare_hud_texture(t, i == 1 ? 20 : 10);
+#endif
         display_hud_digit_upload_array_texture(i);
     }
 }
@@ -4412,9 +4431,17 @@ static int hud_key_mark_height(int key_height)
     return height<2?2:height;
 }
 
-static void hud_key_row_layout(int lay_w, int lay_h, int *margin, int *kh, int *gap, int *group_w,
-                               int *ix_key0, int *iy)
+typedef struct {
+    int margin, size, gap, width, x, y;
+} HudKeyLayout;
+
+static HudKeyLayout hud_key_row_layout(int lay_w, int lay_h)
 {
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+    static int last_w, last_h;
+    static HudKeyLayout saved;
+    if (last_w == lay_w && last_h == lay_h && saved.size) return saved;
+#endif
     int m = lay_h / 64;
     if (m < 2) m = 2;
     int k = lay_h / 32;
@@ -4436,12 +4463,13 @@ static void hud_key_row_layout(int lay_w, int lay_h, int *margin, int *kh, int *
 #ifdef AB3D_DOS
     y-=hud_key_mark_height(k)+1;
 #endif
-    *margin = m;
-    *kh = k;
-    *gap = g;
-    *group_w = gw;
-    *ix_key0 = ix;
-    *iy = y;
+    HudKeyLayout layout = {m, k, g, gw, ix, y};
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+    last_w = lay_w;
+    last_h = lay_h;
+    saved = layout;
+#endif
+    return layout;
 }
 
 /*
@@ -4540,58 +4568,101 @@ static int hud_three_slot_width(int tex_w, int tex_h, int digit_h, int gap)
     return sw * 3 + gap * 2;
 }
 
-/*
- * value 0..max_value as %03d with up to two leading zeros not drawn; slots stay fixed width
- * (health max 100, ammo count max 999).
- * x_left, y_top, digit_h, gap are in letterbox pixels (same space as hud_key_row_layout).
- */
-static void hud_draw_three_slot_value(int kind, SDL_Texture *tex, int tex_w, int tex_h,
-                                      int digit_h, int value, int max_value,
-                                      int x_left, int y_top, int gap)
+typedef struct {
+    SDL_Rect source, destination;
+    int digit;
+} HudDigitDraw;
+
+enum { HUD_HEALTH, HUD_AMMO, HUD_FPS, HUD_NUMBER_COUNT };
+
+/* Digits and their centered slots only change when a value or layout changes.
+ * Retain the rectangles while the world behind their transparent pixels moves. */
+typedef struct {
+    int value, tex_w, tex_h, digit_h, x, y, gap, slots, count;
+    HudDigitDraw draws[4];
+} HudDigitRun;
+
+static HudDigitRun g_hud_number_runs[HUD_NUMBER_COUNT];
+
+static int hud_digit_width(SDL_Rect source, int height)
 {
-    if (value < 0) value = 0;
-    if (value > max_value) value = max_value;
-    int digits[3]={value/100,(value/10)%10,value%10};
+    int width = (source.w * height + source.h / 2) / source.h;
+    return width < 1 ? 1 : width;
+}
 
-    int slot_w = hud_max_digit_scaled_width(tex_w, tex_h, digit_h);
-    int bx = g_present_dst_rect.x;
-    int by = g_present_dst_rect.y;
-    int sy0 = by + y_top;
-    int sy1 = by + y_top + digit_h;
-    int sh = sy1 - sy0;
-    if (sh < 1) sh = 1;
+static void hud_draw_value(int field, int digit_h, int value, int x_left, int y_top,
+                           int gap, int slots)
+{
+    int kind = field == HUD_HEALTH ? 0 : 1;
+    SDL_Texture *tex = g_hud_digit_tex[kind];
+    int tex_w = g_hud_digit_tex_w[kind], tex_h = g_hud_digit_tex_h[kind];
+    int x = g_present_dst_rect.x + x_left, y = g_present_dst_rect.y + y_top;
+    HudDigitRun *run = &g_hud_number_runs[field];
+    if (!run->count || run->value != value || run->tex_w != tex_w || run->tex_h != tex_h ||
+        run->digit_h != digit_h || run->x != x || run->y != y || run->gap != gap || run->slots != slots) {
+        *run = (HudDigitRun){.value=value, .tex_w=tex_w, .tex_h=tex_h, .digit_h=digit_h,
+                             .x=x, .y=y, .gap=gap, .slots=slots};
+        unsigned digits[4];
+        do {
+            digits[run->count++] = (unsigned)value % 10;
+            value /= 10;
+        } while (value);
 
-    int start;
-    if (value == 0) {
-        start = 2;
-    } else {
-        start = 0;
-        while (start < 2 && digits[start] == 0)
-            start++;
-    }
-
-    for (int s = start; s < 3; s++) {
-        int d = digits[s];
-        if (d < 0 || d > 9) continue;
-        SDL_Rect src;
-        hud_digit_src_rect(tex_w, tex_h, d, &src);
-        int dw = (src.w * digit_h + src.h / 2) / src.h;
-        if (dw < 1) dw = 1;
-        int slot_ix = x_left + s * (slot_w + gap);
-        int dx = slot_ix + (slot_w - dw) / 2;
-
-        int px0i = bx + dx;
-        int px1i = bx + dx + dw;
-        SDL_Rect dst;
-        dst.x = px0i;
-        dst.y = sy0;
-        dst.w = px1i - px0i;
-        if (dst.w < 1) dst.w = 1;
-        dst.h = sh;
-        if (!hud_digit_gl_blit(kind, d, &dst)) {
-            display_overlay_copy(tex, &src, &dst);
+        int slot_w = hud_max_digit_scaled_width(tex_w, tex_h, digit_h);
+        int first_slot = slots ? slots - run->count : 0;
+        for (int i = 0; i < run->count; i++) {
+            HudDigitDraw *draw = &run->draws[i];
+            draw->digit = (int)digits[run->count - 1 - i];
+            hud_digit_src_rect(tex_w, tex_h, draw->digit, &draw->source);
+            int dw = hud_digit_width(draw->source, digit_h);
+            draw->destination = (SDL_Rect){x + (first_slot + i) * (slot_w + gap) + (slot_w - dw) / 2,
+                                           y, dw, digit_h < 1 ? 1 : digit_h};
         }
     }
+
+    SDL_SetTextureAlphaMod(tex, 255);
+    for (int i = 0; i < run->count; i++) {
+        const HudDigitDraw *draw = &run->draws[i];
+#ifdef AB3D_AMIGA
+        display_copy_hud_texture(tex, &draw->source, &draw->destination,
+                                 (field == HUD_FPS ? 10 : 0) + draw->digit);
+#elif defined(AB3D_DOS)
+        display_copy_hud_texture(tex, &draw->source, &draw->destination, draw->digit);
+#else
+        if (!hud_digit_gl_blit(kind, draw->digit, &draw->destination))
+            display_overlay_copy(tex, &draw->source, &draw->destination);
+#endif
+    }
+}
+
+static SDL_Rect display_hud_fps_layout(int height, int *gap)
+{
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+    static int last_height, last_tex_w, last_tex_h, saved_gap;
+    static SDL_Rect saved;
+    if (last_height == height && last_tex_w == g_hud_digit_tex_w[1] &&
+        last_tex_h == g_hud_digit_tex_h[1] && saved.h) {
+        *gap = saved_gap;
+        return saved;
+    }
+#endif
+    int margin = height / 64;
+    if (margin < 2) margin = 2;
+    int digit_h = height / 32;
+    if (digit_h < 11) digit_h = 11;
+    digit_h = hud_digit_crisp_height(g_hud_digit_tex_h[1], digit_h);
+    *gap = digit_h / 16;
+    if (*gap < 1) *gap = 1;
+    int slot = hud_max_digit_scaled_width(g_hud_digit_tex_w[1], g_hud_digit_tex_h[1], digit_h);
+    SDL_Rect layout = {margin, margin, 4 * slot + 3 * *gap, digit_h};
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+    last_height = height;
+    last_tex_w = g_hud_digit_tex_w[1];
+    last_tex_h = g_hud_digit_tex_h[1];
+    saved_gap = *gap;
+    saved = layout;
+#endif
+    return layout;
 }
 
 /* Top-left FPS (ammo_digits.png atlas); letterbox-relative coords match hud_key_row_layout margins. */
@@ -4604,61 +4675,13 @@ static void display_fps_overlay(const GameState *state)
     if (pw < 8 || ph < 8) return;
 
     display_hud_digits_ensure_loaded();
-    SDL_Texture *tex = g_hud_digit_tex[1];
-    if (!tex) return;
-
-    int tex_w = g_hud_digit_tex_w[1];
-    int tex_h = g_hud_digit_tex_h[1];
-    SDL_SetTextureAlphaMod(tex, 255);
-
-    int margin = ph / 64;
-    if (margin < 2) margin = 2;
-    int digit_h = ph / 32;
-    if (digit_h < 11) digit_h = 11;
-    digit_h = hud_digit_crisp_height(tex_h, digit_h);
-    int d_gap = digit_h / 16;
-    if (d_gap < 1) d_gap = 1;
-
+    if (!g_hud_digit_tex[1]) return;
+    int gap;
+    SDL_Rect layout = display_hud_fps_layout(ph, &gap);
     int value = (int)state->fps_display;
     if (value < 0) value = 0;
     if (value > 9999) value = 9999;
-    unsigned digits[4];
-    unsigned len=0;
-    do {
-        digits[len++]=(unsigned)value%10;
-        value/=10;
-    } while(value);
-
-    int slot_w = hud_max_digit_scaled_width(tex_w, tex_h, digit_h);
-    int bx = g_present_dst_rect.x;
-    int by = g_present_dst_rect.y;
-    int x_left = margin;
-    int y_top = margin;
-    int sy0 = by + y_top;
-    int sy1 = sy0 + digit_h;
-    int sh = sy1 - sy0;
-    if (sh < 1) sh = 1;
-
-    for (size_t i = 0; i < len; i++) {
-        int d=(int)digits[len-1-i];
-        SDL_Rect src;
-        hud_digit_src_rect(tex_w, tex_h, d, &src);
-        int dw = (src.w * digit_h + src.h / 2) / src.h;
-        if (dw < 1) dw = 1;
-        int slot_ix = x_left + (int)i * (slot_w + d_gap);
-        int dx = slot_ix + (slot_w - dw) / 2;
-        int px0i = bx + dx;
-        int px1i = bx + dx + dw;
-        SDL_Rect dst;
-        dst.x = px0i;
-        dst.y = sy0;
-        dst.w = px1i - px0i;
-        if (dst.w < 1) dst.w = 1;
-        dst.h = sh;
-        if (!hud_digit_gl_blit(1, d, &dst)) {
-            display_overlay_copy(tex, &src, &dst);
-        }
-    }
+    hud_draw_value(HUD_FPS, layout.h, value, layout.x, layout.y, gap, 0);
 }
 
 typedef struct {
@@ -4748,10 +4771,11 @@ static void display_crosshair_sdl_overlay(const GameState *state)
 #if defined(AB3D_AMIGA) || defined(AB3D_DOS)
     SDL_SetRenderDrawBlendMode(g_sdl_ren,SDL_BLENDMODE_NONE);
     SDL_SetRenderDrawColor(g_sdl_ren,rgb.r,rgb.g,rgb.b,255);
+    SDL_Rect dots[8];
     for(int i=0;i<8;i++) {
-        SDL_Rect pixel={cx+offsets[i][0]*unit-dot/2,cy+offsets[i][1]*unit-dot/2,dot,dot};
-        SDL_RenderFillRect(g_sdl_ren,&pixel);
+        dots[i]=(SDL_Rect){cx+offsets[i][0]*unit-dot/2,cy+offsets[i][1]*unit-dot/2,dot,dot};
     }
+    SDL_RenderFillRects(g_sdl_ren, dots, 8);
 #else
     for (int i = 0; i < 8; i++) {
         display_crosshair_dot(cx + offsets[i][0] * unit,
@@ -4776,8 +4800,8 @@ static HudNumberLayout display_hud_number_layout(int pw,int ph)
     if(last_w==pw && last_h==ph && last_health==g_hud_digit_tex[0] && last_ammo==g_hud_digit_tex[1])return saved;
 #endif
 
-    int margin, kh, gap_keys, group_w, ix_key0, iy;
-    hud_key_row_layout(pw, ph, &margin, &kh, &gap_keys, &group_w, &ix_key0, &iy);
+    HudKeyLayout keys = hud_key_row_layout(pw, ph);
+    int margin = keys.margin, kh = keys.size, ix_key0 = keys.x, iy = keys.y;
 
     /* Horizontal margin between health | ammo | keys (letterbox pixels). */
     int gap_stat = kh / 4;
@@ -4834,16 +4858,10 @@ static void display_hud_numbers_sdl_overlay(const GameState *state)
     int hp_pct=(energy*100+PLAYER_MAX_ENERGY/2)/PLAYER_MAX_ENERGY;
     int ammo_count=state->infinite_ammo?MAX_AMMO_RAW:display_clamp_int(state->ammo,0,MAX_AMMO_RAW);
 
-    if(layout.ammo_w>0) {
-        SDL_SetTextureAlphaMod(g_hud_digit_tex[1], 255);
-        hud_draw_three_slot_value(1, g_hud_digit_tex[1], g_hud_digit_tex_w[1], g_hud_digit_tex_h[1],
-                                  layout.digit_h,ammo_count,MAX_AMMO_RAW,layout.ammo_x,layout.y,layout.gap);
-    }
-    if(layout.health_w>0) {
-        SDL_SetTextureAlphaMod(g_hud_digit_tex[0], 255);
-        hud_draw_three_slot_value(0, g_hud_digit_tex[0], g_hud_digit_tex_w[0], g_hud_digit_tex_h[0],
-                                  layout.digit_h,hp_pct,100,layout.health_x,layout.y,layout.gap);
-    }
+    if (layout.ammo_w > 0)
+        hud_draw_value(HUD_AMMO, layout.digit_h, ammo_count, layout.ammo_x, layout.y, layout.gap, 3);
+    if (layout.health_w > 0)
+        hud_draw_value(HUD_HEALTH, layout.digit_h, hp_pct, layout.health_x, layout.y, layout.gap, 3);
 }
 
 #if defined(AB3D_AMIGA) || defined(AB3D_TEST_HUD)
@@ -4884,7 +4902,11 @@ static uint32_t display_hud_bar_sample(const uint32_t *pixels, int source_h,
  * Preserve the original strip silhouettes and ScreenSetup.s HealthPal ramp. */
 static SDL_Texture *display_bar_hud_texture(int kind, int width, int height)
 {
-#ifndef AB3D_AMIGA
+#ifdef AB3D_DOS
+    /* Include the opaque one-pixel track border in each native bar image. */
+    width = 10;
+    height = 130;
+#elif !defined(AB3D_AMIGA)
     width = 8;
     height = 128;
 #endif
@@ -4936,7 +4958,21 @@ static SDL_Texture *display_bar_hud_texture(int kind, int width, int height)
     SDL_free(strip);
     SDL_free(palette);
     const uint32_t *upload = pixels;
-#ifdef AB3D_AMIGA
+#ifdef AB3D_DOS
+    /* DOS draws the strip as an opaque cutout over an opaque dark track.
+     * Compose that result once, with the source rows anchored to the bottom. */
+    uint32_t composed[10 * 130];
+    int source_h = kind ? 63 * 2 : PLAYER_MAX_ENERGY;
+    for (int i = 0; i < width * height; i++) composed[i] = 0xFF0C0C0Cu;
+    for (int y = 0; y < source_h; y++) {
+        uint32_t *row = composed + (height - 1 - source_h + y) * width + 1;
+        for (int x = 0; x < 8; x++) {
+            uint32_t pixel = pixels[y * 8 + x];
+            if (pixel >> 24) row[x] = pixel | 0xFF000000u;
+        }
+    }
+    upload = composed;
+#elif defined(AB3D_AMIGA)
     /* Prescale the entire fill once. Subsequent partial fills crop from
      * the bottom at display resolution, avoiding resampling as values drain. */
     int source_h = kind ? 63 * 2 : PLAYER_MAX_ENERGY;
@@ -4959,6 +4995,9 @@ static SDL_Texture *display_bar_hud_texture(int kind, int width, int height)
     }
 #ifdef AB3D_AMIGA
     free(scaled);
+    amiga_prepare_hud_bar(tex);
+#elif defined(AB3D_DOS)
+    dos_ui_mark_hud_image(tex,0);
 #endif
     SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
 #if SDL_VERSION_ATLEAST(2, 0, 12)
@@ -4996,10 +5035,9 @@ static void display_hud_bar_tracks(int pw,int ph,SDL_Rect tracks[2])
 #endif
     int top = (ph - full_h) / 2;
 #ifdef AB3D_DOS
-    int key_margin,key_h,key_gap,key_w,key_x,key_y;
-    hud_key_row_layout(pw,ph,&key_margin,&key_h,&key_gap,&key_w,&key_x,&key_y);
+    HudKeyLayout keys = hud_key_row_layout(pw, ph);
     /* A 200-line mode needs room above the native key row as well. */
-    int max_top=key_y-2-full_h-1;
+    int max_top=keys.y-2-full_h-1;
     if(top>max_top)top=max_top;
 #endif
     tracks[0]=(SDL_Rect){margin,top,bw,full_h};
@@ -5026,6 +5064,17 @@ static void display_hud_stats_sdl_overlay(const GameState *state)
         if (value < 0) value = 0;
         if (value > maximum) value = maximum;
         int x=tracks[kind].x,top=tracks[kind].y,bw=tracks[kind].w,full_h=tracks[kind].h;
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+        SDL_Rect track = {g_present_dst_rect.x + x, g_present_dst_rect.y + top, bw, full_h};
+        SDL_Texture *tex = display_bar_hud_texture(kind, bw, full_h);
+#ifdef AB3D_DOS
+        SDL_Rect outer = {track.x - 1, track.y - 1, bw + 2, full_h + 2};
+        dos_ui_draw_hud_bar(g_sdl_ren, tex, &outer, kind ? value * 2 : value);
+#else
+        SDL_Rect fill = display_hud_bar_fill_rect(track, value, maximum);
+        amiga_draw_hud_bar(g_sdl_ren, tex, &track, fill.h);
+#endif
+#else
         display_key_hud_fill_rect(g_sdl_ren, x - 1, top - 1, bw + 2, full_h + 2,
                                   12, 12, 12, 24);
         int missing_rows = kind ? (63 - value) * 2 : PLAYER_MAX_ENERGY - value;
@@ -5035,13 +5084,8 @@ static void display_hud_stats_sdl_overlay(const GameState *state)
         SDL_Rect track = { g_present_dst_rect.x + x, g_present_dst_rect.y + top,
                            bw, full_h };
         SDL_Rect dst = display_hud_bar_fill_rect(track, value, maximum);
-#ifdef AB3D_AMIGA
-        src = (SDL_Rect){0, full_h - dst.h, bw, dst.h};
-#endif
-#ifdef AB3D_DOS
-        dst.y=track.y+track.h-rows;dst.h=rows;
-#endif
         display_overlay_copy(display_bar_hud_texture(kind, bw, full_h), &src, &dst);
+#endif
     }
 }
 
@@ -5076,8 +5120,8 @@ static void display_key_hud_sdl_overlay(const GameState *state)
         g_key_hud_tex_tag = tag;
     }
 
-    int margin, kh, gap, group_w, ix0, iy;
-    hud_key_row_layout(pw, ph, &margin, &kh, &gap, &group_w, &ix0, &iy);
+    HudKeyLayout keys = hud_key_row_layout(pw, ph);
+    int margin = keys.margin, kh = keys.size, gap = keys.gap, ix0 = keys.x, iy = keys.y;
 
     static const Uint8 fallback_rgb[4][3] = {
         { 255, 210, 32 },
@@ -5122,7 +5166,11 @@ static void display_key_hud_sdl_overlay(const GameState *state)
             dst.y = g_present_dst_rect.y + iy;
             dst.w = kh;
             dst.h = kh;
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+            display_copy_hud_texture(tex, NULL, &dst, collected != 0);
+#else
             display_overlay_copy(tex, NULL, &dst);
+#endif
             continue;
         }
 
@@ -5162,11 +5210,7 @@ static void display_key_hud_sdl_overlay(const GameState *state)
     }
 }
 
-#ifdef AB3D_DOS
-static void display_automap_sdl_overlay_impl(GameState *state)
-#else
 static void display_automap_sdl_overlay(GameState *state)
-#endif
 {
     if (!state || !state->automap_visible || !g_sdl_ren) return;
 
@@ -5177,6 +5221,8 @@ static void display_automap_sdl_overlay(GameState *state)
     int wanted=seen>DISPLAY_AUTOMAP_MAX_SEGS-3?DISPLAY_AUTOMAP_MAX_SEGS:(int)seen+3;
     if(wanted>g_dos_map_capacity) {
         unsigned char *scratch=realloc(g_dos_map_scratch,(size_t)wanted*(4*sizeof(int)+sizeof(uint16_t)));
+        if(!scratch && dos_ui_release_hud_blits())
+            scratch=realloc(g_dos_map_scratch,(size_t)wanted*(4*sizeof(int)+sizeof(uint16_t)));
         if(!scratch){fprintf(stderr,"Cannot allocate DOS map segments\n");exit(1);}
         g_dos_map_scratch=scratch;g_dos_map_capacity=wanted;
     }
@@ -5194,13 +5240,20 @@ static void display_automap_sdl_overlay(GameState *state)
 #endif
 
     int iw=renderer_get_width(),ih=renderer_get_height();
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
     iw=g_present_dst_rect.w;ih=g_present_dst_rect.h;
 #endif
     int n = renderer_automap_collect_line_segments(state, s_ix0, s_iy0, s_ix1, s_iy1, s_c12,
                                                    segment_capacity,iw,ih);
     if (n <= 0) return;
 
+#ifdef AB3D_AMIGA
+    amiga_draw_automap(g_sdl_ren,&g_present_dst_rect,n,s_ix0,s_iy0,s_ix1,s_iy1,s_c12);
+#elif defined(AB3D_DOS)
+    if (dos_ui_draw_automap(g_sdl_ren,&g_present_dst_rect,n,s_ix0,s_iy0,s_ix1,s_iy1,s_c12)<0) {
+        fprintf(stderr,"DOS automap draw failed: %s\n",SDL_GetError());exit(1);
+    }
+#else
 #if SDL_VERSION_ATLEAST(2, 0, 14)
     if (g_gl_unpack_ok && g_gl_hud_ok)
         SDL_RenderFlush(g_sdl_ren);
@@ -5418,28 +5471,12 @@ static void display_automap_sdl_overlay(GameState *state)
             display_automap_draw_line_outlined(g_sdl_ren, ax0, ay0, ax1, ay1, fr, fg, fb, 255, 4, 2);
         }
     }
+#endif
 }
 
 /* -----------------------------------------------------------------------
  * Main rendering
  * ----------------------------------------------------------------------- */
-#ifdef AB3D_DOS
-static void display_automap_sdl_overlay(GameState *state)
-{
-    if(!state || !state->automap_visible || !g_sdl_ren)return;
-    SDL_Rect previous;
-    bool clipped=SDL_RenderClipEnabled(g_sdl_ren);
-    if(!SDL_GetRenderClipRect(g_sdl_ren,&previous) ||
-       !SDL_SetRenderClipRect(g_sdl_ren,&g_present_dst_rect)) {
-        fprintf(stderr,"DOS map clip setup failed: %s\n",SDL_GetError());exit(1);
-    }
-    display_automap_sdl_overlay_impl(state);
-    if(!SDL_SetRenderClipRect(g_sdl_ren,clipped?&previous:NULL)) {
-        fprintf(stderr,"DOS map clip restore failed: %s\n",SDL_GetError());exit(1);
-    }
-}
-#endif
-
 #if defined(AB3D_AMIGA) || (defined(AB3D_DOS) && defined(AB3D_NATIVE_RGB565))
 /* The direct canvas only needs to retain world pixels that the HUD may
  * overwrite. Rebuild the rectangles when the video mode or HUD options
@@ -5473,12 +5510,11 @@ static const NativeHudPlan *display_native_hud_plan(const GameState *state,int w
         }
     }
 
-    int m,kh,gap,gw,kx,ky;
-    hud_key_row_layout(w,h,&m,&kh,&gap,&gw,&kx,&ky);
+    HudKeyLayout keys = hud_key_row_layout(w, h);
 #ifdef AB3D_DOS
-    plan->areas[plan->count++]=(SDL_Rect){kx,ky,gw,kh+1+hud_key_mark_height(kh)};
+    plan->areas[plan->count++]=(SDL_Rect){keys.x,keys.y,keys.width,keys.size+1+hud_key_mark_height(keys.size)};
 #else
-    plan->areas[plan->count++]=(SDL_Rect){kx-4,ky,gw+8,kh+1+hud_key_mark_height(kh)};
+    plan->areas[plan->count++]=(SDL_Rect){keys.x-4,keys.y,keys.width+8,keys.size+1+hud_key_mark_height(keys.size)};
 #endif
     if(crosshair) {
 #ifdef AB3D_DOS
@@ -5491,12 +5527,8 @@ static const NativeHudPlan *display_native_hud_plan(const GameState *state,int w
     if(fps) {
         display_hud_digits_ensure_loaded();
         if(g_hud_digit_tex[1]) {
-            int margin=h/64;if(margin<2)margin=2;
-            int digit_h=h/32;if(digit_h<11)digit_h=11;
-            digit_h=hud_digit_crisp_height(g_hud_digit_tex_h[1],digit_h);
-            int digit_gap=digit_h/16;if(digit_gap<1)digit_gap=1;
-            int slot=hud_max_digit_scaled_width(g_hud_digit_tex_w[1],g_hud_digit_tex_h[1],digit_h);
-            plan->areas[plan->count++]=(SDL_Rect){margin,margin,4*slot+3*digit_gap,digit_h};
+            int gap;
+            plan->areas[plan->count++]=display_hud_fps_layout(h,&gap);
         }
     }
 #ifdef AB3D_DOS
@@ -5554,19 +5586,45 @@ void display_dos_prepare_gameplay_ui(GameState *state)
 #endif
     display_dos_set_screen_size(state,state->cfg_dos_screen_size);
 }
+
+void display_dos_prepare_level_hud(bool map_ready)
+{
+#ifdef AB3D_DOS_INDEXED
+    dos_ui_prepare_hud_palette();
+#endif
+    if (!map_ready) return;
+    dos_ui_enable_hud_blits();
+    for (int i = 0; i < 4; i++) {
+        SDL_Texture *key = g_key_hud_tex[i];
+        if (!key) continue;
+        SDL_SetTextureAlphaMod(key,128);
+        dos_ui_prepare_hud_blit(g_sdl_ren,key,NULL,0);
+        SDL_SetTextureAlphaMod(key,255);
+        dos_ui_prepare_hud_blit(g_sdl_ren,key,NULL,1);
+    }
+    for (int kind = 0; kind < DISPLAY_HUD_DIGIT_KIND_COUNT; kind++) {
+        SDL_Texture *tex = g_hud_digit_tex[kind];
+        if (!tex) continue;
+        for (int d = 0; d < DISPLAY_HUD_DIGIT_COUNT; d++) {
+            SDL_Rect src;
+            hud_digit_src_rect(g_hud_digit_tex_w[kind],g_hud_digit_tex_h[kind],d,&src);
+            dos_ui_prepare_hud_blit(g_sdl_ren,tex,&src,d);
+        }
+    }
+}
 #endif
 
 #ifdef AB3D_AMIGA
-/* Materialize the level's HUD textures and their first scaled blits before
- * the gameplay clock starts. This uses the owned staging canvas and does
- * not present a frame or modify retained world pixels. */
+/* Materialize the level's HUD textures and both ownership states of each
+ * key before the gameplay clock starts, including all possible digits. */
 void display_amiga_prepare_gameplay_ui(GameState *state)
 {
     if(!state || !g_sdl_ren)return;
     display_hud_digits_ensure_loaded();
+    int width = g_present_dst_rect.w, height = g_present_dst_rect.h;
     if(state->cfg_hud_bars) {
         SDL_Rect tracks[2];
-        display_hud_bar_tracks(g_present_dst_rect.w,g_present_dst_rect.h,tracks);
+        display_hud_bar_tracks(width,height,tracks);
         if (tracks[0].h > 0) {
             display_bar_hud_texture(0,tracks[0].w,tracks[0].h);
             display_bar_hud_texture(1,tracks[1].w,tracks[1].h);
@@ -5577,19 +5635,37 @@ void display_amiga_prepare_gameplay_ui(GameState *state)
         display_key_hud_free_textures();
         g_key_hud_tex_tag=tag;
     }
-    for(int i=0;i<4;++i)display_key_hud_texture_for_frame(i);
-    display_hud_stats_sdl_overlay(state);
-    display_key_hud_sdl_overlay(state);
-    display_fps_overlay(state);
+    HudKeyLayout keys = hud_key_row_layout(width,height);
+    for (int i = 0; i < 4; i++) {
+        SDL_Texture *key = display_key_hud_texture_for_frame(i);
+        if (!key) continue;
+        SDL_SetTextureAlphaMod(key,40);
+        amiga_prepare_hud_blit(g_sdl_ren,key,NULL,keys.size,keys.size,0);
+        SDL_SetTextureAlphaMod(key,255);
+        amiga_prepare_hud_blit(g_sdl_ren,key,NULL,keys.size,keys.size,1);
+    }
+    HudNumberLayout numbers = display_hud_number_layout(width,height);
+    for (int kind = 0; kind < DISPLAY_HUD_DIGIT_KIND_COUNT; kind++) {
+        SDL_Texture *tex = g_hud_digit_tex[kind];
+        if (!tex) continue;
+        int fps_gap, fps_h = kind == 1 ? display_hud_fps_layout(height,&fps_gap).h : 0;
+        for (int d = 0; d < DISPLAY_HUD_DIGIT_COUNT; d++) {
+            SDL_Rect src;
+            hud_digit_src_rect(g_hud_digit_tex_w[kind],g_hud_digit_tex_h[kind],d,&src);
+            amiga_prepare_hud_blit(g_sdl_ren,tex,&src,hud_digit_width(src,numbers.digit_h),numbers.digit_h,d);
+            if (fps_h) amiga_prepare_hud_blit(g_sdl_ren,tex,&src,hud_digit_width(src,fps_h),fps_h,10+d);
+        }
+    }
+    /* Rebuild the preservation rectangles after changing texture geometry. */
     native_hud_plan.renderer=NULL;
-    display_native_hud_plan(state,g_present_dst_rect.w,g_present_dst_rect.h);
+    display_native_hud_plan(state,width,height);
 }
 
 static bool display_amiga_canvas_eligible(const GameState *state,int w,int h)
 {
     int hit=state?(state->mode==MODE_SLAVE?state->hitcol2:state->hitcol):0;
     return state &&
-           !state->automap_visible && !g_screen_tint_enabled && !display_text_has_lines() &&
+           !g_screen_tint_enabled && !display_text_has_lines() &&
            (state->infinite_health || hit<=0) && !g_suppress_next_present_count &&
            w>=320 && h>=200 && !g_present_dst_rect.x && !g_present_dst_rect.y &&
            g_present_dst_rect.w==w && g_present_dst_rect.h==h &&
@@ -5735,6 +5811,9 @@ static void display_present_cw_frame(GameState *state)
         if(!hit_flash_drawn)
 #endif
             display_hit_flash_overlay(state);
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+        if (state->automap_visible) display_automap_sdl_overlay(state);
+#endif
         display_hud_stats_sdl_overlay(state);
         display_key_hud_sdl_overlay(state);
 #ifdef AB3D_DOS
@@ -5744,8 +5823,9 @@ static void display_present_cw_frame(GameState *state)
 #ifdef AB3D_DOS
         g_present_dst_rect=(SDL_Rect){0,0,g_present_width,g_present_height};
 #endif
-        if (state->automap_visible)
-            display_automap_sdl_overlay(state);
+#if !defined(AB3D_AMIGA) && !defined(AB3D_DOS)
+        if (state->automap_visible) display_automap_sdl_overlay(state);
+#endif
         display_fps_overlay(state);
     }
     if (g_screen_tint_enabled && g_screen_tint_a > 0) {
@@ -6405,11 +6485,11 @@ void display_dos_check_hud_bounds(GameState *state)
             if(w<=320 && h<=height)display_dos_copy_cw(renderer_get_cw_buffer(),w,h,&g_present_dst_rect);
             g_present_dst_rect=(SDL_Rect){0,0,320,height};
             display_hit_flash_overlay(test);
+            display_automap_sdl_overlay(test);
             display_hud_stats_sdl_overlay(test);
             display_key_hud_sdl_overlay(test);
             display_crosshair_sdl_overlay(test);
             display_fps_overlay(test);
-            display_automap_sdl_overlay(test);
             SDL_RenderPresent(g_sdl_ren);
             if(value==2) {
                 char filename[13];snprintf(filename,sizeof(filename),"%s%d.BMP",bars?"BAR":"HUD",height);

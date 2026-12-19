@@ -2,12 +2,28 @@
 #include "renderer_alloc.h"
 #include "renderer_pixel.h"
 #include "amiga_raster.h"
+#include "native_automap.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
 /* SDL2's drawing API used by the shared game menus and HUD. The retained
  * canvas is native RGB565; all drawing completes synchronously in Fast RAM. */
+typedef struct {
+    int x0,y0,x1,y1;
+    uint16_t color;
+} AmigaMapSegment;
+
+typedef struct {
+    uint8_t *pens;
+    uint32_t *offsets;
+    unsigned pixel_count,count,capacity;
+    AmigaMapSegment *segments;
+    int segment_count,segment_capacity;
+    SDL_Rect view,clip;
+    bool valid;
+} AmigaMapOverlay;
+
 struct SDL_Renderer {
     SDL_Window *window;
     uint16_t *pixels;
@@ -16,6 +32,8 @@ struct SDL_Renderer {
     bool menu_background_attempted;
     SDL_Rect saved_rects[5];
     unsigned saved_count;
+    AmigaMapOverlay map;
+    bool map_saved;
     bool borrowed_rtg;
     SDL_Rect viewport, clip;
     SDL_bool clipped;
@@ -23,15 +41,24 @@ struct SDL_Renderer {
     SDL_BlendMode blend;
 };
 typedef struct {
+    uint32_t offset;
+    uint16_t color;
+    uint8_t alpha;
+} AmigaHudSample;
+typedef struct {
     SDL_Rect source;
-    int width,height;
+    int width,height,pitch;
     Uint32 mods;
     SDL_BlendMode blend;
-    unsigned capacity;
-    uint16_t *pixels;
-    uint8_t *mask;
+    unsigned capacity,count;
+    AmigaHudSample *samples;
     bool valid,opaque;
 } AmigaHudBlit;
+/* Each table composes the track and one fill pixel, with the original
+ * RGB565 rounding after each blend. Components are independent. */
+typedef struct {
+    uint16_t red[32],green[64],blue[32];
+} AmigaHudBarMap;
 struct SDL_Texture {
     int width,height,access;
     Uint32 format;
@@ -42,8 +69,10 @@ struct SDL_Texture {
     void *locked;
     SDL_Rect lock_rect;
     int lock_pitch;
-    AmigaHudBlit blits[4];
-    unsigned next_blit;
+    AmigaHudBlit *blits;
+    unsigned blit_count;
+    AmigaHudBarMap *bar_maps;
+    const AmigaHudBarMap **bar_pixels;
 };
 
 static inline uint16_t rgb565(unsigned r,unsigned g,unsigned b)
@@ -86,15 +115,6 @@ static SDL_Rect render_clip(SDL_Renderer *r)
 /* The two translucent HUD tracks have a fixed source color and opacity.
  * Prepare their exact 565 blend for all destination colors in Fast RAM. */
 static uint16_t *bar_blend;
-static uint8_t bar_blend5[32*32],bar_blend6[64*64];
-static inline uint16_t amiga_bar_fill_blend(uint16_t old,uint16_t color)
-{
-    old=amiga_rgb565_order(old);color=amiga_rgb565_order(color);
-    unsigned red=bar_blend5[((color>>11)<<5)|(old>>11)];
-    unsigned green=bar_blend6[(color&0x07e0)<<1|((old>>5)&63)];
-    unsigned blue=bar_blend5[(color&31)<<5|(old&31)];
-    return amiga_rgb565_order((uint16_t)((red<<11)|(green<<5)|blue));
-}
 /* Damage decays through exactly fifteen authored hitcol values. Prepare
  * their native RGB565 blends before play, after the required world caches.
  * A board with less Fast RAM can keep the ordinary blend path. */
@@ -176,6 +196,7 @@ bool amiga_copy_hit_world(SDL_Renderer *r,const uint16_t *source,int w,int h,
         uint16_t *page=amiga_lock_render_page(r->window,NULL);
         if(page) {
             r->saved_count=0;
+            r->map_saved=false;
             r->owned_canvas=r->pixels;
             r->pixels=page;
             r->borrowed_rtg=true;
@@ -239,11 +260,6 @@ SDL_Renderer *SDL_CreateRenderer(SDL_Window *window,int index,Uint32 flags)
     r->pixels=ab3d_aligned_calloc(AB3D_CACHE_LINE_SIZE,(size_t)window->width*window->height,sizeof *r->pixels);
     if(!r->pixels){amiga_report_fast_memory_failure("RTG display canvas",(size_t)window->width*window->height*2);free(r);return NULL;}
     if(!renderer_instances++ && !bar_blend) {
-        for(unsigned src=0;src<64;++src)for(unsigned dst=0;dst<64;++dst) {
-            unsigned blended=(src*97+dst*159)>>8;
-            bar_blend6[src*64+dst]=blended;
-            if(src<32 && dst<32)bar_blend5[src*32+dst]=blended;
-        }
         bar_blend=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,65536*sizeof *bar_blend);
         if(bar_blend)for(unsigned i=0;i<65536;++i)bar_blend[i]=blend565((uint16_t)i,rgb565(12,12,12),24);
     }
@@ -254,6 +270,9 @@ void SDL_DestroyRenderer(SDL_Renderer *r)
     if(r) {
         amiga_end_world_canvas(r);
         amiga_release_menu_background(r);
+        free(r->map.pens);
+        free(r->map.offsets);
+        free(r->map.segments);
         ab3d_aligned_free(r->pixels);
         free(r);
         if(!--renderer_instances) {
@@ -330,19 +349,36 @@ int SDL_RenderClear(SDL_Renderer *r)
     fill_pixels(r->pixels,r->window->width*r->window->height,rgb565(r->red,r->green,r->blue),255);
     return 0;
 }
+static void amiga_fill_rect(SDL_Renderer *r,SDL_Rect a,SDL_Rect clip,uint16_t color,unsigned alpha)
+{
+    a.x+=r->viewport.x;a.y+=r->viewport.y;a=intersect(a,clip);
+    int pitch=r->window->width;
+    if(!alpha || !a.w || !a.h)return;
+    if (a.w == 1 && a.h == 1 && alpha == 255) {
+        r->pixels[a.y * pitch + a.x] = color;
+        return;
+    }
+    if(!color && alpha<255) {
+        dim_pixels(r->pixels+(size_t)a.y*pitch+a.x,pitch,a.w,a.h,alpha);
+        return;
+    }
+    for(int y=0;y<a.h;y++)fill_pixels(r->pixels+(size_t)(a.y+y)*pitch+a.x,a.w,color,alpha);
+}
 int SDL_RenderFillRect(SDL_Renderer *r,const SDL_Rect *rect)
 {
     if(!r)return -1;
     SDL_Rect a=rect?*rect:(SDL_Rect){0,0,r->viewport.w,r->viewport.h};
-    a.x+=r->viewport.x;a.y+=r->viewport.y;a=intersect(a,render_clip(r));
     uint16_t color=rgb565(r->red,r->green,r->blue);unsigned alpha=r->blend==SDL_BLENDMODE_NONE?255:r->alpha;
-    int pitch=r->window->width;
-    if(!alpha || !a.w || !a.h)return 0;
-    if(!color && alpha<255) {
-        dim_pixels(r->pixels+(size_t)a.y*pitch+a.x,pitch,a.w,a.h,alpha);
-        return 0;
-    }
-    for(int y=0;y<a.h;y++)fill_pixels(r->pixels+(size_t)(a.y+y)*pitch+a.x,a.w,color,alpha);
+    amiga_fill_rect(r,a,render_clip(r),color,alpha);
+    return 0;
+}
+int SDL_RenderFillRects(SDL_Renderer *r,const SDL_Rect *rects,int count)
+{
+    if (!r || !rects || count < 0) return -1;
+    SDL_Rect clip = render_clip(r);
+    uint16_t color = rgb565(r->red,r->green,r->blue);
+    unsigned alpha = r->blend == SDL_BLENDMODE_NONE ? 255 : r->alpha;
+    for (int i = 0; i < count; i++) amiga_fill_rect(r,rects[i],clip,color,alpha);
     return 0;
 }
 int SDL_RenderDrawPoint(SDL_Renderer *r,int x,int y)
@@ -391,13 +427,27 @@ SDL_Texture *SDL_CreateTexture(SDL_Renderer *r,Uint32 format,int access,int w,in
     if(!t->pixels||!t->mask){amiga_report_fast_memory_failure("RTG texture pixels",!t->pixels?n*2:n);SDL_DestroyTexture(t);return NULL;}
     return t;
 }
-void SDL_DestroyTexture(SDL_Texture *t) { if(t){free(t->pixels);free(t->mask);free(t->locked);for(unsigned i=0;i<4;++i){ab3d_aligned_free(t->blits[i].pixels);ab3d_aligned_free(t->blits[i].mask);}free(t);} }
+void SDL_DestroyTexture(SDL_Texture *t)
+{
+    if (t) {
+        free(t->pixels);
+        free(t->mask);
+        free(t->locked);
+        for (unsigned i = 0; i < t->blit_count; i++) ab3d_aligned_free(t->blits[i].samples);
+        free(t->blits);
+        free(t->bar_maps);
+        free(t->bar_pixels);
+        free(t);
+    }
+}
 int SDL_UpdateTexture(SDL_Texture *t,const SDL_Rect *rect,const void *pixels,int pitch)
 {
     if(!t||!pixels)return -1;
     SDL_Rect a=rect?*rect:(SDL_Rect){0,0,t->width,t->height};
     if(a.x<0||a.y<0||a.x+a.w>t->width||a.y+a.h>t->height)return -1;
-    for(unsigned i=0;i<4;++i)t->blits[i].valid=false;
+    for(unsigned i=0;i<t->blit_count;++i)t->blits[i].valid=false;
+    free(t->bar_maps);t->bar_maps=NULL;
+    free(t->bar_pixels);t->bar_pixels=NULL;
     for(int y=0;y<a.h;y++) {
         uint16_t *out=t->pixels+(size_t)(a.y+y)*t->width+a.x;uint8_t *mask=t->mask+(size_t)(a.y+y)*t->width+a.x;
         if(t->format==SDL_PIXELFORMAT_ARGB8888) {
@@ -429,72 +479,343 @@ int SDL_SetTextureAlphaMod(SDL_Texture *t,Uint8 alpha) { if(!t)return -1;t->alph
 int SDL_GetTextureAlphaMod(SDL_Texture *t,Uint8 *alpha) { if(!t)return -1;if(alpha)*alpha=t->alpha;return 0; }
 int SDL_SetTextureColorMod(SDL_Texture *t,Uint8 r,Uint8 g,Uint8 b) { if(!t)return -1;t->red=r;t->green=g;t->blue=b;return 0; }
 int SDL_GetTextureColorMod(SDL_Texture *t,Uint8 *r,Uint8 *g,Uint8 *b) { if(!t)return -1;if(r)*r=t->red;if(g)*g=t->green;if(b)*b=t->blue;return 0; }
-/* The gameplay HUD repeatedly scales the same small source rectangles.
- * Keep exact nearest-neighbor samples and effective alpha in Fast RAM. */
-static bool amiga_copy_cached_hud(SDL_Renderer *r,SDL_Texture *t,SDL_Rect s,SDL_Rect d)
+/* Each digit and both key ownership states have dedicated cache slots.
+ * Store only visible samples, with strided destination offsets already
+ * calculated. Opaque glyphs and keys never read the underlying world. */
+void amiga_prepare_hud_texture(SDL_Texture *t,unsigned slots)
 {
-    unsigned count=(unsigned)d.w*d.h;
-    Uint32 mods=(Uint32)t->red<<24|(Uint32)t->green<<16|(Uint32)t->blue<<8|t->alpha;
-    if(count>2048)return false;
-    AmigaHudBlit *blit=NULL;
-    for(unsigned i=0;i<4;++i) {
-        AmigaHudBlit *candidate=&t->blits[i];
-        if(candidate->valid && candidate->width==d.w && candidate->height==d.h &&
-           candidate->mods==mods && candidate->blend==t->blend &&
-           candidate->source.x==s.x && candidate->source.y==s.y &&
-           candidate->source.w==s.w && candidate->source.h==s.h) {
-            blit=candidate;
-            break;
+    if (!t || t->blits || !slots) return;
+    t->blits = calloc(slots,sizeof *t->blits);
+    if (t->blits) t->blit_count = slots;
+}
+
+static AmigaHudBlit *amiga_hud_blit(SDL_Texture *t,SDL_Rect s,int w,int h,int pitch,unsigned slot)
+{
+    if (slot >= t->blit_count || w <= 0 || h <= 0 || (unsigned)w * h > 2048 ||
+        s.w <= 0 || s.h <= 0 || s.x < 0 || s.y < 0 || s.x+s.w > t->width || s.y+s.h > t->height)
+        return NULL;
+    AmigaHudBlit *blit = &t->blits[slot];
+    Uint32 mods = (Uint32)t->red<<24 | (Uint32)t->green<<16 | (Uint32)t->blue<<8 | t->alpha;
+    if (blit->valid && blit->width == w && blit->height == h && blit->pitch == pitch &&
+        blit->mods == mods && blit->blend == t->blend &&
+        blit->source.x == s.x && blit->source.y == s.y && blit->source.w == s.w && blit->source.h == s.h)
+        return blit;
+
+    blit->valid = false;
+    unsigned count = (unsigned)w * h;
+    if (count > blit->capacity) {
+        ab3d_aligned_free(blit->samples);
+        blit->samples = ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,count*sizeof *blit->samples);
+        blit->capacity = blit->samples ? count : 0;
+        if (!blit->samples) return NULL;
+    }
+    blit->source = s;
+    blit->width = w;
+    blit->height = h;
+    blit->pitch = pitch;
+    blit->mods = mods;
+    blit->blend = t->blend;
+    blit->opaque = true;
+    blit->count = 0;
+    unsigned step = (unsigned)((s.w << 16) / w);
+    for (int y = 0; y < h; y++) {
+        unsigned sy = s.y + y * s.h / h, u = 0;
+        for (int x = 0; x < w; x++,u+=step) {
+            unsigned sx = u >> 16;
+            if (sx >= (unsigned)s.w) sx = s.w - 1;
+            unsigned source = sy * t->width + s.x + sx;
+            unsigned alpha = t->blend == SDL_BLENDMODE_NONE ? 255 : t->mask[source] * t->alpha / 255;
+            if (!alpha) continue;
+            AmigaHudSample *sample = &blit->samples[blit->count++];
+            sample->offset = (y * pitch + x) * sizeof(uint16_t);
+            sample->color = modulate(t->pixels[source],t);
+            sample->alpha = (uint8_t)alpha;
+            blit->opaque &= alpha == 255;
         }
     }
-    if(!blit) {
-        blit=&t->blits[t->next_blit++&3];
-        blit->valid=false;
-        if(count>blit->capacity) {
-            ab3d_aligned_free(blit->pixels);ab3d_aligned_free(blit->mask);
-            blit->pixels=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,count*2);
-            blit->mask=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,count);
-            blit->capacity=blit->pixels&&blit->mask?count:0;
-            if(!blit->capacity)return false;
+    blit->valid = true;
+    return blit;
+}
+
+void amiga_prepare_hud_blit(SDL_Renderer *r,SDL_Texture *t,const SDL_Rect *src,int w,int h,unsigned slot)
+{
+    if (!r || !t) return;
+    SDL_Rect s = src ? *src : (SDL_Rect){0,0,t->width,t->height};
+    amiga_hud_blit(t,s,w,h,r->window->width,slot);
+}
+
+void amiga_copy_hud_texture(SDL_Renderer *r,SDL_Texture *t,const SDL_Rect *src,const SDL_Rect *dst,unsigned slot)
+{
+    if (!r || !t || !dst) return;
+    SDL_Rect s = src ? *src : (SDL_Rect){0,0,t->width,t->height};
+    SDL_Rect d = *dst;
+    d.x += r->viewport.x;
+    d.y += r->viewport.y;
+    SDL_Rect clip = render_clip(r);
+    AmigaHudBlit *blit = NULL;
+    if (d.x >= clip.x && d.y >= clip.y && d.x+d.w <= clip.x+clip.w && d.y+d.h <= clip.y+clip.h)
+        blit = amiga_hud_blit(t,s,d.w,d.h,r->window->width,slot);
+    if (!blit) {
+        SDL_RenderCopy(r,t,src,dst);
+        return;
+    }
+    uint8_t *out = (uint8_t *)(r->pixels + d.y*r->window->width + d.x);
+    const AmigaHudSample *samples = blit->samples;
+    if (blit->opaque) {
+        for (unsigned i = 0; i < blit->count; i++)
+            *(uint16_t *)(out + samples[i].offset) = samples[i].color;
+    } else {
+        for (unsigned i = 0; i < blit->count; i++) {
+            uint16_t *pixel = (uint16_t *)(out + samples[i].offset);
+            *pixel = blend565(*pixel,samples[i].color,samples[i].alpha);
         }
-        blit->source=s;blit->width=d.w;blit->height=d.h;
-        blit->mods=mods;blit->blend=t->blend;blit->opaque=true;
-        unsigned step=(unsigned)((s.w<<16)/d.w);
-        for(int y=0;y<d.h;++y) {
-            unsigned sy=s.y+y*s.h/d.h;
-            unsigned u=0;
-            for(int x=0;x<d.w;++x,u+=step) {
-                unsigned sx=u>>16;if(sx>=(unsigned)s.w)sx=s.w-1;
-                unsigned source=sy*t->width+s.x+sx,dest=y*d.w+x;
-                unsigned alpha=t->blend==SDL_BLENDMODE_NONE?255:t->mask[source]*t->alpha/255;
-                blit->pixels[dest]=modulate(t->pixels[source],t);
-                blit->mask[dest]=alpha;
-                blit->opaque&=alpha==255;
+    }
+}
+
+typedef struct {
+    uint32_t key;
+    unsigned pixel;
+} AmigaHudBarSample;
+
+static int amiga_hud_bar_compare(const void *a,const void *b)
+{
+    uint32_t first = ((const AmigaHudBarSample *)a)->key;
+    uint32_t second = ((const AmigaHudBarSample *)b)->key;
+    return (first > second) - (first < second);
+}
+
+static void amiga_build_hud_bar_map(AmigaHudBarMap *map,uint16_t color,unsigned alpha)
+{
+    uint16_t track = rgb565(12,12,12);
+    for (unsigned i = 0; i < 32; i++) {
+        uint16_t red = blend565(amiga_rgb565_order((uint16_t)(i<<11)),track,24);
+        uint16_t blue = blend565(amiga_rgb565_order((uint16_t)i),track,24);
+        map->red[i] = blend565(red,color,alpha) & amiga_rgb565_order(0xf800);
+        map->blue[i] = blend565(blue,color,alpha) & amiga_rgb565_order(0x001f);
+    }
+    for (unsigned i = 0; i < 64; i++) {
+        uint16_t green = blend565(amiga_rgb565_order((uint16_t)(i<<5)),track,24);
+        map->green[i] = blend565(green,color,alpha) & amiga_rgb565_order(0x07e0);
+    }
+}
+
+void amiga_prepare_hud_bar(SDL_Texture *t)
+{
+    if (!t || t->bar_maps) return;
+    unsigned count = (unsigned)t->width * t->height;
+    AmigaHudBarSample *samples = malloc((size_t)count * sizeof *samples);
+    if (!samples) return;
+    for (unsigned i = 0; i < count; i++) {
+        samples[i].key = (uint32_t)t->pixels[i]<<8 | t->mask[i];
+        samples[i].pixel = i;
+    }
+    qsort(samples,count,sizeof *samples,amiga_hud_bar_compare);
+    unsigned unique = 1;
+    for (unsigned i = 1; i < count; i++) unique += samples[i].key != samples[i-1].key;
+
+    /* Deduplicate by native color and coverage. A map is 256 bytes instead
+     * of a 128 KiB table covering every possible background pixel. */
+    t->bar_maps = malloc((size_t)unique * sizeof *t->bar_maps);
+    t->bar_pixels = malloc((size_t)count * sizeof *t->bar_pixels);
+    if (t->bar_maps && t->bar_pixels) {
+        unsigned map = 0;
+        for (unsigned i = 0; i < count; i++) {
+            if (!i || samples[i].key != samples[i-1].key) {
+                map = i ? map+1 : 0;
+                amiga_build_hud_bar_map(&t->bar_maps[map],(uint16_t)(samples[i].key>>8),samples[i].key&255);
             }
-        }
-        blit->valid=true;
-    }
-    const uint16_t *source=blit->pixels;
-    const uint8_t *alpha=blit->mask;
-    uint16_t *out=r->pixels+d.y*r->window->width+d.x;
-    if(blit->opaque) {
-        unsigned pitch=r->window->width;
-        for(int y=0;y<d.h;y++,out+=pitch) {
-            uint16_t *target=out;
-            unsigned words=d.w-1;
-            __asm__ volatile("1: move.w (%[source])+,(%[target])+\n\tdbra %[words],1b"
-                : [source] "+&a"(source),[target] "+&a"(target),[words] "+&d"(words) : : "cc","memory");
+            t->bar_pixels[samples[i].pixel] = &t->bar_maps[map];
         }
     } else {
-        for(int y=0;y<d.h;++y,out+=r->window->width) {
-            for(int x=0;x<d.w;++x,++source,++alpha) {
-                if(*alpha==255)out[x]=*source;
-                else if(*alpha==96)out[x]=amiga_bar_fill_blend(out[x],*source);
-                else if(*alpha)out[x]=blend565(out[x],*source,*alpha);
+        free(t->bar_maps);t->bar_maps=NULL;
+        free(t->bar_pixels);t->bar_pixels=NULL;
+    }
+    free(samples);
+}
+
+static inline uint16_t amiga_hud_bar_pixel(const AmigaHudBarMap *map,uint16_t old)
+{
+    /* Word values are in PC byte order. Extract each component directly
+     * from that order and OR the prepacked component results. */
+    return map->red[(old>>3)&31] | map->green[((old&7)<<3)|(old>>13)] | map->blue[(old>>8)&31];
+}
+
+static inline uint16_t amiga_hud_track_pixel(uint16_t old)
+{
+    return bar_blend ? bar_blend[old] : blend565(old,rgb565(12,12,12),24);
+}
+
+static void amiga_fill_hud_track(SDL_Renderer *r,SDL_Rect area)
+{
+    if (area.w <= 0 || area.h <= 0) return;
+    unsigned pitch = r->window->width;
+    uint16_t *out = r->pixels + area.y*pitch + area.x;
+    for (int y = 0; y < area.h; y++,out+=pitch)
+        fill_pixels(out,area.w,rgb565(12,12,12),24);
+}
+
+void amiga_draw_hud_bar(SDL_Renderer *r,SDL_Texture *t,const SDL_Rect *track,int rows)
+{
+    SDL_Rect inner = *track;
+    inner.x += r->viewport.x;
+    inner.y += r->viewport.y;
+    SDL_Rect clip = render_clip(r);
+    SDL_Rect outer = intersect((SDL_Rect){inner.x-1,inner.y-1,inner.w+2,inner.h+2},clip);
+    if (!outer.w || !outer.h) return;
+    SDL_Rect body = intersect((SDL_Rect){inner.x,inner.y+inner.h-rows,inner.w,rows},clip);
+    if (!body.w || !body.h) {
+        amiga_fill_hud_track(r,outer);
+        return;
+    }
+
+    int bottom = body.y + body.h;
+    amiga_fill_hud_track(r,(SDL_Rect){outer.x,outer.y,outer.w,body.y-outer.y});
+    amiga_fill_hud_track(r,(SDL_Rect){outer.x,bottom,outer.w,outer.y+outer.h-bottom});
+
+    /* The clipped borders are at most one pixel wide. Visit the filled
+     * rows once, blending each world word through both original layers. */
+    bool left = outer.x < body.x, right = outer.x+outer.w > body.x+body.w;
+    unsigned pitch = r->window->width;
+    uint16_t *out = r->pixels + body.y*pitch + body.x;
+    unsigned offset = (body.y-inner.y)*t->width + body.x-inner.x;
+    for (int y = 0; y < body.h; y++,out+=pitch,offset+=t->width) {
+        if (left) out[-1] = amiga_hud_track_pixel(out[-1]);
+        if (t->bar_maps) {
+            const AmigaHudBarMap *const *maps = t->bar_pixels + offset;
+            if (body.w == 4) {
+                out[0] = amiga_hud_bar_pixel(maps[0],out[0]);
+                out[1] = amiga_hud_bar_pixel(maps[1],out[1]);
+                out[2] = amiga_hud_bar_pixel(maps[2],out[2]);
+                out[3] = amiga_hud_bar_pixel(maps[3],out[3]);
+            } else {
+                for (int x = 0; x < body.w; x++) out[x] = amiga_hud_bar_pixel(maps[x],out[x]);
             }
+        } else {
+            /* The same fused draw uses scalar blending if the optional
+             * component tables cannot fit in the available Fast RAM. */
+            for (int x = 0; x < body.w; x++)
+                out[x] = blend565(amiga_hud_track_pixel(out[x]),t->pixels[offset+x],t->mask[offset+x]);
         }
+        if (right) out[body.w] = amiga_hud_track_pixel(out[body.w]);
+    }
+}
+
+static inline void amiga_map_put(AmigaMapOverlay *map,unsigned offset,unsigned pen)
+{
+    unsigned old=map->pens[offset];
+    if (old>=pen) return;
+    if (!old) {
+        if (map->count==map->capacity) {
+            unsigned capacity=map->capacity?map->capacity*2:1024;
+            if (capacity>map->pixel_count) capacity=map->pixel_count;
+            size_t bytes=(size_t)capacity*sizeof *map->offsets;
+            uint32_t *offsets=realloc(map->offsets,bytes);
+            if (!offsets) { amiga_report_fast_memory_failure("automap visible pixels",bytes);exit(1); }
+            map->offsets=offsets;
+            map->capacity=capacity;
+        }
+        map->offsets[map->count++]=offset;
+    }
+    map->pens[offset]=(uint8_t)pen;
+}
+
+static void amiga_map_line(AmigaMapOverlay *map,int pitch,NativeMapClip clip,
+                           int x0,int y0,int x1,int y1,unsigned pen)
+{
+    NativeMapLine line;
+    if (!native_map_line_begin(&line,x0,y0,x1,y1,clip,pitch)) return;
+    if (!line.dx) {
+        for (int i=-line.dy;i>=0;i--,line.offset+=line.row_step) amiga_map_put(map,line.offset,pen);
+    } else if (!line.dy) {
+        for (int i=line.dx;i>=0;i--,line.offset+=line.sx) amiga_map_put(map,line.offset,pen);
+    } else {
+        do { amiga_map_put(map,line.offset,pen); } while (native_map_line_next(&line));
+    }
+}
+
+static bool amiga_map_matches(const AmigaMapOverlay *map,SDL_Rect view,SDL_Rect area,int count,
+                              const int *x0,const int *y0,const int *x1,const int *y1,const uint16_t *colors)
+{
+    if (!map->valid || map->segment_count!=count ||
+        memcmp(&map->view,&view,sizeof view) || memcmp(&map->clip,&area,sizeof area)) return false;
+    for (int i=0;i<count;i++) {
+        const AmigaMapSegment *segment=&map->segments[i];
+        if (segment->x0!=x0[i] || segment->y0!=y0[i] || segment->x1!=x1[i] ||
+            segment->y1!=y1[i] || segment->color!=colors[i]) return false;
     }
     return true;
+}
+
+static void amiga_prepare_map(SDL_Renderer *r,SDL_Rect view,SDL_Rect area,int count,
+                              const int *x0,const int *y0,const int *x1,const int *y1,const uint16_t *colors)
+{
+    AmigaMapOverlay *map=&r->map;
+    if (amiga_map_matches(map,view,area,count,x0,y0,x1,y1,colors)) return;
+    if (!map->pens) {
+        map->pixel_count=(unsigned)r->window->width*r->window->height;
+        map->pens=calloc(map->pixel_count,1);
+        if (!map->pens) { amiga_report_fast_memory_failure("automap pen buffer",map->pixel_count);exit(1); }
+    }
+    if (count>map->segment_capacity) {
+        int capacity=(count+31)&~31;
+        size_t bytes=(size_t)capacity*sizeof *map->segments;
+        AmigaMapSegment *segments=realloc(map->segments,bytes);
+        if (!segments) { amiga_report_fast_memory_failure("automap segments",bytes);exit(1); }
+        map->segments=segments;
+        map->segment_capacity=capacity;
+    }
+
+    /* Clear only the pixels used by the old map. Rebuild the sparse pen
+     * layer when projected geometry, doors or the player heading change. */
+    for (unsigned i=0;i<map->count;i++) map->pens[map->offsets[i]]=0;
+    map->count=0;
+    map->view=view;
+    map->clip=area;
+    map->segment_count=count;
+    NativeMapClip clip={area.x,area.y,area.x+area.w-1,area.y+area.h-1};
+    int pitch=r->window->width;
+    for (int i=0;i<count;i++) {
+        map->segments[i]=(AmigaMapSegment){x0[i],y0[i],x1[i],y1[i],colors[i]};
+        int a=x0[i]+view.x,b=y0[i]+view.y,c=x1[i]+view.x,d=y1[i]+view.y;
+        unsigned pen=native_map_pen(colors[i]);
+        amiga_map_line(map,pitch,clip,a,b,c,d,pen);
+        if (native_map_has_shadow(pen)) {
+            native_map_shadow(&a,&b,&c,&d);
+            amiga_map_line(map,pitch,clip,a,b,c,d,MAP_SHADOW);
+        }
+    }
+    map->valid=true;
+}
+
+void amiga_draw_automap(SDL_Renderer *r,const SDL_Rect *view,int count,
+                        const int *x0,const int *y0,const int *x1,const int *y1,const uint16_t *colors)
+{
+    if (!r || !view || count<=0) return;
+    SDL_Rect dest=*view;
+    dest.x+=r->viewport.x;
+    dest.y+=r->viewport.y;
+    SDL_Rect area=intersect(dest,render_clip(r));
+    if (!area.w || !area.h) return;
+    amiga_prepare_map(r,dest,area,count,x0,y0,x1,y1,colors);
+    const AmigaMapOverlay *map=&r->map;
+    uint16_t palette[MAP_PEN_COUNT];
+    for (unsigned i=MAP_SHADOW;i<MAP_PEN_COUNT;i++) palette[i]=renderer_pixel_from_c12(native_map_colors[i]);
+
+    /* The map precedes other HUD drawing. Save every affected world word
+     * once, with the same backing canvas as the HUD rectangles. */
+    if (r->owned_canvas && r->saved_count) {
+        for (unsigned i=0;i<map->count;i++) {
+            unsigned offset=map->offsets[i];
+            r->owned_canvas[offset]=r->pixels[offset];
+            r->pixels[offset]=palette[map->pens[offset]];
+        }
+        r->map_saved=true;
+    } else {
+        for (unsigned i=0;i<map->count;i++) {
+            unsigned offset=map->offsets[i];
+            r->pixels[offset]=palette[map->pens[offset]];
+        }
+    }
 }
 
 int SDL_RenderCopy(SDL_Renderer *r,SDL_Texture *t,const SDL_Rect *src,const SDL_Rect *dst)
@@ -505,8 +826,6 @@ int SDL_RenderCopy(SDL_Renderer *r,SDL_Texture *t,const SDL_Rect *src,const SDL_
     if(s.w<=0||s.h<=0||d.w<=0||d.h<=0||s.x<0||s.y<0||s.x+s.w>t->width||s.y+s.h>t->height)return 0;
     d.x+=r->viewport.x;d.y+=r->viewport.y;
     SDL_Rect c=intersect(d,render_clip(r));
-    if(r->owned_canvas && c.x==d.x && c.y==d.y && c.w==d.w && c.h==d.h &&
-       amiga_copy_cached_hud(r,t,s,d))return 0;
     bool identity=t->red==255&&t->green==255&&t->blue==255;
     bool opaque=t->blend==SDL_BLENDMODE_NONE&&identity;
     bool full_alpha=t->alpha==255;
@@ -557,6 +876,13 @@ static void amiga_copy_canvas_rects(SDL_Renderer *r,bool restore)
     uint16_t *dst=restore?r->pixels:r->owned_canvas;
     const uint16_t *src=restore?r->owned_canvas:r->pixels;
     unsigned pitch=r->window->width;
+    if (restore && r->map_saved) {
+        for (unsigned i=0;i<r->map.count;i++) {
+            unsigned offset=r->map.offsets[i];
+            dst[offset]=src[offset];
+        }
+        r->map_saved=false;
+    }
     for(unsigned i=0;i<r->saved_count;i++) {
         SDL_Rect area=r->saved_rects[i];
         if(area.w<=0 || area.h<=0)continue;
@@ -574,14 +900,8 @@ static void amiga_copy_canvas_rects(SDL_Renderer *r,bool restore)
                 : [in] "+&a"(in),[out] "+&a"(out),[rows] "+&d"(rows)
                 : [stride] "a"(stride) : "cc","memory");
         } else {
-            for(int y=0;y<area.h;y++,in+=pitch,out+=pitch) {
-                const uint16_t *source=in;
-                uint16_t *target=out;
-                unsigned words=area.w-1;
-                __asm__ volatile("1: move.w (%[source])+,(%[target])+\n\tdbra %[words],1b"
-                    : [source] "+&a"(source),[target] "+&a"(target),[words] "+&d"(words)
-                    : : "cc","memory");
-            }
+            for(int y=0;y<area.h;y++,in+=pitch,out+=pitch)
+                amiga_raster_copy_words(out,in,(unsigned)area.w);
         }
     }
 }
@@ -599,6 +919,7 @@ bool amiga_begin_world_canvas(SDL_Renderer *r,const uint16_t *source,
     SDL_Rect bounds={0,0,r->window->width,r->window->height};
     for(unsigned i=0;i<count;i++)r->saved_rects[i]=intersect(areas[i],bounds);
     r->saved_count=count;
+    r->map_saved=false;
     r->owned_canvas=r->pixels;
     r->pixels=(uint16_t *)(uintptr_t)source;
     r->borrowed_rtg=r->window->render_pixels==source;
@@ -620,7 +941,7 @@ void amiga_end_world_canvas(SDL_Renderer *r)
 
 void amiga_restore_world_canvas(SDL_Renderer *r,uint16_t *destination)
 {
-    if(!r || !destination || r->owned_canvas || !r->saved_count)return;
+    if(!r || !destination || r->owned_canvas || (!r->saved_count && !r->map_saved))return;
     r->owned_canvas=r->pixels;
     r->pixels=destination;
     amiga_copy_canvas_rects(r,true);

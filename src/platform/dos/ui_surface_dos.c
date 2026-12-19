@@ -2,6 +2,7 @@
 #include <SDL3/SDL.h>
 #include "ui_dos.h"
 #include "video_dos.h"
+#include "native_automap.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -40,6 +41,23 @@ void copy_native_rectangle(void *destination,const void *source,unsigned pixels,
 {
     if(!pixels || !rows)return;
     unsigned head=((uintptr_t)source&2)!=0;
+    if (pixels == 10) {
+        /* Both side bars use ten-word rows. Straight longword transfers
+         * avoid the REP startup cost on every short strided row. */
+        Uint8 *out = destination;
+        const Uint8 *in = source;
+        if (head) {
+            for (unsigned y = 0; y < rows; y++, out += pitch, in += pitch) {
+                memcpy(out, in, 2);
+                memcpy(out + 2, in + 2, 16);
+                memcpy(out + 18, in + 18, 2);
+            }
+        } else {
+            for (unsigned y = 0; y < rows; y++, out += pitch, in += pitch)
+                memcpy(out, in, 20);
+        }
+        return;
+    }
     unsigned pairs=(pixels-head)/2,tail=(pixels-head)&1,skip=pitch-pixels*2;
 #define COPY_RECTANGLE(HEAD,TAIL) \
     __asm__ volatile("1:\n\t" HEAD \
@@ -187,6 +205,33 @@ int dos_ui_fill(DosUiRenderer *r,const SDL_Rect *rect)
  }
 #endif
  return SDL_FillSurfaceRect(r->surface,&a,r->color)?0:-1;}
+int dos_ui_fill_rects(DosUiRenderer *r,const SDL_Rect *rects,int count)
+{
+    if (!r || !rects || count < 0) return -1;
+#ifdef AB3D_NATIVE_RGB565
+    dos_ui_materialize_canvas(r);
+#endif
+    SDL_Surface *surface = r->surface;
+    SDL_Rect clip;
+    bool direct = surface->pixels && !SDL_MUSTLOCK(surface) &&
+                  !(surface->flags & SDL_SURFACE_LOCKED) && SDL_GetSurfaceClipRect(surface, &clip);
+    for (int i = 0; i < count; i++) {
+        SDL_Rect a = rects[i];
+        a.x += r->viewport.x;
+        a.y += r->viewport.y;
+        if (direct && a.w == 1 && a.h == 1) {
+            if (a.x >= clip.x && a.x < clip.x + clip.w && a.y >= clip.y && a.y < clip.y + clip.h) {
+                Uint8 *row = (Uint8 *)surface->pixels + a.y * surface->pitch;
+#ifdef AB3D_DOS_INDEXED
+                row[a.x] = (Uint8)r->color;
+#else
+                ((Uint16 *)row)[a.x] = r->color;
+#endif
+            }
+        } else if (!SDL_FillSurfaceRect(surface, &a, r->color)) return -1;
+    }
+    return 0;
+}
 int dos_ui_clear(DosUiRenderer *r)
 {if(!r)return -1;
 #ifdef AB3D_NATIVE_RGB565
@@ -217,6 +262,66 @@ int dos_ui_line(DosUiRenderer *r,int x0,int y0,int x1,int y1)
     }
     SDL_UnlockSurface(surface);return 0;
 }
+
+static void dos_map_line(RendererPixel *pixels,int pitch,NativeMapClip clip,
+                         int x0,int y0,int x1,int y1,RendererPixel color)
+{
+    NativeMapLine line;
+    if (!native_map_line_begin(&line,x0,y0,x1,y1,clip,pitch)) return;
+    if (!line.dx) {
+        for (int i=-line.dy;i>=0;i--,line.offset+=line.row_step) pixels[line.offset]=color;
+    } else if (!line.dy) {
+        for (int i=line.dx;i>=0;i--,line.offset+=line.sx) pixels[line.offset]=color;
+    } else {
+        do { pixels[line.offset]=color; } while (native_map_line_next(&line));
+    }
+}
+
+int dos_ui_draw_automap(DosUiRenderer *r,const SDL_Rect *view,int count,
+                       const int *x0,const int *y0,const int *x1,const int *y1,const uint16_t *colors)
+{
+    if (!r || !view || count < 0) return -1;
+#ifdef AB3D_NATIVE_RGB565
+    dos_ui_materialize_canvas(r);
+#endif
+    SDL_Rect dest = *view, surface_clip, area;
+    dest.x += r->viewport.x;
+    dest.y += r->viewport.y;
+    SDL_Surface *surface = r->surface;
+    if (!SDL_GetSurfaceClipRect(surface,&surface_clip)) return -1;
+    if (!SDL_GetRectIntersection(&dest,&surface_clip,&area)) return 0;
+    if (!SDL_LockSurface(surface)) return -1;
+    NativeMapClip clip = {area.x,area.y,area.x+area.w-1,area.y+area.h-1};
+    RendererPixel palette[MAP_PEN_COUNT];
+    for (unsigned p=MAP_SHADOW;p<MAP_PEN_COUNT;p++) {
+        unsigned c=native_map_colors[p];
+#ifdef AB3D_DOS_INDEXED
+        palette[p]=dos_c12_to_index[c];
+#else
+        palette[p]=dos_video_color(surface->format,(c>>8)*17,((c>>4)&15)*17,(c&15)*17);
+#endif
+    }
+    RendererPixel *pixels=surface->pixels;
+    int pitch=surface->pitch/sizeof *pixels;
+    /* Lock once for the entire map. Paint the single-pixel shadows first,
+     * then the ordered foreground pens so doors and the player stay clear. */
+    for (int i=0;i<count;i++) {
+        if (!native_map_has_shadow(native_map_pen(colors[i]))) continue;
+        int a=x0[i]+dest.x,b=y0[i]+dest.y,c=x1[i]+dest.x,d=y1[i]+dest.y;
+        native_map_shadow(&a,&b,&c,&d);
+        dos_map_line(pixels,pitch,clip,a,b,c,d,palette[MAP_SHADOW]);
+    }
+    for (unsigned pen=MAP_INTERNAL;pen<MAP_PEN_COUNT;pen++) {
+        for (int i=0;i<count;i++) {
+            if (native_map_pen(colors[i])!=pen) continue;
+            dos_map_line(pixels,pitch,clip,x0[i]+dest.x,y0[i]+dest.y,
+                         x1[i]+dest.x,y1[i]+dest.y,palette[pen]);
+        }
+    }
+    SDL_UnlockSurface(surface);
+    return 0;
+}
+
 int dos_ui_outline(DosUiRenderer *r,const SDL_Rect *rect)
 {
     if(!r)return -1;SDL_Rect a=rect?*rect:(SDL_Rect){0,0,r->viewport.w,r->viewport.h};
@@ -304,20 +409,4 @@ SDL_Surface *dos_ui_readback(DosUiRenderer *r,const SDL_Rect *rect)
     SDL_Rect a=rect?*rect:(SDL_Rect){0,0,r->surface->w,r->surface->h};
     SDL_Surface *copy=SDL_CreateSurface(a.w,a.h,SDL_PIXELFORMAT_RGB565);
     if(copy && !SDL_BlitSurface(r->surface,&a,copy,NULL)){SDL_DestroySurface(copy);return NULL;}return copy;
-}
-static int edge(int ax,int ay,int bx,int by,int x,int y){return (bx-ax)*(y-ay)-(by-ay)*(x-ax);}
-int dos_ui_solid_quad(DosUiRenderer *r,const int xy[4][2],Uint8 red,Uint8 green,Uint8 blue)
-{
-    const int indices[6]={0,1,2,0,2,3},n=6;
-    if(dos_ui_color(r,red,green,blue,255)<0)return -1;
-    for(int i=0;i<n;i+=3){int ids[3]={indices[i],indices[i+1],indices[i+2]},x[3],y[3];
-        for(int j=0;j<3;j++){x[j]=xy[ids[j]][0]*2;y[j]=xy[ids[j]][1]*2;}
-        if(edge(x[0],y[0],x[1],y[1],x[2],y[2])<0){int t=x[1];x[1]=x[2];x[2]=t;t=y[1];y[1]=y[2];y[2]=t;}
-        int minx=SDL_max(0,SDL_min(x[0],SDL_min(x[1],x[2]))/2),maxx=SDL_min(r->viewport.w-1,SDL_max(x[0],SDL_max(x[1],x[2]))/2);
-        int miny=SDL_max(0,SDL_min(y[0],SDL_min(y[1],y[2]))/2),maxy=SDL_min(r->viewport.h-1,SDL_max(y[0],SDL_max(y[1],y[2]))/2);
-        for(int py=miny;py<=maxy;py++)for(int px=minx;px<=maxx;px++){bool inside=true;
-            for(int j=0;j<3;j++){int k=(j+1)%3,e=edge(x[j],y[j],x[k],y[k],px*2+1,py*2+1);
-                bool top_left=y[k]<y[j] || (y[k]==y[j] && x[k]>x[j]);if(e<0 || (!e && !top_left)){inside=false;break;}}
-            if(inside){SDL_Rect p={px,py,1,1};if(dos_ui_fill(r,&p)<0)return -1;}}
-    }return 0;
 }

@@ -70,6 +70,15 @@ bool amiga_read_render_history(SDL_Window *window,uint16_t *history);
 void amiga_discard_render_history(void);
 void amiga_copy_world(SDL_Renderer *renderer, const uint16_t *source,
                       int width, int height, const SDL_Rect *dest);
+void amiga_prepare_hud_texture(SDL_Texture *texture,unsigned slots);
+void amiga_prepare_hud_blit(SDL_Renderer *renderer,SDL_Texture *texture,const SDL_Rect *source,
+                            int width,int height,unsigned slot);
+void amiga_copy_hud_texture(SDL_Renderer *renderer,SDL_Texture *texture,const SDL_Rect *source,
+                            const SDL_Rect *destination,unsigned slot);
+void amiga_prepare_hud_bar(SDL_Texture *texture);
+void amiga_draw_hud_bar(SDL_Renderer *renderer,SDL_Texture *texture,const SDL_Rect *track,int rows);
+void amiga_draw_automap(SDL_Renderer *renderer,const SDL_Rect *view,int count,
+                        const int *x0,const int *y0,const int *x1,const int *y1,const uint16_t *colors);
 bool amiga_save_menu_background(SDL_Renderer *renderer);
 bool amiga_menu_background_ready(SDL_Renderer *renderer);
 void amiga_restore_menu_background_rect(SDL_Renderer *renderer,const SDL_Rect *rect);

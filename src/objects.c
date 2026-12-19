@@ -19,6 +19,9 @@
 #include "math_tables.h"
 #include "audio.h"
 #include "visibility.h"
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+#include "renderer.h"
+#endif
 #ifdef AB3D_AMIGA
 #include "amiga_platform.h"
 #endif
@@ -1306,6 +1309,9 @@ static void enemy_convert_to_blue_key(GameObject *obj, GameState *state)
     obj->raw[7] = 0x20;          /* world height */
     obj->raw[14] = 0x10;         /* src cols */
     obj->raw[15] = 0x10;         /* src rows */
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    renderer_invalidate_key_mapping();
+#endif
 
     /* Snap key to the local floor immediately so it does not remain at enemy height. */
     if (state && state->level.zone_adds && state->level.data) {

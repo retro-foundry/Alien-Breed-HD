@@ -530,6 +530,7 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
 #ifdef AB3D_DOS
     /* Reload the front-end picture on demand; it is not resident in a level. */
     display_release_title_memory();
+    dos_ui_release_hud_blits();
 #ifdef AB3D_DOS_INDEXED
     dos_palette_load(state->current_level);
 #endif
@@ -641,7 +642,7 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
                (int)state->current_level);
     }
 
-    renderer_automap_preallocate_for_level(&state->level);
+    bool map_ready = renderer_automap_preallocate_for_level(&state->level);
 
     game_rebuild_level_conditions(state);
 
@@ -655,12 +656,15 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
      * modern double-buffer history at the same boundary so the first new-level
      * frame cannot sample pixels from the previous level. */
     renderer_clear_frame_history();
-#ifdef AB3D_AMIGA
+#ifdef AB3D_DOS
+    display_dos_prepare_level_hud(map_ready);
+#elif defined(AB3D_AMIGA)
     display_amiga_prepare_gameplay_ui(state);
     renderer_amiga_prepare_scene_cache();
     renderer_amiga_prepare_gun_frames();
     amiga_raster_prepare_small_wall_cache();
 #endif
+    (void)map_ready;
 
     printf("[GAME] Entering main loop...\n");
 }

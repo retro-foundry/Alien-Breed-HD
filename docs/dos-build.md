@@ -7018,3 +7018,43 @@ world framebuffer. The disk-backed HUD comparisons run with sound disabled
 to avoid mixing capture-file latency into audio timing. HUD pixels match
 the previous native renderer in the saved 200- and 240-line test captures.
 The ordinary DOS distribution is under `build/dos-ui-fast/ABHD-DOS.zip`.
+
+## Prepared gameplay HUD
+
+The opaque bar artwork and its dark track are composed once. Each frame
+copies the empty rows and filled rows directly into the native surface.
+The digit layout is rebuilt on value or resolution changes, and prepared
+key and digit samples retain their native colors and visible pixel offsets.
+Indexed samples are rebuilt for the current level palette. The level reserves
+its automap storage before preparing the optional samples and can reclaim
+them when discovered walls need more memory.
+
+Ordinary Release builds were compared using the same Level 1 180-frame run,
+DOSBox Staging normal/486_slow at 40,000 fixed cycles, 4 MB, SB16 and mouse.
+
+| HUD and video mode | Previous present | Current present | Previous FPS | Current FPS |
+| --- | ---: | ---: | ---: | ---: |
+| RGB565 320x240 bars | 2.45 ms | 1.81 ms | 23.36 | 23.71 |
+| RGB565 320x240 numbers and FPS | 1.90 ms | 1.50 ms | 23.67 | 23.89 |
+| Indexed VGA 320x200 bars | 3.04 ms | 2.49 ms | 18.59 | 18.77 |
+
+All profiles report zero audio underruns. Forty deterministic captures at
+4 MB match the original build, covering all sixteen levels in both color
+modes, turning views and reduced screen size. The Level D UI and repeated
+save/load exercise retains all 28 discovered wall entries in both modes.
+The native surface oracle checks 768 clipped and complete bar/key draws in
+RGB565, RGB555 and RGB444 against the original layered blits. The integer
+assembly checks pass for all ten gameplay/input/audio/UI/raster units.
+
+## Native automap strokes
+
+Both the 16-bit VESA and indexed VGA renderers use single-pixel wall lines,
+an adjacent dark shadow, distinct door colors and a yellow heading marker.
+The width stays one display pixel at every zoom and gameplay screen size.
+The overlay clips and rasterizes integer line segments under one surface
+lock, using the active video format or level palette. The surface oracle
+checks stroke width, pen priority and 3,584 clipped line cases. The Level D
+map and save/load exercises pass with 4 MB in both video modes, retaining
+all 28 discovered wall entries in each of the six saves. Forty deterministic
+non-map captures also match the original output across every level, turning
+views and reduced screen size.

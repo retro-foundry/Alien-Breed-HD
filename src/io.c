@@ -876,6 +876,9 @@ static int io_pointer_in_level_data(const LevelState *level,const void *pointer)
 void io_release_level_memory(LevelState *level)
 {
     renderer_reset_level_sky_cache();
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    renderer_invalidate_key_mapping();
+#endif
 
     /* Automap runtime state */
     renderer_automap_lock();

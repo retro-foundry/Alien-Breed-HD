@@ -2946,6 +2946,9 @@ static bool player_apply_pending_full_save_after_level_load(GameState *state)
     lift_wall_offsets_dst = player_save_lift_wall_offsets_size(&state->level);
     workspace_dst = player_save_workspace_size(&state->level);
 
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    renderer_invalidate_key_mapping();
+#endif
     if (!player_save_apply_chunk("level data",
             state->level.data, state->level.data_byte_count,
             g_full_save_pending.level_data, hdr->level_data_bytes))
