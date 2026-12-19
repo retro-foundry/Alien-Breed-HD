@@ -3150,12 +3150,15 @@ typedef struct {
 } AmigaWaterBlend;
 static AmigaWaterBlend *amiga_water_blends;
 /* Four copies of each phase's 64-texel row preserve the packed U-byte
- * wrap/carry. The eight green/blue bits in native RGB565PC pixels leave
- * bits 3..7 free for the Brighten row. Merge the phase byte directly
- * into those bits, without converting the pixel's byte order. */
-enum { AMIGA_WATER_GB_MASK=0x9e07, AMIGA_WATER_ROW_SHIFT=3 };
+ * wrap/carry. A 512-byte pitch leaves a guard bit between the U/V bytes,
+ * so integer U overflow cannot advance V in the packed fixed-point walk.
+ * The eight green/blue bits in native RGB565PC pixels leave bits 3..7
+ * free for the Brighten row. Merge the phase byte directly into those
+ * bits, without converting the pixel's byte order. */
+enum { AMIGA_WATER_GB_MASK=0x9e07, AMIGA_WATER_ROW_SHIFT=3,
+       AMIGA_WATER_PHASE_PITCH=512 };
 typedef struct {
-    uint8_t phase[8][64*256+64];
+    uint8_t phase[8][65*AMIGA_WATER_PHASE_PITCH];
     uint16_t colors[65536];
 } AmigaWaterSingleLookup;
 static AmigaWaterSingleLookup *amiga_water_single_lookup;
@@ -3285,58 +3288,102 @@ static inline void renderer_amiga_water_packed_span(RendererPixel *out,unsigned 
     uint32_t u,uint32_t v,uint32_t du,uint32_t dv)
 {
     if(!count)return;
-    unsigned row,index,pixel;
-#define WATER_PACKED_COLOR \
+    unsigned row,pixel;
+#define WATER_PACKED_COLOR(DISPLACEMENT) \
     "move.w (%[source])+,%[pixel]\n\t" \
     "and.w #0x9e07,%[pixel]\n\t" \
-    "or.b (%[phase],%[row].w),%[pixel]\n\t" \
+    "or.b " DISPLACEMENT "(%[phase],%[row].w),%[pixel]\n\t" \
     "move.w (%[colors],%[pixel].w*2),(%[out])+\n\t"
     if(!dv) {
-        phase+=((v>>16)&63)*256;
+        phase+=((v>>16)&63)*AMIGA_WATER_PHASE_PITCH;
         --count;
         __asm__ volatile(
             "1: move.l %[u],%[row]\n\tswap %[row]\n\tand.w #255,%[row]\n\t"
-            WATER_PACKED_COLOR "add.l %[du],%[u]\n\tdbra %[count],1b"
+            WATER_PACKED_COLOR("") "add.l %[du],%[u]\n\tdbra %[count],1b"
             : [u] "+&d"(u),[row] "=&d"(row),[pixel] "=&d"(pixel),[count] "+&d"(count),
               [source] "+&a"(source),[out] "+&a"(out)
             : [du] "d"(du),[phase] "a"(phase),[colors] "a"(colors):"cc","memory");
         return;
     }
-    v<<=8;dv<<=8;
     if(!du) {
         phase+=(u>>16)&255;
+        v<<=9;dv<<=9;
         --count;
         __asm__ volatile(
-            "1: move.l %[v],%[row]\n\tswap %[row]\n\tand.w #0x3f00,%[row]\n\t"
-            WATER_PACKED_COLOR "add.l %[dv],%[v]\n\tdbra %[count],1b"
+            "1: move.l %[v],%[row]\n\tswap %[row]\n\tand.w #0x7e00,%[row]\n\t"
+            WATER_PACKED_COLOR("") "add.l %[dv],%[v]\n\tdbra %[count],1b"
             : [v] "+&d"(v),[row] "=&d"(row),[pixel] "=&d"(pixel),[count] "+&d"(count),
               [source] "+&a"(source),[out] "+&a"(out)
             : [dv] "d"(dv),[phase] "a"(phase),[colors] "a"(colors):"cc","memory");
         return;
     }
-#define WATER_PACKED_SAMPLE \
-    "move.l %[v],%[row]\n\tswap %[row]\n\t" \
-    "move.l %[u],%[index]\n\tswap %[index]\n\t" \
-    "move.b %[index],%[row]\n\tand.w #0x3fff,%[row]\n\t" \
-    WATER_PACKED_COLOR "add.l %[du],%[u]\n\tadd.l %[dv],%[v]\n\t"
-    unsigned groups=count/4;
+    /* As in AB3DI.s and the native floor walker, keep V's fraction in
+     * the upper word and both integer coordinates in the lower word.
+     * ADDX carries U's fraction into its integer byte. The alternate
+     * path accounts for a V fraction carry from the previous step.
+     * The padded phase row also preserves wateroff's exact byte carry. */
+    uint32_t uv=(v<<16)|(((v>>16)&63)<<9)|((u>>16)&255);
+    uint32_t step=(dv<<16)|(((dv>>16)&63)<<9)|((du>>16)&255);
+    uint32_t carry=step+AMIGA_WATER_PHASE_PITCH;
+#define WATER_NORMAL_SAMPLE \
+    "and.w #0x7eff,%[row]\n\t" WATER_PACKED_COLOR("") \
+    "add.w %[du],%[u]\n\taddx.l %[step],%[row]\n\t"
+#define WATER_CARRY_SAMPLE \
+    "and.w #0x7eff,%[row]\n\t" WATER_PACKED_COLOR("512") \
+    "add.w %[du],%[u]\n\taddx.l %[carry],%[row]\n\t"
+    unsigned groups=count/2;
     if(groups) {
         --groups;
-        __asm__ volatile("1: " WATER_PACKED_SAMPLE WATER_PACKED_SAMPLE WATER_PACKED_SAMPLE WATER_PACKED_SAMPLE
-            "dbra %[groups],1b"
-            : [u] "+&d"(u),[v] "+&d"(v),[row] "=&d"(row),[index] "=&d"(index),
+        __asm__ volatile(
+            "1: " WATER_NORMAL_SAMPLE "bcs.s 3f\n\t"
+            "2: " WATER_NORMAL_SAMPLE "dbcs %[groups],1b\n\tdbcc %[groups],4f\n\tbra.s 5f\n\t"
+            "4: " WATER_CARRY_SAMPLE "bcc.s 2b\n\t"
+            "3: " WATER_CARRY_SAMPLE "dbcs %[groups],1b\n\tdbcc %[groups],4b\n\t"
+            "5: scs %[groups]"
+            : [u] "+&d"(u),[row] "+&d"(uv),
               [pixel] "=&d"(pixel),[groups] "+&d"(groups),[source] "+&a"(source),[out] "+&a"(out)
-            : [du] "d"(du),[dv] "d"(dv),[phase] "a"(phase),[colors] "a"(colors):"cc","memory");
+            : [du] "d"(du),[step] "d"(step),[carry] "d"(carry),[phase] "a"(phase),[colors] "a"(colors):"cc","memory");
     }
-    if(count&3) {
-        unsigned tail=(count&3)-1;
-        __asm__ volatile("1: " WATER_PACKED_SAMPLE "dbra %[tail],1b"
-            : [u] "+&d"(u),[v] "+&d"(v),[row] "=&d"(row),[index] "=&d"(index),
-              [pixel] "=&d"(pixel),[tail] "+&d"(tail),[source] "+&a"(source),[out] "+&a"(out)
-            : [du] "d"(du),[dv] "d"(dv),[phase] "a"(phase),[colors] "a"(colors):"cc","memory");
+    if(count&1) {
+        unsigned index=(uv&0x7effu)+((groups&255)?AMIGA_WATER_PHASE_PITCH:0);
+        uint16_t key=(*source&AMIGA_WATER_GB_MASK)|phase[index];
+        *out=colors[(int16_t)key];
     }
-#undef WATER_PACKED_SAMPLE
+#undef WATER_NORMAL_SAMPLE
+#undef WATER_CARRY_SAMPLE
 #undef WATER_PACKED_COLOR
+}
+
+/* Exercise the packed integer/fraction carries independently of scene
+ * coverage, including wide spans, odd tails and overlapping source rows. */
+static void renderer_amiga_verify_packed_water(const AmigaWaterSingleLookup *lookup)
+{
+    static const uint32_t starts[]={0,1,65535,65536,0x003fffff,0x00ffffff,0x7fffffff,UINT32_MAX};
+    static const uint32_t steps[]={0,1,32768,65535,65536,65537,0x00ffffff,0x01000000,
+        0x7fffffff,0x80000000,0xffff0000,UINT32_MAX};
+    static const unsigned lengths[]={1,2,3,4,7,8,319,320,321,640,647,1024,1025};
+    RendererPixel actual[1028],expected[1028];
+    uint32_t seed=0x619abc13u;
+    for(unsigned test=0;test<768;++test) {
+        for(unsigned i=0;i<1028;++i) {
+            seed=seed*1664525u+1013904223u;
+            actual[i]=expected[i]=(RendererPixel)(seed>>8);
+        }
+        unsigned phase=test&7,shade=(test/7)%13,offset=(test*17)&63;
+        unsigned count=lengths[(test/3)%(sizeof(lengths)/sizeof(*lengths))];
+        unsigned source=1+(test&1),out=1+(test%3);
+        uint32_t u=starts[(test/5)%8],v=starts[(test/11)%8];
+        uint32_t du=steps[test%12],dv=steps[(test/12)%12];
+        renderer_amiga_water_reference(expected+out,count,expected+source,NULL,
+            renderer_water_phase_data(phase),shade,offset,NULL,u,v,du,dv);
+        renderer_amiga_water_packed_span(actual+out,count,actual+source,lookup->phase[phase]+offset,
+            lookup->colors+32768+(shade<<AMIGA_WATER_ROW_SHIFT),u,v,du,dv);
+        if(memcmp(actual,expected,sizeof actual)) {
+            fprintf(stderr,"Native water packed carry mismatch in case %u\n",test);
+            exit(1);
+        }
+    }
+    printf("[RTG] Native water packed carry checks passed (768 spans)\n");
 }
 
 static __attribute__((noinline)) void renderer_amiga_water_sample(RendererPixel *out,unsigned count,
@@ -6065,11 +6112,11 @@ static void renderer_amiga_prepare_water_single_lookup(void)
     AmigaWaterSingleLookup *lookup=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,bytes);
     if(!lookup)return;
     for(unsigned phase=0;phase<8;++phase) {
-        for(unsigned v=0;v<64;++v)for(unsigned u=0;u<256;++u) {
-            unsigned level=g_water_level_phase_lut[phase][v*64+(u&63)]>>8;
-            lookup->phase[phase][v*256+u]=(uint8_t)(level<<AMIGA_WATER_ROW_SHIFT);
+        for(unsigned v=0;v<64;++v)for(unsigned u=0;u<320;++u) {
+            unsigned level=g_water_level_phase_lut[phase][((v+(u>>8))&63)*64+(u&63)]>>8;
+            lookup->phase[phase][v*AMIGA_WATER_PHASE_PITCH+u]=(uint8_t)(level<<AMIGA_WATER_ROW_SHIFT);
         }
-        memcpy(lookup->phase[phase]+64*256,lookup->phase[phase],64);
+        memcpy(lookup->phase[phase]+64*AMIGA_WATER_PHASE_PITCH,lookup->phase[phase],320);
     }
     /* The sampler uses a signed word index into this table. Bias the
      * base by 32768 words, so both halves of the native pixel range fit. */
@@ -6079,6 +6126,7 @@ static void renderer_amiga_prepare_water_single_lookup(void)
         lookup->colors[key^0x8000]=g_water_brighten_cw_lut[row][sample];
     }
     amiga_water_single_lookup=lookup;
+    if(amiga_verify_native_water)renderer_amiga_verify_packed_water(lookup);
     if(amiga_coarse_profile)printf("[RTG] Native single-row water tables: %lu KiB Fast RAM\n",
         (unsigned long)(bytes/1024));
 }
