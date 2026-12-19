@@ -8,6 +8,7 @@
 
                  ALIEN BREED HD  -  DOS
                  VERSION   : {version}
+                 BUILD     : {build_id}
                  TARGET    : 486 / DOS 5+
                  DISPLAY   : {display}
                  AUDIO     : SOUND BLASTER (OPTIONAL)

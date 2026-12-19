@@ -8,6 +8,7 @@
 
                  ALIEN BREED HD  -  AMIGA RTG
                  VERSION   : {version}
+                 BUILD     : {build_id}
                  TARGET    : {cpu} / AMIGAOS 3.1+
                  DISPLAY   : RTG / 16-BIT RECOMMENDED
                  AUDIO     : PAULA / ORIGINAL SAMPLES AND MUSIC

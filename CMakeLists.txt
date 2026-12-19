@@ -5,6 +5,22 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+# Keep the release version and its source revision visible in the game even
+# when a maintenance build reuses the same release tag.
+set(AB3D_BUILD_VERSION "v${PROJECT_VERSION}")
+if(NOT "$ENV{AB3D_RELEASE_VERSION}" STREQUAL "")
+  set(AB3D_BUILD_VERSION "$ENV{AB3D_RELEASE_VERSION}")
+endif()
+execute_process(COMMAND git rev-parse --short=8 HEAD
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  RESULT_VARIABLE AB3D_GIT_RESULT OUTPUT_VARIABLE AB3D_BUILD_ID
+  OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT AB3D_GIT_RESULT STREQUAL "0")
+  set(AB3D_BUILD_ID "local")
+endif()
+set_source_files_properties(src/main.c src/game_loop.c PROPERTIES
+  COMPILE_DEFINITIONS "AB3D_BUILD_VERSION=\"${AB3D_BUILD_VERSION}\";AB3D_BUILD_ID=\"${AB3D_BUILD_ID}\"")
+
 option(AB3D_WITH_AMIGA_RTG "Build the native Amiga RTG port" OFF)
 if(AB3D_WITH_AMIGA_RTG)
   include(cmake/amiga.cmake)

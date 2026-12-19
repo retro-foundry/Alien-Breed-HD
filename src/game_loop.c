@@ -19,6 +19,7 @@
  */
 
 #include "game_loop.h"
+#include "build_version.h"
 #include "level.h"
 #include "player.h"
 #include "objects.h"
@@ -877,7 +878,7 @@ static void game_loop_draw_ingame_menu(GameState *state, const GameLoopCtx *ctx)
 
     display_clear_text_screen();
     display_draw_line_of_text("ALIEN BREED 3D", 0);
-    display_draw_line_of_text(" ", 1);
+    display_draw_line_of_text(ctx->ingame_menu_frontend ? AB3D_BUILD_LABEL : " ", 1);
 
     if (ctx->ingame_menu_screen == INGAME_MENU_SCREEN_AUTOSAVES) {
         display_draw_line_of_text("AUTOSAVES", 1);

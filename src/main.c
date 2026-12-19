@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "logging.h"
+#include "build_version.h"
 #define printf ab3d_log_printf
 
 /* Define SDL_MAIN_HANDLED before including SDL.h so SDL doesn't hijack main(). */
@@ -76,6 +77,7 @@
 static void setup_game(GameState *state)
 {
     printf("=== Alien Breed 3D I - PC Port ===\n");
+    printf("[BUILD] %s build %s\n", AB3D_BUILD_VERSION, AB3D_BUILD_ID);
     printf("SetupGame\n");
 
     math_tables_init();

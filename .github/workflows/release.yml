@@ -383,9 +383,12 @@ jobs:
       - name: Prepare release notes
         shell: bash
         run: |
+          build_id=$(git rev-parse --short=8 HEAD)
+          echo "AB3D_RELEASE_BUILD=$build_id" >> "$GITHUB_ENV"
+          printf '**Current build `%s %s`.** Check this identifier in the title menu or `ab3d.log` to confirm you have this download.\n\n' "$AB3D_RELEASE_VERSION" "$build_id" > release-notes.md
           notes="docs/releases/$AB3D_RELEASE_VERSION.md"
           if [[ -f "$notes" ]]; then
-            cat "$notes" > release-notes.md
+            cat "$notes" >> release-notes.md
             printf '\n\n' >> release-notes.md
           fi
           cat VERIFY_RELEASE.md >> release-notes.md
@@ -394,7 +397,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.AB3D_RELEASE_VERSION }}
-          name: Alien Breed 3D I ${{ env.AB3D_RELEASE_VERSION }}
+          name: Alien Breed 3D I ${{ env.AB3D_RELEASE_VERSION }} (build ${{ env.AB3D_RELEASE_BUILD }})
           prerelease: ${{ env.AB3D_RELEASE_PRERELEASE }}
           make_latest: ${{ env.AB3D_RELEASE_MAKE_LATEST }}
           body_path: release-notes.md
@@ -403,3 +406,12 @@ jobs:
             release-assets/*.tar.gz
             release-assets/SHA256SUMS.txt
           fail_on_unmatched_files: true
+      - name: Update release title and notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "$AB3D_RELEASE_VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Alien Breed 3D I $AB3D_RELEASE_VERSION (build $AB3D_RELEASE_BUILD)" \
+            --notes-file release-notes.md

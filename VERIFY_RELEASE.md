@@ -4,6 +4,10 @@ The Windows, Linux, DOS and Amiga RTG archives attached to a GitHub Release are 
 
 **Choose the Amiga 68020 build for modern accelerators** such as PiStorm. The 68060 build is optimized for classic 68060 accelerators. Both require a fast CPU, Fast RAM and RTG. See [the Amiga build and playing instructions](https://github.com/retro-foundry/Alien-Breed-HD/blob/main/README-AMIGA.md).
 
+The build identifier shown in the release title matches the abbreviated source
+commit displayed in the game's title menu, `ab3d.log`, and the Amiga and DOS
+package notices. Check this identifier when a release version has been refreshed.
+
 ## Verify Checksums
 
 Download your platform's archive and `SHA256SUMS.txt` from the same release.
