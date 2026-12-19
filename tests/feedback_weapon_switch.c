@@ -113,6 +113,15 @@ int main(void)
             assert(p->gun_selected == AB3D_GUN_PISTOL && p->gun_frame == 2);
             expect_draw_slot(p, 2);
         }
+        /* Several notches may arrive together during a long rendered frame. */
+        prepare(p, gun_key_map[0], 2);
+        p->gun_data[gun_key_map[1]].visible = 0;
+        wheel_steps = -2; controls(p);
+        assert(p->gun_selected == gun_key_map[3] && p->gun_frame == 0);
+        expect_draw_slot(p, 0);
+        wheel_steps = 2; controls(p);
+        assert(p->gun_selected == gun_key_map[0] && p->gun_frame == 0);
+        expect_draw_slot(p, 0);
         prepare(p, AB3D_GUN_PISTOL, 2);
         p->gun_data[AB3D_GUN_SHOTGUN].visible = 0; keys[2] = 1; controls(p);
         assert(p->gun_selected == AB3D_GUN_PISTOL && p->gun_frame == 2);

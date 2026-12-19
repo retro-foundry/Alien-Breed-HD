@@ -12,12 +12,19 @@ void audio_dos_pump(void) {}
 void dos_profile_begin(int bucket) { (void)bucket; }
 void dos_profile_end(void) {}
 
-/* Compile the installed SDL button helper unchanged, with a scripted INT 33h
- * boundary. SDL's real button state/event queue and game input remain live. */
+/* Compile the installed SDL mouse helpers unchanged, with a scripted INT 33h
+ * boundary. SDL's real event queue and game input remain live. */
 typedef struct { SDL_Window *focus; } TestDosMouse;
+typedef struct { bool mouse_has_wheel; } TestDosVideoData;
 static unsigned driver_buttons,driver_presses[3];
+static Uint16 driver_wheel_signature,driver_wheel_caps;
 static int scripted_int33(int interrupt,__dpmi_regs *regs)
 {
+    if (interrupt==0x33 && regs->x.ax==0x11) {
+        regs->x.ax=driver_wheel_signature;
+        regs->x.cx=driver_wheel_caps;
+        return 0;
+    }
     assert(interrupt==0x33 && regs->x.ax==5 && regs->x.bx<3);
     unsigned button=regs->x.bx;
     regs->x.ax=(unsigned short)driver_buttons;
@@ -26,10 +33,13 @@ static int scripted_int33(int interrupt,__dpmi_regs *regs)
     return 0;
 }
 extern void SDL_SendMouseButton(Uint64,SDL_Window *,SDL_MouseID,Uint8,bool);
+extern void SDL_SendMouseWheel(Uint64,SDL_Window *,SDL_MouseID,float,float,SDL_MouseWheelDirection);
 #define SDL_Mouse TestDosMouse
+#define SDL_VideoData TestDosVideoData
 #define __dpmi_int scripted_int33
-#include "dos_mouse_buttons.h"
+#include "dos_mouse_helpers.h"
 #undef __dpmi_int
+#undef SDL_VideoData
 #undef SDL_Mouse
 
 static void check_driver_buttons(SDL_Window *window)
@@ -77,6 +87,79 @@ static void check_driver_buttons(SDL_Window *window)
     SDL_SetHint("SDL_DOS_SKIP_MOUSE_PUMP","0");
     input_shutdown();
     puts("PASS: installed SDL button-counter helper preserves released taps, holds, releases and menu/capture boundaries");
+}
+
+static void check_driver_wheel(SDL_Window *window)
+{
+    uint8_t keys[256]={0},last=0;
+    TestDosMouse mouse={window};
+    TestDosVideoData data={0};
+    MouseState state;
+    MenuMouseState menu;
+
+    driver_wheel_signature=0;
+    driver_wheel_caps=1;
+    assert(!DOSVESA_CheckMouseWheel());
+    driver_wheel_signature=0x574D;
+    driver_wheel_caps=2;
+    assert(!DOSVESA_CheckMouseWheel());
+    driver_wheel_caps=1;
+    data.mouse_has_wheel=DOSVESA_CheckMouseWheel();
+    assert(data.mouse_has_wheel);
+
+    input_init();
+    SDL_SetHint("SDL_DOS_SKIP_MOUSE_PUMP","1");
+    DOSVESA_SendWheel(&mouse,&data,0x0100);
+    input_update(keys,&last);
+    input_read_mouse(&state);
+    assert(state.wheel_y==0);
+    input_apply_relative_mouse(SDL_TRUE,keys);
+
+    const int detents[]={1,-1,4,-3,127,-128};
+    for(unsigned i=0;i<sizeof(detents)/sizeof(detents[0]);i++) {
+        Uint16 status=((Uint16)(Uint8)detents[i]<<8)|7;
+        DOSVESA_SendWheel(&mouse,&data,status);
+        input_update(keys,&last);
+        input_read_mouse(&state);
+        assert(state.wheel_y==-detents[i]);
+        input_update(keys,&last);
+        input_read_mouse(&state);
+        assert(state.wheel_y==-detents[i]);
+        input_consume_mouse_deltas();
+        input_read_mouse(&state);
+        assert(state.wheel_y==0);
+    }
+    DOSVESA_SendWheel(&mouse,&data,0x0200);
+    DOSVESA_SendWheel(&mouse,&data,0x0300);
+    DOSVESA_SendWheel(&mouse,&data,0xff00);
+    input_update(keys,&last);
+    input_read_mouse(&state);
+    assert(state.wheel_y==-4);
+    input_consume_mouse_deltas();
+
+    data.mouse_has_wheel=false;
+    DOSVESA_SendWheel(&mouse,&data,0xff07);
+    input_update(keys,&last);
+    input_read_mouse(&state);
+    assert(state.wheel_y==0);
+    data.mouse_has_wheel=true;
+
+    input_set_menu_mouse_active(true,keys);
+    DOSVESA_SendWheel(&mouse,&data,0x0200);
+    input_update(keys,&last);
+    input_read_menu_mouse(&menu);
+    assert(menu.wheel_y==-2);
+    input_read_mouse(&state);
+    assert(state.wheel_y==0);
+    input_set_menu_mouse_active(false,keys);
+    input_apply_relative_mouse(SDL_TRUE,keys);
+    input_update(keys,&last);
+    input_read_mouse(&state);
+    input_read_menu_mouse(&menu);
+    assert(state.wheel_y==0 && menu.wheel_y==0);
+    SDL_SetHint("SDL_DOS_SKIP_MOUSE_PUMP","0");
+    input_shutdown();
+    puts("PASS: DOS WheelAPI capability, signed detents, accumulated steps, and menu/capture boundaries");
 }
 
 static void push_motion(float dx, float dy)
@@ -314,6 +397,7 @@ int main(void)
     } else {
         check_capture();
         check_driver_buttons(window);
+        check_driver_wheel(window);
         check_sensitivity();
     }
     check_settings();

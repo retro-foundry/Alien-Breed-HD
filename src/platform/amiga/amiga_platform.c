@@ -13,7 +13,9 @@
 #include <dos/dos.h>
 #include <graphics/displayinfo.h>
 #include <graphics/gfxbase.h>
+#include <intuition/intuitionbase.h>
 #include <libraries/asl.h>
+#include <libraries/keymap.h>
 #include <libraries/lowlevel.h>
 #include <proto/asl.h>
 #include <proto/cybergraphics.h>
@@ -775,13 +777,15 @@ SDL_Window *SDL_CreateWindow(const char *title,int x,int y,int width,int height,
     w->width=width;w->height=height;
     ULONG depth=GetCyberIDAttr(CYBRIDATTR_DEPTH, screen_mode);
     ULONG screen_error=0;
+    ULONG idcmp=IDCMP_RAWKEY|IDCMP_MOUSEMOVE|IDCMP_DELTAMOVE|IDCMP_MOUSEBUTTONS|IDCMP_ACTIVEWINDOW|IDCMP_INACTIVEWINDOW;
+    if(IntuitionBase->LibNode.lib_Version>=47) idcmp|=IDCMP_EXTENDEDMOUSE;
     w->screen=OpenScreenTags(NULL, SA_DisplayID,screen_mode,SA_Width,width,SA_Height,height,
         SA_ErrorCode,(ULONG)&screen_error,
         SA_Depth,depth,SA_Type,CUSTOMSCREEN,SA_Quiet,TRUE,SA_ShowTitle,FALSE,SA_Title,(ULONG)title,TAG_DONE);
     if (w->screen) w->window=OpenWindowTags(NULL,WA_CustomScreen,(ULONG)w->screen,
         WA_Left,0,WA_Top,0,WA_Width,width,WA_Height,height,WA_Borderless,TRUE,WA_Activate,TRUE,
         WA_RMBTrap,TRUE,WA_ReportMouse,TRUE,
-        WA_IDCMP,IDCMP_RAWKEY|IDCMP_MOUSEMOVE|IDCMP_DELTAMOVE|IDCMP_MOUSEBUTTONS|IDCMP_ACTIVEWINDOW|IDCMP_INACTIVEWINDOW,TAG_DONE);
+        WA_IDCMP,idcmp,TAG_DONE);
     if (!w->window) {
         bool screen_open=w->screen!=NULL;
         SDL_DestroyWindow(w);
@@ -1153,13 +1157,30 @@ void SDL_PumpEvents(void)
         while((msg=(struct IntuiMessage *)GetMsg(win->UserPort))) {
             ULONG cls=msg->Class; UWORD code=msg->Code,qual=msg->Qualifier;
             WORD dx=msg->MouseX,dy=msg->MouseY;
-            ReplyMsg(&msg->ExecMessage);
             SDL_Event e={0};
             if(cls==IDCMP_RAWKEY && active) {
-                if((code&0x7f)==0x10 && (qual&IEQUALIFIER_CONTROL) && !(code&0x80)) e.type=SDL_QUIT;
+                UWORD key=code&~IECODE_UP_PREFIX;
+                /* NewMouse-compatible drivers deliver one raw key per
+                 * detent. Ignore the matching key-up event. */
+                if(key==RAWKEY_WHEEL_UP || key==RAWKEY_WHEEL_DOWN) {
+                    if(!(code&IECODE_UP_PREFIX)) {
+                        e.type=SDL_MOUSEWHEEL;
+                        e.wheel.y=key==RAWKEY_WHEEL_UP?1:-1;
+                        e.wheel.direction=SDL_MOUSEWHEEL_NORMAL;
+                    }
+                } else if((code&0x7f)==0x10 && (qual&IEQUALIFIER_CONTROL) && !(code&0x80)) e.type=SDL_QUIT;
                 else {
                     e.type=(code&0x80)?SDL_KEYUP:SDL_KEYDOWN;
                     e.key.keysym.scancode=raw_scancode[code&0x7f];e.key.repeat=(qual&IEQUALIFIER_REPEAT)!=0;
+                }
+            } else if(cls==IDCMP_EXTENDEDMOUSE && active && code==IMSGCODE_INTUIWHEELDATA && msg->IAddress) {
+                const struct IntuiWheelData *wheel=msg->IAddress;
+                if((wheel->Version==1 || wheel->Version==2) && wheel->WheelY) {
+                    /* Intuition reports positive deltas downwards; SDL
+                     * reports positive deltas upwards. */
+                    e.type=SDL_MOUSEWHEEL;
+                    e.wheel.y=-(Sint32)wheel->WheelY;
+                    e.wheel.direction=SDL_MOUSEWHEEL_NORMAL;
                 }
             } else if(cls==IDCMP_MOUSEMOVE && active) {
                 mouse_x=win->MouseX;mouse_y=win->MouseY;
@@ -1175,6 +1196,7 @@ void SDL_PumpEvents(void)
                 active=cls==IDCMP_ACTIVEWINDOW; if(!active)mouse_buttons=0;
                 e.type=SDL_WINDOWEVENT;e.window.event=active?SDL_WINDOWEVENT_FOCUS_GAINED:SDL_WINDOWEVENT_FOCUS_LOST;
             }
+            ReplyMsg(&msg->ExecMessage);
             if(e.type)queue_event(&e);
         }
     }

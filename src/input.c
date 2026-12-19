@@ -837,24 +837,18 @@ static void input_update_impl(uint8_t *key_map, uint8_t *last_pressed)
             }
             break;
 
-        case SDL_MOUSEWHEEL:
-            if (g_menu_mouse_active) {
-                int16_t wheel_y = (int16_t)ev.wheel.y;
-                if (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) {
-                    wheel_y = (int16_t)-wheel_y;
-                }
-                g_menu_mouse.wheel_y = input_add_i16_clamped(g_menu_mouse.wheel_y, wheel_y);
-                break;
+        case SDL_MOUSEWHEEL: {
+            int wheel_y = ev.wheel.y;
+            if (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) {
+                wheel_y = wheel_y == INT_MIN ? INT_MAX : -wheel_y;
             }
-            if (!SDL_GetRelativeMouseMode()) break;
-            {
-                int16_t wheel_y = (int16_t)ev.wheel.y;
-                if (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) {
-                    wheel_y = (int16_t)-wheel_y;
-                }
+            if (g_menu_mouse_active) {
+                g_menu_mouse.wheel_y = input_add_i16_clamped(g_menu_mouse.wheel_y, wheel_y);
+            } else if (SDL_GetRelativeMouseMode()) {
                 g_mouse.wheel_y = input_add_i16_clamped(g_mouse.wheel_y, wheel_y);
             }
             break;
+        }
 
         case SDL_WINDOWEVENT:
             switch (ev.window.event) {

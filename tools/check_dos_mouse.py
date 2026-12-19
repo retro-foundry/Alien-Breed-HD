@@ -89,14 +89,23 @@ def main():
     env = dict(os.environ, PATH=str(compiler.parent) + os.pathsep + os.environ['PATH'])
     sdl = Path(deps['sdl'])
     events = (sdl / 'SDL/src/video/dos/SDL_dosevents.c').read_text()
-    if 'static void DOSVESA_SendButton(' not in events:
-        parser.error('DOS mouse-button patch is missing; run tools/setup_dos.ps1')
+    mouse = (sdl / 'SDL/src/video/dos/SDL_dosmouse.c').read_text()
+    if ('static void DOSVESA_SendButton(' not in events or
+            'static void DOSVESA_SendWheel(' not in events or
+            'static bool DOSVESA_CheckMouseWheel(' not in mouse):
+        parser.error('DOS mouse patches are missing; run tools/setup_dos.ps1')
     start = events.index('static void DOSVESA_SendButton(')
     end = events.index('\nvoid DOSVESA_PumpEvents(', start)
+    wheel_start = events.index('static void DOSVESA_SendWheel(')
+    wheel_end = events.index('\n}', wheel_start) + 2
+    probe_start = mouse.index('static bool DOSVESA_CheckMouseWheel(')
+    probe_end = mouse.index('\n}', probe_start) + 2
     mouse_header = (sdl / 'SDL/src/events/SDL_mouse_c.h').read_text()
     default_id = next(line for line in mouse_header.splitlines()
                       if line.startswith('#define SDL_DEFAULT_MOUSE_ID'))
-    (build / 'dos_mouse_buttons.h').write_text(default_id + '\n' + events[start:end])
+    (build / 'dos_mouse_helpers.h').write_text(
+        default_id + '\n' + events[start:end] + '\n' +
+        events[wheel_start:wheel_end] + '\n' + mouse[probe_start:probe_end] + '\n')
     executable = build / 'MOUSE.EXE'
     subprocess.run([
         str(compiler), '-march=i486', '-mtune=i486', '-O2', '-flto', '-std=gnu11',

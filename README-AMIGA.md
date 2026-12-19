@@ -50,6 +50,9 @@ that filter, and on exit it restores the previous system setting.
   The default 100 percent retains the original response. Left/Right changes
   the value, and Enter or a mouse click cycles it. The setting is saved as
   `mouse_sensitivity` in `ab3d.ini`.
+- Scroll the mouse wheel to cycle through available weapons during play.
+  NewMouse-compatible drivers and AmigaOS 3.2 extended mouse events are
+  supported.
 
 The executable reads `ab3d.ini` and writes its log and saved preferences in
 its own directory. For automated testing, `--width 640 --height 480` selects

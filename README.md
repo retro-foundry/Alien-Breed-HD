@@ -4,6 +4,9 @@ A C port of Alien Breed 3D I (Amiga), translating the original 68000 assembly in
 
 The project keeps Amiga data formats and game behavior where possible, while running natively on modern platforms.
 
+Use number keys 1–6 or the mouse wheel to select available weapons during
+gameplay.
+
 ![Alien Breed HD Image](docs/alien.jpg)
 
 ---

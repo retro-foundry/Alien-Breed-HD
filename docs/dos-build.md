@@ -332,8 +332,11 @@ ABHD
 
 The DOS build includes keyboard and mouse input; gamepad/HID drivers are omitted
 to keep the executable small. Keyboard controls match the desktop port: arrows/W/S move, A/D strafe, Ctrl
-fires, Space operates, 1-6 select weapons, Esc opens the menu, Enter selects,
-Tab opens the map, F5/F9 save/load. DOS menus default to keyboard input.
+fires, Space operates, 1-6 or the mouse wheel select available weapons,
+Esc opens the menu, Enter selects, Tab opens the map, F5/F9 save/load.
+DOS menus default to keyboard input.
+Wheel support uses the [CuteMouse WheelAPI](https://github.com/FDOS/mouse/blob/master/wheelapi.txt)
+when the installed DOS mouse driver and attached mouse support it.
 The installed DOS mouse driver is used by default, with automatic capture
 in-game; Esc releases it for menus. `SET AB3D_DOS_MOUSE=0` explicitly disables
 mouse polling. Enable Mouse Look in Options, or set

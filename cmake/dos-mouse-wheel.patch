@@ -1,0 +1,78 @@
+diff --git a/src/video/dos/SDL_dosvideo.h b/src/video/dos/SDL_dosvideo.h
+--- a/src/video/dos/SDL_dosvideo.h
++++ b/src/video/dos/SDL_dosvideo.h
+@@ -70,6 +70,7 @@
+     Uint32 page_offset[2];    // byte offset of each page within video memory
+     bool page_flip_available; // true if mode supports double-buffering
+     bool banked_mode;         // true if current mode uses banked (not LFB) access
++    bool mouse_has_wheel;    // driver and device support the CuteMouse WheelAPI
+ };
+ 
+ struct SDL_DisplayData
+diff --git a/src/video/dos/SDL_dosmouse.c b/src/video/dos/SDL_dosmouse.c
+--- a/src/video/dos/SDL_dosmouse.c
++++ b/src/video/dos/SDL_dosmouse.c
+@@ -30,6 +30,15 @@
+ #include "../../events/SDL_mouse_c.h"
+ #include "../../events/default_cursor.h"
+ #include "../SDL_sysvideo.h"
++
++// CuteMouse WheelAPI INT 33h/11h: probe after resetting the mouse driver.
++static bool DOSVESA_CheckMouseWheel(void)
++{
++    __dpmi_regs regs = {0};
++    regs.x.ax = 0x11;
++    __dpmi_int(0x33, &regs);
++    return regs.x.ax == 0x574D && (regs.x.cx & 1) != 0;
++}
+ 
+ // Create a cursor from a surface
+ static SDL_Cursor *DOSVESA_CreateCursor(SDL_Surface *surface, int hot_x, int hot_y)
+@@ -146,12 +155,15 @@
+     SDL_Mouse *mouse = SDL_GetMouse();
+     mouse->internal = NULL;
+ 
++    SDL_VideoData *data = _this->internal;
++    data->mouse_has_wheel = false;
+     __dpmi_regs regs;
+     regs.x.ax = 0;
+     __dpmi_int(0x33, &regs);
+     if (regs.x.ax == 0) {
+         return; // no mouse found, don't hook up cursor support, etc.
+     }
++    data->mouse_has_wheel = DOSVESA_CheckMouseWheel();
+ 
+     mouse->internal = SDL_calloc(1, 1); // just something non-NULL (and safely freeable) to say "there's a mouse available."
+ 
+diff --git a/src/video/dos/SDL_dosevents.c b/src/video/dos/SDL_dosevents.c
+--- a/src/video/dos/SDL_dosevents.c
++++ b/src/video/dos/SDL_dosevents.c
+@@ -248,6 +248,18 @@
+     /* 0x5D */ SDL_SCANCODE_APPLICATION
+ };
+ 
++// WheelAPI returns signed detents in BH of the existing INT 33h/03h query.
++// Convert downward-positive DOS counts to SDL's upward-positive convention.
++static void DOSVESA_SendWheel(SDL_Mouse *mouse, const SDL_VideoData *data, Uint16 status)
++{
++    if (data->mouse_has_wheel) {
++        const int steps = -(int)(Sint8)(status >> 8);
++        if (steps) {
++            SDL_SendMouseWheel(0, mouse->focus, SDL_DEFAULT_MOUSE_ID, 0.0f, (float)steps, SDL_MOUSEWHEEL_NORMAL);
++        }
++    }
++}
++
+ static Uint8 keyevents_ringbuffer[256];
+ static int keyevents_head = 0;
+ static int keyevents_tail = 0;
+@@ -351,7 +363,9 @@
+             const int x = (int)(Sint16)regs.x.cx; // part of function 0x3's return value.
+             const int y = (int)(Sint16)regs.x.dx;
+             SDL_SendMouseMotion(0, mouse->focus, SDL_DEFAULT_MOUSE_ID, false, x, y);
++            DOSVESA_SendWheel(mouse, device->internal, regs.x.bx);
+         } else {
++            DOSVESA_SendWheel(mouse, device->internal, regs.x.bx);
+             regs.x.ax = 0xB; // read motion counters
+             __dpmi_int(0x33, &regs);
+             // values returned here are -32768 to 32767

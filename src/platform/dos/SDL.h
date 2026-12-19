@@ -301,12 +301,15 @@ static inline int Ab3dDos_SetRelativeMouseMode(bool enabled) {
   bool changed = SDL_GetWindowRelativeMouseMode(window) != enabled;
   if (!SDL_SetWindowRelativeMouseMode(window, enabled)) return -1;
   if (changed) {
-    /* Drop menu/capture presses at the same transition that drops motion. */
+    /* Drop menu/capture presses and wheel counts when switching modes. */
     __dpmi_regs regs = {0};
     for (unsigned button=0; button<3; button++) {
       regs.x.ax=5; regs.x.bx=button;
       __dpmi_int(0x33,&regs);
     }
+    regs.x.ax=3;
+    __dpmi_int(0x33,&regs);
+    SDL_FlushEvent(SDL_EVENT_MOUSE_WHEEL);
   }
   return 0;
 }
