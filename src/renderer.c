@@ -2433,7 +2433,7 @@ typedef AB3D_CACHELINE_ALIGN struct {
     int16_t wall_top_clip;
     int16_t wall_bot_clip;
     const int16_t *foreground_floor_occlude_top;
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
     int16_t foreground_floor_min_top,foreground_floor_max_top;
 #endif
     RendererZoneTraceFloorStats *active_floor_trace_stats;
@@ -2486,7 +2486,7 @@ static void render_slice_context_reset(RenderSliceContext *ctx,
     ctx->wall_top_clip = -1;
     ctx->wall_bot_clip = -1;
     ctx->foreground_floor_occlude_top = NULL;
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
     ctx->foreground_floor_min_top=0;
     ctx->foreground_floor_max_top=INT16_MAX;
 #endif
@@ -3149,12 +3149,14 @@ typedef struct {
     uint16_t red[256],green[256],blue[256];
 } AmigaWaterBlend;
 static AmigaWaterBlend *amiga_water_blends;
-/* Four copies of each phase's 64-texel row preserve the original packed
- * U-byte wrap/carry. A single table fetch also supplies the color-row
- * offset for an already expanded green/blue RGB565 sample. */
+/* Four copies of each phase's 64-texel row preserve the packed U-byte
+ * wrap/carry. The eight green/blue bits in native RGB565PC pixels leave
+ * bits 3..7 free for the Brighten row. Merge the phase byte directly
+ * into those bits, without converting the pixel's byte order. */
+enum { AMIGA_WATER_GB_MASK=0x9e07, AMIGA_WATER_ROW_SHIFT=3 };
 typedef struct {
-    uint16_t phase[8][64*256+64];
-    uint16_t colors[WATER_BRIGHTEN_ROW_COUNT][2048];
+    uint8_t phase[8][64*256+64];
+    uint16_t colors[65536];
 } AmigaWaterSingleLookup;
 static AmigaWaterSingleLookup *amiga_water_single_lookup;
 static uint8_t amiga_water_u_phase[256];
@@ -3279,17 +3281,16 @@ static inline void renderer_amiga_water_single_span(RendererPixel *out,unsigned 
 }
 
 static inline void renderer_amiga_water_packed_span(RendererPixel *out,unsigned count,
-    const RendererPixel *source,const uint16_t *phase,const uint16_t *colors,
+    const RendererPixel *source,const uint8_t *phase,const uint16_t *colors,
     uint32_t u,uint32_t v,uint32_t du,uint32_t dv)
 {
     if(!count)return;
     unsigned row,index,pixel;
 #define WATER_PACKED_COLOR \
-    "move.w (%[phase],%[row].w*2),%[row]\n\t" \
     "move.w (%[source])+,%[pixel]\n\t" \
-    "ror.w #8,%[pixel]\n\tand.w #0x7ff,%[pixel]\n\t" \
-    "or.w %[pixel],%[row]\n\t" \
-    "move.w (%[colors],%[row].w*2),(%[out])+\n\t"
+    "and.w #0x9e07,%[pixel]\n\t" \
+    "or.b (%[phase],%[row].w),%[pixel]\n\t" \
+    "move.w (%[colors],%[pixel].w*2),(%[out])+\n\t"
     if(!dv) {
         phase+=((v>>16)&63)*256;
         --count;
@@ -3351,7 +3352,7 @@ static __attribute__((noinline)) void renderer_amiga_water_sample(RendererPixel 
     if(!bg1 && amiga_water_single_lookup) {
         renderer_amiga_water_packed_span(out,count,bg0,
             amiga_water_single_lookup->phase[phase_index]+offset,
-            amiga_water_single_lookup->colors[shade],u,v,du,dv);
+            amiga_water_single_lookup->colors+32768+(shade<<AMIGA_WATER_ROW_SHIFT),u,v,du,dv);
         return;
     }
     const uint8_t *phase=renderer_water_phase_data(phase_index);
@@ -6066,13 +6067,16 @@ static void renderer_amiga_prepare_water_single_lookup(void)
     for(unsigned phase=0;phase<8;++phase) {
         for(unsigned v=0;v<64;++v)for(unsigned u=0;u<256;++u) {
             unsigned level=g_water_level_phase_lut[phase][v*64+(u&63)]>>8;
-            lookup->phase[phase][v*256+u]=(uint16_t)(level<<11);
+            lookup->phase[phase][v*256+u]=(uint8_t)(level<<AMIGA_WATER_ROW_SHIFT);
         }
-        memcpy(lookup->phase[phase]+64*256,lookup->phase[phase],64*sizeof(uint16_t));
+        memcpy(lookup->phase[phase]+64*256,lookup->phase[phase],64);
     }
-    for(unsigned row=0;row<WATER_BRIGHTEN_ROW_COUNT;++row)for(unsigned gb=0;gb<2048;++gb) {
-        unsigned sample=(((gb>>7)&15)<<4)|((gb>>1)&15);
-        lookup->colors[row][gb]=g_water_brighten_cw_lut[row][sample];
+    /* The sampler uses a signed word index into this table. Bias the
+     * base by 32768 words, so both halves of the native pixel range fit. */
+    for(unsigned row=0;row<WATER_BRIGHTEN_ROW_COUNT;++row)for(unsigned sample=0;sample<256;++sample) {
+        unsigned pixel=renderer_pixel_from_c12((uint16_t)sample)&AMIGA_WATER_GB_MASK;
+        unsigned key=pixel|(row<<AMIGA_WATER_ROW_SHIFT);
+        lookup->colors[key^0x8000]=g_water_brighten_cw_lut[row][sample];
     }
     amiga_water_single_lookup=lookup;
     if(amiga_coarse_profile)printf("[RTG] Native single-row water tables: %lu KiB Fast RAM\n",
@@ -10103,51 +10107,56 @@ static WaterRefractionRows renderer_amiga_water_refraction(int y,int height,int 
     }
     return entry->rows;
 }
+#endif
 
-static inline bool renderer_amiga_water_ready(const RenderSliceContext *ctx)
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+static inline bool renderer_native_water_ready(const RenderSliceContext *ctx)
 {
     return !g_renderer_rgb_raster_expand && g_water_file && g_water_file_size>=65536u &&
         g_water_brighten_cw_lut_ready && g_water_file_level_max<=9u &&
-        g_water_level_phase_lut_ready && amiga12_blend_nibble_lut_ready &&
+        g_water_level_phase_lut_ready &&
+#ifdef AB3D_AMIGA
+        amiga12_blend_nibble_lut_ready &&
+#endif
         (!ctx->active_floor_trace_stats || !ctx->active_floor_trace_stats->active);
 }
 
 /* The viewer's floor occluder is a column heightfield. Reuse its bounds
  * for all polygons, skipping entire blocks of columns above/below the
  * occluder instead of testing every pixel of every refracted span. */
-enum { AMIGA_OCCLUDE_BLOCK=8, AMIGA_OCCLUDE_BLOCKS=(RENDER_INTERNAL_MAX_DIM+7)/8 };
-static int16_t amiga_occlude_min[AMIGA_OCCLUDE_BLOCKS],amiga_occlude_max[AMIGA_OCCLUDE_BLOCKS];
-static const int16_t *amiga_occlude_source;
+enum { NATIVE_OCCLUDE_BLOCK=8, NATIVE_OCCLUDE_BLOCKS=(RENDER_INTERNAL_MAX_DIM+7)/8 };
+static int16_t native_occlude_min[NATIVE_OCCLUDE_BLOCKS],native_occlude_max[NATIVE_OCCLUDE_BLOCKS];
+static const int16_t *native_occlude_source;
 
-static void renderer_amiga_prepare_occlude_blocks(const int16_t *top,int first,int end)
+static void renderer_native_prepare_occlude_blocks(const int16_t *top,int first,int end)
 {
-    amiga_occlude_source=top;
+    native_occlude_source=top;
     if(!top)return;
     for(int x=first;x<end;) {
-        unsigned block=(unsigned)x/AMIGA_OCCLUDE_BLOCK;
-        int limit=(block+1)*AMIGA_OCCLUDE_BLOCK;
+        unsigned block=(unsigned)x/NATIVE_OCCLUDE_BLOCK;
+        int limit=(block+1)*NATIVE_OCCLUDE_BLOCK;
         if(limit>end)limit=end;
         int lo=INT16_MAX,hi=INT16_MIN;
         for(;x<limit;++x) {
             if(top[x]<lo)lo=top[x];
             if(top[x]>hi)hi=top[x];
         }
-        amiga_occlude_min[block]=lo;
-        amiga_occlude_max[block]=hi;
+        native_occlude_min[block]=lo;
+        native_occlude_max[block]=hi;
     }
 }
 
-static void renderer_amiga_occlude_bounds(RenderSliceContext *ctx)
+static void renderer_native_occlude_bounds(RenderSliceContext *ctx)
 {
     const int16_t *top=ctx->foreground_floor_occlude_top;
-    if(!top || top!=amiga_occlude_source)return;
+    if(!top || top!=native_occlude_source)return;
     int lo=INT16_MAX,hi=INT16_MIN;
     for(int x=ctx->left_clip;x<ctx->right_clip;) {
         int low,high;
-        if(!(x&(AMIGA_OCCLUDE_BLOCK-1)) && x+AMIGA_OCCLUDE_BLOCK<=ctx->right_clip) {
-            unsigned block=(unsigned)x/AMIGA_OCCLUDE_BLOCK;
-            low=amiga_occlude_min[block];high=amiga_occlude_max[block];
-            x+=AMIGA_OCCLUDE_BLOCK;
+        if(!(x&(NATIVE_OCCLUDE_BLOCK-1)) && x+NATIVE_OCCLUDE_BLOCK<=ctx->right_clip) {
+            unsigned block=(unsigned)x/NATIVE_OCCLUDE_BLOCK;
+            low=native_occlude_min[block];high=native_occlude_max[block];
+            x+=NATIVE_OCCLUDE_BLOCK;
         } else {
             low=high=top[x++];
         }
@@ -10158,22 +10167,22 @@ static void renderer_amiga_occlude_bounds(RenderSliceContext *ctx)
     ctx->foreground_floor_max_top=hi;
 }
 
-static inline bool renderer_amiga_next_visible_run(const int16_t *top,int y,int *first,int end,int *last)
+static inline bool renderer_native_next_visible_run(const int16_t *top,int y,int *first,int end,int *last)
 {
     int x=*first;
     while(x<=end) {
-        if(!(x&(AMIGA_OCCLUDE_BLOCK-1)) && x+AMIGA_OCCLUDE_BLOCK-1<=end &&
-           amiga_occlude_max[(unsigned)x/AMIGA_OCCLUDE_BLOCK]<=y) {
-            x+=AMIGA_OCCLUDE_BLOCK;
+        if(!(x&(NATIVE_OCCLUDE_BLOCK-1)) && x+NATIVE_OCCLUDE_BLOCK-1<=end &&
+           native_occlude_max[(unsigned)x/NATIVE_OCCLUDE_BLOCK]<=y) {
+            x+=NATIVE_OCCLUDE_BLOCK;
         } else if(top[x]<=y)++x;
         else break;
     }
     if(x>end)return false;
     *first=x;
     while(x<=end) {
-        if(!(x&(AMIGA_OCCLUDE_BLOCK-1)) && x+AMIGA_OCCLUDE_BLOCK-1<=end &&
-           amiga_occlude_min[(unsigned)x/AMIGA_OCCLUDE_BLOCK]>y) {
-            x+=AMIGA_OCCLUDE_BLOCK;
+        if(!(x&(NATIVE_OCCLUDE_BLOCK-1)) && x+NATIVE_OCCLUDE_BLOCK-1<=end &&
+           native_occlude_min[(unsigned)x/NATIVE_OCCLUDE_BLOCK]>y) {
+            x+=NATIVE_OCCLUDE_BLOCK;
         } else if(top[x]>y)++x;
         else break;
     }
@@ -10181,40 +10190,73 @@ static inline bool renderer_amiga_next_visible_run(const int16_t *top,int y,int 
     return true;
 }
 
-static inline void renderer_amiga_draw_water_row(RenderSliceContext *ctx,const FloorDrawCommon *common,
+static inline void renderer_native_draw_water_row(RenderSliceContext *ctx,const FloorDrawCommon *common,
     RendererPixel *pixels,int center,int y,int xl,int xr)
 {
+    const int16_t *occlude=ctx->foreground_floor_occlude_top;
+    bool clipped=occlude && y>=ctx->foreground_floor_min_top;
+    int first=xl,last=xr;
+    if(clipped && (y>=ctx->foreground_floor_max_top ||
+        !renderer_native_next_visible_run(occlude,y,&first,xr,&last)))return;
+
     RendererState *rs=&g_renderer;
     FloorRowMath math;
     int row_dist=renderer_floor_row_dist_from_screen_y(y,center);
     renderer_floor_prepare_row_math(&math,rs,common,row_dist);
+#ifdef AB3D_AMIGA
     WaterRefractionRows refr=renderer_amiga_water_refraction(y,rs->height,row_dist,math.dist);
-    unsigned count=xr-xl+1;
+#else
+    WaterRefractionRows refr=renderer_water_refraction_rows(y,rs->height,row_dist,math.dist);
+    const uint8_t *phase=renderer_water_phase_data(g_water_src_phase&7u);
+#endif
     unsigned shade=((uint32_t)math.dist&0xff00u)>>8;
     if(shade>12)shade=12;
-    uint32_t u=math.u_base+(uint32_t)xl*(uint32_t)math.u_step;
-    uint32_t v=math.v_base+(uint32_t)xl*(uint32_t)math.v_step;
-    const RendererPixel *bg0=pixels+(size_t)refr.first*rs->width+xl;
-    const RendererPixel *bg1=refr.fraction && refr.first!=refr.second
-        ?pixels+(size_t)refr.second*rs->width+xl:NULL;
-    amiga_water_drawn=true;
-    if(amiga_coarse_profile) {
-        ++amiga_water_spans;
-        amiga_water_pixels+=count;
-    }
-    if(ctx->profile_collect_stats) {
-        ctx->workload_stats.floor_spans++;
-        ctx->workload_stats.floor_pixels+=count;
-        ctx->workload_stats.water_pixels+=count;
-    }
-    renderer_amiga_water_span(pixels+(size_t)y*rs->width+xl,count,bg0,bg1,
-        g_water_src_phase&7u,shade,g_water_off,refr.fraction,
-        bg1?renderer_blend_lut(refr.fraction):NULL,u,v,math.u_step,math.v_step);
+    RendererPixel *out=pixels+(size_t)y*rs->width;
+    const RendererPixel *row0=pixels+(size_t)refr.first*rs->width;
+    const RendererPixel *row1=refr.fraction && refr.first!=refr.second
+        ?pixels+(size_t)refr.second*rs->width:NULL;
+
+    /* Clipping can split the scanline into several visible spans. All of
+     * them share the same projection, shade and refracted source rows. */
+    do {
+        unsigned count=last-first+1;
+        uint32_t u=math.u_base+(uint32_t)first*(uint32_t)math.u_step;
+        uint32_t v=math.v_base+(uint32_t)first*(uint32_t)math.v_step;
+        const RendererPixel *bg0=row0+first;
+        const RendererPixel *bg1=row1?row1+first:NULL;
+#ifdef AB3D_AMIGA
+        amiga_water_drawn=true;
+        if(amiga_coarse_profile) {
+            ++amiga_water_spans;
+            amiga_water_pixels+=count;
+        }
+        renderer_amiga_water_span(out+first,count,bg0,bg1,
+            g_water_src_phase&7u,shade,g_water_off,refr.fraction,
+            bg1?renderer_blend_lut(refr.fraction):NULL,u,v,math.u_step,math.v_step);
+#else
+#ifdef AB3D_NATIVE_RGB565
+        if(g_water_source.prepared) {
+            dos_raster_water_prepared(out+first,count,bg0,bg1,(const uint16_t *)phase,
+                shade,g_water_off,refr.fraction,u,v,math.u_step,math.v_step);
+        } else
+#endif
+        {
+            dos_raster_water(out+first,count,bg0,bg1,phase,
+                shade,g_water_off,refr.fraction,u,v,math.u_step,math.v_step);
+        }
+#endif
+        if(ctx->profile_collect_stats) {
+            ctx->workload_stats.floor_spans++;
+            ctx->workload_stats.floor_pixels+=count;
+            ctx->workload_stats.water_pixels+=count;
+        }
+        first=last+1;
+    } while(clipped && renderer_native_next_visible_run(occlude,y,&first,xr,&last));
 }
 
 /* The normal native surface path already has its clipped polygon edges.
  * Walk those rows directly, in the original refraction order. */
-static void renderer_amiga_water_polygon(RenderSliceContext *ctx,const FloorDrawCommon *common,
+static void renderer_native_water_polygon(RenderSliceContext *ctx,const FloorDrawCommon *common,
     const int16_t *left,const int16_t *right,int first,int last,bool ceiling)
 {
     if(first<ctx->top_clip)first=ctx->top_clip;
@@ -10226,14 +10268,18 @@ static void renderer_amiga_water_polygon(RenderSliceContext *ctx,const FloorDraw
     int center=renderer_view_center_y();
     int row=ceiling?last:first;
     int step=ceiling?-1:1;
+#ifdef AB3D_AMIGA
     uint64_t start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
+#endif
     uint64_t profile_start=ctx->profile_collect_stats?SDL_GetPerformanceCounter():0;
     for(int count=last-first+1;count;--count,row+=step) {
         int xl=left[row]<ctx->left_clip?ctx->left_clip:left[row];
         int xr=right[row]>=ctx->right_clip?ctx->right_clip-1:right[row];
-        if(xl<=xr)renderer_amiga_draw_water_row(ctx,common,pixels,center,row,xl,xr);
+        if(xl<=xr)renderer_native_draw_water_row(ctx,common,pixels,center,row,xl,xr);
     }
+#ifdef AB3D_AMIGA
     if(start)amiga_profile_stage(AMIGA_STAGE_WATER_SPANS,start);
+#endif
     if(profile_start) {
         uint64_t ticks=SDL_GetPerformanceCounter()-profile_start;
         ctx->workload_stats.ticks_water+=ticks;
@@ -10279,17 +10325,17 @@ static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
     if (xl > xr) return;
 
     if (ctx->foreground_floor_occlude_top
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
         && y>=ctx->foreground_floor_min_top
 #endif
     ) {
         const int16_t *foreground_floor_occlude_top = ctx->foreground_floor_occlude_top;
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
         if(y>=ctx->foreground_floor_max_top)return;
-        if(foreground_floor_occlude_top==amiga_occlude_source) {
+        if(foreground_floor_occlude_top==native_occlude_source) {
             int first=xl,last;
             ctx->foreground_floor_occlude_top=NULL;
-            while(renderer_amiga_next_visible_run(foreground_floor_occlude_top,y,&first,xr,&last)) {
+            while(renderer_native_next_visible_run(foreground_floor_occlude_top,y,&first,xr,&last)) {
                 renderer_draw_floor_span_ctx(ctx,y,(int16_t)first,(int16_t)last,shade_x_left,shade_x_right,
                     floor_common,texture,floor_pal,brightness,left_brightness,right_brightness,use_gouraud,is_water,water_rows_left);
                 first=last+1;
@@ -10326,9 +10372,9 @@ static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
 
     renderer_pick_mark_row_span(ctx, y, xl, xr, renderer_pick_zone_encode(ctx->pick_zone_id));
 
-#ifdef AB3D_AMIGA
-    if(is_water && renderer_amiga_water_ready(ctx)) {
-        renderer_amiga_draw_water_row(ctx,floor_common,cwbuf,renderer_view_center_y(),y,xl,xr);
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+    if(is_water && renderer_native_water_ready(ctx)) {
+        renderer_native_draw_water_row(ctx,floor_common,cwbuf,renderer_view_center_y(),y,xl,xr);
         return;
     }
 #endif
@@ -17470,16 +17516,16 @@ static size_t zone_gfx_entry_data_skip(int16_t entry_type, const uint8_t *data)
     }
 }
 
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
 /* A polygon is visited in increasing screen Y. Once a column has a
  * coverage value from that polygon, all later rows can only be farther
  * down the screen. Skip those columns on the remaining scanlines. */
-static uint16_t amiga_occlude_next[RENDER_INTERNAL_MAX_DIM+1];
-static inline int renderer_amiga_uncovered_column(int x)
+static uint16_t native_occlude_next[RENDER_INTERNAL_MAX_DIM+1];
+static inline int renderer_native_uncovered_column(int x)
 {
-    while(amiga_occlude_next[x]!=x) {
-        amiga_occlude_next[x]=amiga_occlude_next[amiga_occlude_next[x]];
-        x=amiga_occlude_next[x];
+    while(native_occlude_next[x]!=x) {
+        native_occlude_next[x]=native_occlude_next[native_occlude_next[x]];
+        x=native_occlude_next[x];
     }
     return x;
 }
@@ -17593,7 +17639,7 @@ static int renderer_build_viewer_split_floor_occluder(const GameState *state,
                 if (draw_h_world < zone_roof || draw_h_world > zone_floor) continue;
                 if (floor_y_dist <= 0) continue;
 
-#ifdef AB3D_AMIGA
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
                 raster_floor_edges_init(left_edge+y_min_clamp,right_edge+y_min_clamp,
                     y_max_clamp-y_min_clamp+1,renderer_clamp_edge_x_i16(w));
 #else
@@ -17721,8 +17767,8 @@ static int renderer_build_viewer_split_floor_occluder(const GameState *state,
                 if (poly_bot >= h) poly_bot = h - 1;
                 if (poly_bot < 0) continue;
 
-#ifdef AB3D_AMIGA
-                for(int x=col_start;x<=col_end;++x)amiga_occlude_next[x]=(uint16_t)x;
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+                for(int x=col_start;x<=col_end;++x)native_occlude_next[x]=(uint16_t)x;
 #endif
                 for (int row = poly_top; row <= poly_bot; row++) {
                     int cle = left_edge[row];
@@ -17731,11 +17777,11 @@ static int renderer_build_viewer_split_floor_occluder(const GameState *state,
                     if (cle < col_start) cle = col_start;
                     if (cre >= col_end) cre = col_end - 1;
                     if (cle > cre) continue;
-#ifdef AB3D_AMIGA
-                    for(int x=renderer_amiga_uncovered_column(cle);x<=cre;) {
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+                    for(int x=renderer_native_uncovered_column(cle);x<=cre;) {
                         if(row<out_top[x])out_top[x]=(int16_t)row;
-                        int next=renderer_amiga_uncovered_column(x+1);
-                        amiga_occlude_next[x]=(uint16_t)next;
+                        int next=renderer_native_uncovered_column(x+1);
+                        native_occlude_next[x]=(uint16_t)next;
                         x=next;
                     }
 #else
@@ -19374,15 +19420,18 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
             FloorDrawCommon span_common;
             renderer_floor_prepare_common(&span_common, r, rel_h, scaleval, entry_type==7);
 
-#ifdef AB3D_AMIGA
-            bool unobscured=!ctx->foreground_floor_occlude_top || poly_bot<ctx->foreground_floor_min_top;
-            if(entry_type==7 && !g_pick_capture_active && unobscured &&
-               renderer_amiga_water_ready(ctx)) {
-                renderer_amiga_water_polygon(ctx,&span_common,left_edge,right_edge_tab,
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+            if(entry_type==7 && !g_pick_capture_active &&
+               (!ctx->foreground_floor_occlude_top || ctx->foreground_floor_occlude_top==native_occlude_source) &&
+               renderer_native_water_ready(ctx)) {
+                renderer_native_water_polygon(ctx,&span_common,left_edge,right_edge_tab,
                     poly_top,poly_bot,floor_y_dist<0);
                 ctx->active_floor_trace_stats=saved_floor_trace_stats;
                 break;
             }
+#endif
+#ifdef AB3D_AMIGA
+            bool unobscured=!ctx->foreground_floor_occlude_top || poly_bot<ctx->foreground_floor_min_top;
             if(entry_type!=7 && floor_tex && floor_pal && !g_debug_floor_gouraud_only &&
                !g_renderer_rgb_raster_expand && !g_pick_capture_active &&
                unobscured && !floor_trace_stats.active) {
@@ -20102,8 +20151,10 @@ static void renderer_draw_world_slice(GameState *state,
                                                                                (int16_t)cs, (int16_t)ce,
                                                                                viewer_floor_occlude_top);
     }
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+    renderer_native_prepare_occlude_blocks(have_viewer_floor_occlude?viewer_floor_occlude_top:NULL,cs,ce);
+#endif
 #ifdef AB3D_AMIGA
-    renderer_amiga_prepare_occlude_blocks(have_viewer_floor_occlude?viewer_floor_occlude_top:NULL,cs,ce);
     if(amiga_occlude_start)amiga_profile_stage(AMIGA_STAGE_OCCLUDER,amiga_occlude_start);
 #endif
 
@@ -20213,8 +20264,8 @@ static void renderer_draw_world_slice(GameState *state,
         frame_ctx.right_clip = (int16_t)right_clip_px;
         frame_ctx.foreground_floor_occlude_top =
             (have_viewer_floor_occlude && !level_same_draw_room(&state->level, zone_id, plr->zone)) ? viewer_floor_occlude_top : NULL;
-#ifdef AB3D_AMIGA
-        renderer_amiga_occlude_bounds(&frame_ctx);
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+        renderer_native_occlude_bounds(&frame_ctx);
 #endif
         if (trace_clip) {
             printf("[CLIP][frame %u] zone=%d slice_clip_px=[%d,%d)\n",
@@ -20332,6 +20383,35 @@ static void renderer_apply_underwater_tint_slice(int8_t fill_screen_water,
             }
             for(unsigned tail=count&15;tail;--tail)*out++ &= 0xff07;
         }
+        return;
+    }
+#elif defined(AB3D_DOS)
+    if(!g_renderer_rgb_raster_expand && src_cw==dst_cw) {
+#ifdef AB3D_DOS_INDEXED
+        RendererPixel tint[256];
+        for(unsigned i=0;i<256;++i)tint[i]=renderer_pixel_without_red(i);
+        for(int y=y0;y<y1;++y) {
+            RendererPixel *out=dst_cw+(size_t)y*w+x0;
+            for(int x=x0;x<x1;++x,++out)*out=tint[*out];
+        }
+#else
+        /* The native red mask is identical in both halves of a dword. */
+        for(int y=y0;y<y1;++y) {
+            RendererPixel *out=dst_cw+(size_t)y*w+x0;
+            unsigned count=x1-x0;
+            if((uintptr_t)out&2) { *out++ &= 0x07ff; --count; }
+            unsigned groups=count/8;
+            if(groups) {
+                __asm__ volatile("1: andl $0x07ff07ff,(%[out])\n\t"
+                    "andl $0x07ff07ff,4(%[out])\n\t"
+                    "andl $0x07ff07ff,8(%[out])\n\t"
+                    "andl $0x07ff07ff,12(%[out])\n\t"
+                    "addl $16,%[out]\n\tdecl %[groups]\n\tjnz 1b"
+                    : [out] "+&r"(out),[groups] "+&r"(groups)::"cc","memory");
+            }
+            for(unsigned tail=count&7;tail;--tail)*out++ &= 0x07ff;
+        }
+#endif
         return;
     }
 #endif
