@@ -75,19 +75,46 @@ the translated-code cache flushes caused by generated wall routines on
 Emu68 1.0.x. The `--no-generated-wall-code` argument also disables wall
 code generation on other systems for testing.
 
-`--benchmark 180 --level 3 --water-drop --turn --width 320 --height 240 --depth 16 --profile-coarse`
+`--benchmark 240 --level 3 --water-drop --turn --width 640 --height 480 --depth 16 --profile-coarse`
 replays the drop into the deep pool in the original third level while
 turning. Omit `--turn` to measure a fixed view as the player falls and
-settles. `--verify-native-water` compares each optimized water span to the
-original scalar sampler. Native refraction uses cached phase and row
-coordinates and optional precomputed RGB565 blend tables when Fast RAM
-is available.
+settles. Add `--fixed-ticks` to advance the simulation by exactly 20 ms
+per benchmark frame, so comparisons follow the same camera path even at
+different rendering speeds. Reported frame times still measure real
+elapsed time. `--verify-native-water` compares each optimized water span
+to the original scalar sampler. Native refraction reuses the floor's
+scanline calculations, with optional expanded phase and RGB565 color
+tables when Fast RAM is available. Viewer-floor clipping reuses column
+visibility bounds, and the optimized wall projection supports all RTG
+widths, including 640 pixels. Wall texture coordinates retain their full
+precision at the near clipping plane.
 
 The default Water Effect in the Amiga Options menu uses the original
 Amiga's single-scanline refraction. Choose Smooth for the HD two-row
 interpolated effect. The choice is saved as `smooth_water` in `ab3d.ini`
 (0 for Original, 1 for Smooth). `--original-water` and `--smooth-water`
 select the respective effect for benchmark comparisons.
+
+In a 240-frame Level C pool drop and turn at 640x480, with `--fixed-ticks`,
+cycle-timed 50 MHz 68060 WinUAE, 40 MB Fast RAM, 16-bit RTG and audio
+disabled, the further rendering optimizations gave these results. The
+test installed a `devicetree.resource` marker to exercise the same
+static wall sampling and Fast RAM presentation paths as Emu68.
+
+| Measurement | Previous build | Updated build |
+| --- | ---: | ---: |
+| Mean FPS | 6.73 | 8.37 |
+| Slowest steady frame | 201.4 ms | 147.7 ms |
+| Mean water rendering time | 30.19 ms | 20.76 ms |
+| Mean world rendering time | 133.82 ms | 104.63 ms |
+
+Both runs rendered 13,411,474 water pixels over the same camera path.
+All 240 full-resolution framebuffer checksums matched the earlier build,
+including the drop through the surface. The independent diagnostics also
+verified 13,411,474 water pixels, 6,212 wall strips, 278,528 floor rows and
+28,129 floor edges. The same timed route at 320x240 improved from 16.92 to
+19.37 FPS, with the slowest steady frame reduced from 77.3 to 65.1 ms.
+Actual PiStorm performance depends on the accelerator and graphics driver.
 
 `--benchmark 720 --level 1 --route --hit-flash --fire --width 320 --height 240 --depth 16`
 exercises walking, turning, damage flashes and sustained firing. Omit
