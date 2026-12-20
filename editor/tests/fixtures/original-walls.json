@@ -1,7 +1,7 @@
 {
   "authority": "src/io.c native io_dump_textures at palette level 16; src/sb_decompress.c via unpacker",
-  "nativeSourceSha256": "581b25afcd34fedaa71ef79b831900a0d97c079f9b253939072a0a5d3a0e4d38",
-  "nativePixelSourceSha256": "da10053aee94026fc35fa74acb913f97a8512a7ffaa20a821d0787fbbb4a0313",
+  "nativeSourceSha256": "f4760632039efb39c5f8c487a641630f8c34cb9ab35b2eb57de8082565b7e495",
+  "nativePixelSourceSha256": "17b118696f3861cc6fc882f4fd6167411c120add05881a9517f2a64061f1555a",
   "walls": [
     {
       "id": 0,
