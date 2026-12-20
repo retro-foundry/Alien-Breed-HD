@@ -10,7 +10,7 @@ import { execute, redo, undo, moveObject, removeObject, setStart, setSourceStart
 import { editableStarts } from './model/sourceStarts';
 import { editableObjects, objectIsActive, objectDestinationRoom } from './model/sourceObjects';
 import { pointInRoomOutline } from './model/geometry';
-import { decodeProject, encodeGameLevel, encodeProject, readFiles, openProjectCandidate, type ProjectCandidate } from './model/project';
+import { decodeProject, encodeAmigaGameLevel, encodeGameLevel, encodeProject, readFiles, openProjectCandidate, type ExportTarget, type ProjectCandidate } from './model/project';
 import { sourceMatchesLevel, beginRoomDraft, setDraftCorners, removeSourceRooms, moveSourceCorner, type RoomDraft } from './model/roomSource';
 import { listWorkspaces, saveWorkspace, type SavedWorkspace } from './persistence';
 import { SpatialViewport } from './components/SpatialViewport';
@@ -37,7 +37,7 @@ import { ControlTooltips } from './components/ControlTooltips';
 import { ControlsHelp } from './components/ControlsHelp';
 import { ActionSearch, type EditorAction } from './components/ActionSearch';
 import { captureFocus, restoreFocus } from './focus';
-import { preparePlayableLevel } from './model/playableBuild';
+import { originalSlotExit, preparePlayableLevel } from './model/playableBuild';
 import type { InspectionShortcut } from '../runtime/inspection-shortcuts.mjs';
 
 interface EditorKeyInput extends InspectionShortcut {
@@ -82,6 +82,7 @@ export function App() {
   const workspaceRef = useRef(workspace); workspaceRef.current = workspace;
   const [error, setError] = useState(''), [busy, setBusy] = useState('Opening workspace…');
   const [status, setStatus] = useState(''), [autosave, setAutosave] = useState('Local workspace');
+  const [exportTarget, setExportTarget] = useState<ExportTarget>('hd');
   const [selection, setSelection] = useState<Selection>(null), [tab, setTab] = useState<'zones' | 'objects' | 'starts'>('zones');
   const [objectIds, setObjectIds] = useState<number[]>([]);
   const [roomIds, setRoomIds] = useState<string[]>([]);
@@ -204,7 +205,7 @@ export function App() {
         try { const restored = decodeProject(saved[0].bytes); if (!cancelled && request === generation.current) { setWorkspace(makeWorkspace(restored, saved[0].id)); setStatus('Previous workspace restored'); setBusy(''); } return; }
         catch (error) { setError(`Could not restore the last workspace: ${error instanceof Error ? error.message : error}`); }
       }
-      try { const opened = await originalLevel(1, controller.signal); if (!cancelled && request === generation.current) { setWorkspace(makeWorkspace(opened)); setBusy(''); } }
+      try { const opened = await originalLevel(1, controller.signal); if (!cancelled && request === generation.current) { setWorkspace(makeWorkspace(opened)); setExportTarget('amiga'); setBusy(''); } }
       catch (error) { if (!cancelled && request === generation.current) { setError(error instanceof Error ? error.message : String(error)); setBusy(''); } }
     })();
     return () => { cancelled = true; controller.abort(); };
@@ -468,18 +469,23 @@ export function App() {
     return () => { window.removeEventListener('keydown', key); if (editorKeyHandler.current === key) editorKeyHandler.current = null; };
   }, [tool, save, historyAction, roomDraft, finishRoom, select, stairsOpen, objectOpen, pasteOpen, roomPlacement, duplicateObject, help, showRecents, choices.length, frameCurrent, deleteSelectedObjects, selectAllObjects, tab, beginBoxSelection, selection, copySelectedObjects, copySelectedRooms, pasteCopiedObjects, objectClipboard, roomClipboard, selectedRoom, busy, selectedRooms, deleteRoomGroup, actionSearchOpen, startPlaytest]);
 
-  async function openDocument(next: LevelDocument, id?: string, request = ++generation.current) {
+  async function openDocument(next: LevelDocument, { id, request = ++generation.current, target = 'hd' }: { id?: string; request?: number; target?: ExportTarget } = {}) {
     const current = workspaceRef.current;
     if (current && workspaceDirty(current))
       await saveWorkspace(current.id, current.history.document);
     if (request !== generation.current) return;
+    setExportTarget(target);
     setWorkspace(makeWorkspace(next, id)); select(null); setRoomDraft(null); setRoomTemplate(next.zones[0]?.id ?? 0); setTool('select'); setFocusZone(undefined); setFocusRoom(undefined); setSearch(''); setChoices([]); setShowRecents(false); setStatus(`Opened ${next.name}`);
+  }
+
+  async function openCandidate(candidate: ProjectCandidate, request?: number) {
+    await openDocument(openProjectCandidate(candidate), { request, target: candidate.exportTarget });
   }
 
   async function loadOriginal(level: number) {
     const request = ++generation.current;
     setBusy(`Opening level ${level}…`); setError('');
-    try { const next = await originalLevel(level); if (request === generation.current) await openDocument(next, undefined, request); }
+    try { const next = await originalLevel(level); if (request === generation.current) await openDocument(next, { request, target: 'amiga' }); }
     catch (error) { if (request === generation.current) fail(error); }
     finally { if (request === generation.current) setBusy(''); }
   }
@@ -490,7 +496,7 @@ export function App() {
     try {
       const candidates = await readFiles(files);
       if (request !== generation.current) return;
-      if (candidates.length === 1 && candidates[0]) await openDocument(openProjectCandidate(candidates[0]), undefined, request);
+      if (candidates.length === 1 && candidates[0]) await openCandidate(candidates[0], request);
       else setChoices(candidates);
     } catch (error) { if (request === generation.current) fail(error); }
     finally { if (request === generation.current) setBusy(''); }
@@ -499,12 +505,15 @@ export function App() {
   async function exportGame() {
     const source = workspaceRef.current?.history.document, request = generation.current;
     if (!source) return;
-    setBusy('Building game level…');
+    const amiga = exportTarget === 'amiga';
+    setBusy(amiga ? 'Building Amiga level…' : 'Building game level…');
+    setError('');
     try {
-      const artifact = await preparePlayableLevel(source);
+      const [artifact, slotExit] = await Promise.all([preparePlayableLevel(source), amiga ? originalSlotExit(source.playtestSlot) : undefined]);
       if (workspaceRef.current?.history.document !== source) { setStatus('The level changed during the build. Export again to use the latest edits.'); return; }
-      download(encodeGameLevel(artifact.document), `${source.name.replace(/[^\w -]/g, '').trim() || 'level'}-game.zip`);
-      setStatus('Game level ZIP downloaded');
+      const bytes = slotExit === undefined ? encodeGameLevel(artifact.document) : encodeAmigaGameLevel(artifact.document, slotExit);
+      download(bytes, `${source.name.replace(/[^\w -]/g, '').trim() || 'level'}-${amiga ? 'amiga' : 'game'}.zip`);
+      setStatus(amiga ? 'Amiga level ZIP downloaded' : 'Game level ZIP downloaded');
     } catch (error) { if (workspaceRef.current?.history.document === source) fail(error); }
     finally { if (generation.current === request) setBusy(''); }
   }
@@ -583,8 +592,8 @@ export function App() {
     { id: '3d', label: '3D editing view', description: 'Edit textured geometry in perspective.', keywords: 'orbit perspective camera', run: () => { setView('map'); setEditingView('perspective'); setTool('select'); } },
     { id: 'split', label: 'Split view', description: 'Show editable geometry and the game engine together.', keywords: 'preview compare', run: () => setView('split') },
     { id: 'save', label: 'Save project', description: 'Download a portable, editable .ab3d backup.', keywords: 'download keep backup', shortcut: 'Ctrl/⌘ S', disabled: !document, run: save },
-    { id: 'export', label: 'Export level', description: 'Build and download game files for the target level slot.', keywords: 'download zip', disabled: unavailable, run: () => { void exportGame(); } },
-    { id: 'open', label: 'Open project or level', description: 'Open an .ab3d project, ZIP or three twolev files.', keywords: 'import file', shortcut: 'Ctrl/⌘ O', run: () => fileInput.current?.click() },
+    { id: 'export', label: 'Export level', description: 'Build and download game files for the selected engine and level slot.', keywords: 'download zip amiga hd', disabled: unavailable, run: () => { void exportGame(); } },
+    { id: 'open', label: 'Open project or level', description: 'Open an Amiga level disk, .ab3d project, ZIP or three twolev files.', keywords: 'import file adf', shortcut: 'Ctrl/⌘ O', run: () => fileInput.current?.click() },
     { id: 'recent', label: 'Recent workspaces', description: 'Recover work saved in this browser.', keywords: 'restore autosave recovery', run: () => { listWorkspaces().then(setRecents).catch(fail); setShowRecents(true); } },
     { id: 'undo', label: 'Undo', description: workspace?.history.past.at(-1)?.label ?? 'No edits to undo yet.', shortcut: 'Ctrl/⌘ Z', disabled: !workspace?.history.past.length, run: () => historyAction('undo') },
     { id: 'help', label: 'Editor guide and shortcuts', description: 'Search help for controls, tools and editing tasks.', keywords: 'help learn instructions', shortcut: '?', run: () => setHelp(true) },
@@ -593,14 +602,15 @@ export function App() {
     <ControlTooltips />
     <header className="app-header"><a className="brand" href="." aria-label="Alien Breed editor home"><span className="brand-mark">AB</span><span>ALIEN BREED<span className="brand-sub">LEVEL EDITOR</span></span></a><span className="header-divider" />
       <div className="document-title">{dirty && <span className="dirty-dot" title="Changes waiting to be saved in this browser" />}{document?.name ?? 'Workspace'}<span className="document-type">PROJECT</span></div>
-      <div className="header-actions"><button className="find-action-button" aria-label="Find action" title="Find any editor tool or action. Ctrl / Command + K." onClick={() => setActionSearchOpen(true)}><Icon name="search" /><span>Find action</span><kbd>Ctrl K</kbd></button><button onClick={() => fileInput.current?.click()} title="Open an .ab3d project, a level ZIP or the three twolev files together. Ctrl / Command + O."><Icon name="open" />Open</button><button onClick={save} disabled={!document} title="Download a portable project backup. Recovery is saved separately in this browser. Ctrl / Command + S."><Icon name="save" />Save project</button><button className="playtest-button" aria-label="Build and play level" title="Build the latest edits and start the game. Ctrl / Command + Enter." disabled={!document || !!busy || !!roomDraft} onClick={startPlaytest}><Icon name="play" /><span>Playtest</span></button><button className="export-button" title="Build the latest source and download game-level files for the selected slot. Your editable project is kept." disabled={!document || !!busy} onClick={() => void exportGame()}><Icon name="export" />Export level</button><button className="icon-button" aria-label="Help and shortcuts" title="Show map, 3D inspection and playtest controls. Shortcut: ?" onClick={() => setHelp(true)}><Icon name="help" /></button></div>
-      <input ref={fileInput} type="file" hidden multiple aria-label="Open level files" accept=".ab3d,.zip,.bin,.clips,.cfg" onChange={event => { const files = [...(event.target.files ?? [])]; if (files.length) void importFiles(files); event.target.value = ''; }} />
+      <div className="header-actions"><button className="find-action-button" aria-label="Find action" title="Find any editor tool or action. Ctrl / Command + K." onClick={() => setActionSearchOpen(true)}><Icon name="search" /><span>Find action</span><kbd>Ctrl K</kbd></button><button onClick={() => fileInput.current?.click()} title="Open an Amiga level disk, a level ZIP, an .ab3d project or the three twolev files. Ctrl / Command + O."><Icon name="open" />Open</button><button onClick={save} disabled={!document} title="Download a portable project backup. Recovery is saved separately in this browser. Ctrl / Command + S."><Icon name="save" />Save project</button><button className="playtest-button" aria-label="Build and play level" title="Build the latest edits and start the game. Ctrl / Command + Enter." disabled={!document || !!busy || !!roomDraft} onClick={startPlaytest}><Icon name="play" /><span>Playtest</span></button><button className="export-button" title="Build the latest source and download game-level files for the selected slot. Your editable project is kept." disabled={!document || !!busy} onClick={() => void exportGame()}><Icon name="export" />Export level</button><button className="icon-button" aria-label="Help and shortcuts" title="Show map, 3D inspection and playtest controls. Shortcut: ?" onClick={() => setHelp(true)}><Icon name="help" /></button></div>
+      <input ref={fileInput} type="file" hidden multiple aria-label="Open level files" accept=".adf,.ab3d,.zip,.bin,.clips,.cfg" onChange={event => { const files = [...(event.target.files ?? [])]; if (files.length) void importFiles(files); event.target.value = ''; }} />
     </header>
     {error && <div className="error-banner" role="alert"><Icon name="alert" /><span>{error}</span><button className="icon-button" aria-label="Dismiss error" title="Close this message. Your current document stays open." onClick={() => setError('')}><Icon name="close" size={16} /></button></div>}
     {unbuiltRooms && <div className="error-banner" role="status"><Icon name="layers" /><span>This project has editable source changes. Preview and Export level rebuild game files; Save project preserves the editable rooms and links.</span></div>}
     <div className="workspace">
       <aside className="navigator"><div className="panel-title">PROJECT <span className="eyebrow">LOCAL</span></div><div className="project-picker"><Icon name="layers" /><div><strong>{document?.name ?? 'Opening…'}</strong><span>{document?.roomSource.rooms.length ?? 0} rooms · {activeObjects} objects</span></div></div>
         <label className="reference-picker"><span>Target game slot</span><select aria-label="Target game slot" title="Saved with this project. Build & play uses this game slot; Export level writes its matching level directory. Undo restores the previous slot." disabled={!document} value={document?.playtestSlot ?? 0} onChange={event => { if (document) edit(() => setPlaytestSlot(document, Number(event.target.value))); }}>{Array.from({ length: 16 }, (_, i) => <option key={i} value={i}>Level slot {i + 1}</option>)}</select></label>
+        <label className="reference-picker"><span>Export target</span><select aria-label="Export target" disabled={!document || !!busy} value={exportTarget} onChange={event => setExportTarget(event.target.value === 'amiga' ? 'amiga' : 'hd')}><option value="hd">Alien Breed HD</option><option value="amiga">Original Amiga game</option></select></label>
         <LevelExitPicker document={document} onEdit={command => edit(() => command)} />
         <label className="reference-picker"><span>Original levels</span><select aria-label="Original level" title="Open one of the sixteen shipped maps. Your current edits are saved in this browser first." value={/^Level (\d+)$/.exec(document?.name ?? '')?.[1] ?? ''} disabled={!!busy} onChange={event => { if (event.target.value) void loadOriginal(Number(event.target.value)); }}><option value="">Choose a reference level</option>{Array.from({ length: 16 }, (_, i) => <option key={i} value={i + 1}>Level {String(i + 1).padStart(2, '0')}</option>)}</select></label>
         <div className="navigator-tabs" role="tablist" aria-label="Map contents">{(['zones', 'objects', 'starts'] as const).map(value => <button key={value} role="tab" title={value === 'starts' ? 'Find and select player starting positions.' : value === 'zones' ? 'Find map areas by zone number. A zone may be a room, corridor or part of a larger room.' : 'Find enemies, pickups and scenery by name.'} aria-selected={tab === value} className={tab === value ? 'active' : ''} onClick={() => { setTab(value); setSearch(''); }}>{value === 'starts' ? 'Starts' : value[0]?.toUpperCase() + value.slice(1)}</button>)}</div>
@@ -661,7 +671,7 @@ export function App() {
           {view !== 'engine' && editingView === 'top' && <MapCanvas document={document} selection={selection} objectIds={groupIds} frameSelection={frameSelection} onObjectToggle={toggleObject} onObjectBoxSelect={selectBoxObjects} onGroupMove={(ids, x, z) => edit(() => editObjectGroup(document, ids, { kind: 'move', x, z }))} placementLabel={objectPlacement?.name} onObjectPlace={placeObject} onSelect={select} onMove={move} tool={tool} layer={layer} grid={grid} showObjects={showObjects} onCursor={(x, z) => setCursor({ x, z })} fitKey={fitKey} focusZone={focusZone} roomDraft={roomDraft} selectedRoom={selectedRoom} roomGroup={selectedRooms} onRoomSelect={selectRoom} onRoomBoxSelect={selectBoxRooms} onRoomPoint={addRoomPoint} onRoomFinish={finishRoom} onRoomCornerMove={moveRoomCorner} onRoomCornerInsert={insertRoomCorner} focusRoom={focusRoom} />}
           {view !== 'engine' && editingView !== 'top' && <SpatialViewport document={document} view={editingView} layer={layer} grid={grid} showObjects={showObjects} tool={tool} placementLabel={objectPlacement?.name} selection={selection} selectedRoom={selectedRoom} roomGroup={selectedRooms} objectIds={groupIds} onSelect={select} onRoomSelect={selectRoom} onRoomBoxSelect={selectBoxRooms} onObjectToggle={toggleObject} onEdit={edit} onError={fail} fitKey={fitKey} frameSelection={frameSelection} focusRoom={focusRoom} focusZone={focusZone} onCursor={(x, z) => setCursor({ x, z })} onPlace={placeObject} />}
           {view !== 'map' && <EnginePreview playRequest={playRequest?.workspace === workspace?.id ? playRequest?.sequence : undefined} onPlayRequestHandled={() => setPlayRequest(undefined)} key={workspace?.id} document={document} selection={selection} sourceRoomId={selectedRoom?.id} layer={layer} onSelectRoom={selectRoom} onSelectZone={id => select({ kind: 'zone', id })} onSelectObject={id => { revealEngineObject.current = true; setTab('objects'); setSearch(''); select({ kind: 'object', id }); }} onShortcut={shortcut => editorKeyHandler.current?.({ ...shortcut, target: null, inspection: true, preventDefault: () => {} })} onEdit={edit} onSlotChange={slot => edit(() => setPlaytestSlot(document, slot))} />}
-        </div></CanvasBoundary> : <div className="canvas-error"><Icon name="layers" size={36} /><h2>Open a level to begin</h2><p>Drop a project, level ZIP or the three twolev files here.</p><button className="primary-button" onClick={() => fileInput.current?.click()}>Open files</button></div>}
+        </div></CanvasBoundary> : <div className="canvas-error"><Icon name="layers" size={36} /><h2>Open a level to begin</h2><p>Drop an Amiga level disk, project, level ZIP or the three twolev files here.</p><button className="primary-button" onClick={() => fileInput.current?.click()}>Open files</button></div>}
         {busy && <div className="busy-overlay" role="status"><span className="spinner" />{busy}</div>}
         {stairsOpen && document && template !== undefined && <StairBuilder document={document} template={template} selected={selectedRoom} cursor={cursor}
           onCancel={() => setStairsOpen(false)} onCreate={proposal => { edit(proposal.command); setStairsOpen(false); setTool('select'); setView('map'); visitRoom(proposal.rooms[0]!.id); }} />}
@@ -678,8 +688,8 @@ export function App() {
     {actionSearchOpen && <ActionSearch actions={actions} onClose={() => setActionSearchOpen(false)} onChoose={action => { flushSync(() => setActionSearchOpen(false)); action.run(); }} />}
     {(help || showRecents || choices.length > 0) && <div className="modal-backdrop" onPointerDown={event => { if (event.target === event.currentTarget) { setHelp(false); setShowRecents(false); setChoices([]); } }}><section className="modal" role="dialog" aria-modal="true" aria-label={help ? 'Editor help' : choices.length ? 'Choose a level' : 'Recent workspaces'}><button className="modal-close icon-button" aria-label="Close dialog" title="Close this panel. Shortcut: Esc." onClick={() => { setHelp(false); setShowRecents(false); setChoices([]); }}><Icon name="close" /></button>
       {help && <ControlsHelp />}
-      {showRecents && <><span className="eyebrow">SAVED IN THIS BROWSER</span><h2>Recent workspaces</h2>{recents.length === 0 && <p>No workspaces have been saved yet.</p>}{recents.map(recent => <button className="recent-entry" key={recent.id} onClick={() => { try { void openDocument(decodeProject(recent.bytes), recent.id).catch(fail); } catch (error) { fail(error); } }}><Icon name="layers" /><span><strong>{recent.name}</strong><small>{new Date(recent.updatedAt).toLocaleString()}</small></span><Icon name="chevron" size={15} /></button>)}</>}
-      {choices.length > 0 && <><span className="eyebrow">{choices.length} LEVELS FOUND</span><h2>Choose a level to open</h2>{choices.map(choice => <button className="recent-entry" key={choice.folder} onClick={() => { try { void openDocument(openProjectCandidate(choice)).catch(fail); } catch (error) { fail(error); } }}><Icon name="layers" /><span><strong>{choice.name}</strong><small>{choice.folder}</small></span><Icon name="chevron" size={15} /></button>)}</>}
+      {showRecents && <><span className="eyebrow">SAVED IN THIS BROWSER</span><h2>Recent workspaces</h2>{recents.length === 0 && <p>No workspaces have been saved yet.</p>}{recents.map(recent => <button className="recent-entry" key={recent.id} onClick={() => { try { void openDocument(decodeProject(recent.bytes), { id: recent.id }).catch(fail); } catch (error) { fail(error); } }}><Icon name="layers" /><span><strong>{recent.name}</strong><small>{new Date(recent.updatedAt).toLocaleString()}</small></span><Icon name="chevron" size={15} /></button>)}</>}
+      {choices.length > 0 && <><span className="eyebrow">{choices.length} LEVELS FOUND</span><h2>Choose a level to open</h2>{choices.map(choice => <button className="recent-entry" key={choice.folder} onClick={() => { void openCandidate(choice).catch(fail); }}><Icon name="layers" /><span><strong>{choice.name}</strong><small>{choice.folder}</small></span><Icon name="chevron" size={15} /></button>)}</>}
     </section></div>}
   </div>;
 }

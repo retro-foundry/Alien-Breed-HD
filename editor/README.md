@@ -577,8 +577,11 @@ an explicit Wall repair appearance, just as redrawn boundaries do.
   native climb allowance and room limits before one undoable creation. Choose
   actual template wall styles and lighting; Escape cancels without saving a
   partial flight. Build & play verifies clearance and joins in the game.
-- Open any shipped map, a ZIP containing game levels, a saved `.ab3d` project,
-  or the three `twolev` files selected together.
+- Click **Open** and select the original Amiga level disk (Disk 2) as an
+  `.adf` or a ZIP containing the disk images. Choose the map in the level
+  picker. Standard AmigaDOS OFS and FFS floppy images are supported.
+  You can also open a ZIP of extracted levels, a saved `.ab3d` project,
+  or select the three `twolev` files together.
 - Pan/zoom the map, inspect lower and upper floors, select zones and objects,
   and search the map contents.
 - Edit static/animated zone light, teleport destinations, door/lift rules and
@@ -621,7 +624,12 @@ an explicit Wall repair appearance, just as redrawn boundaries do.
   undo/redo and is saved in project copies and browser recovery; changing views
   or the project name does not change it. Game ZIPs contain the matching
   `levels/level_a/` through `levels/level_p/` directory and installation notes.
-  Extract those ZIPs into the game's data directory. Older v1 project backups
+  Opening a shipped map, an Amiga level disk or a packed Amiga map selects
+  **Original Amiga game** under **Export target**. You can change it in Project
+  before clicking **Export level**. Amiga ZIPs contain `=SB=` packed
+  files and goes into the directory containing the original game's `levels`
+  folder. **Alien Breed HD** exports go into the port's `data` directory.
+  Older v1 project backups
   did not store a slot and open at slot 1; select the intended slot before use.
 - Choose Level exit in Project: retain the original slot exit, finish when
   entering a selected zone or newly drawn **Room**, or disable completion for
@@ -709,8 +717,11 @@ room and floor. Walls, surfaces and draw controls share that budget; Help shows
 the value used by the engine. An oversized file can still be opened and saved
 as an editable project, but building/playing it stops with the affected room,
 floor, command count and limit. This prevents the engine silently omitting the
-end of a draw stream. It does not implement the separate original-Amiga export
-profile, which remains part of the unfinished editor work.
+end of a draw stream. Original Amiga exports check the legacy loader's packed
+and unpacked file sizes, map and object points, collision indices, visible
+rooms, and controller counts. The selected slot must keep its built-in exit.
+Concave rooms that need shared draw groups must be divided into separate convex
+rooms for this target. [Original-engine export evidence](../docs/editor-export-profiles.md)
 
 Room-source snapshots also retain each imported wall's identity when corners
 move, including shared-wall splits. New saves use room-source version 2; older

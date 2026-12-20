@@ -52,7 +52,7 @@ implemented workflows do not close the broader release gates.
 | R9 | Unlimited history regression, map/3D selection, object groups, room groups and same-workspace clipboards | Remaining transforms, cross-project resources and complete keyboard/responsive coverage |
 | R10 | Editable 3D plus native engine, wall/surface/object picking, four height handles, independent normal floor/ceiling corner lighting, all ten original room presets and native point selectors 1–15, portal overlays and both-storey control-point/link overlays | Original raw-lighting-word edge cases, curve/special-surface lighting and geometry editing, exact remaining overlays and complete upper/lower acceptance |
 | R11 | Portable levels, wall assets/PNG sources and named cross-level object library | Unified configuration/dependency browser for remaining resource classes and complete object/enemy parameters |
-| R12 | Shared current-runtime graphics limit and explicit port setup files | Capability declarations, strict original-engine export profile, all original limits and incompatible-extension rejection |
+| R12 | Alien Breed HD and Original Amiga export targets, `=SB=` level and wall packaging, original loader limits, stock exits and draw-group rejection. Browser export booted in the released AGA executable | Remaining renderer arithmetic, clipping and moving-mechanism profile audit and broader native coverage |
 
 User-requested unused bump options must remain disabled. Preserving imported
 bump records is required, but re-enabling those options is not a completion gate.

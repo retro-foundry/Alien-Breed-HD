@@ -1,44 +1,53 @@
-# Original-engine export evidence
+# Original Amiga level export
 
-R12 requires a distinct original Amiga engine profile. The current browser
-preview uses the C port and cannot prove original-engine compatibility.
-This note records source contracts for that profile; the profile is not yet
-implemented or offered as a compatible export option.
+In Project, set **Export target** to **Original Amiga game** and click **Export
+level**. Install the ZIP paths relative to the directory containing the game's
+`levels` folder. The Alien Breed HD target continues to export the files used
+by the PC, DOS and browser port.
 
-## Map point indices
+## Loader contract
 
-`amiga/AB3DI.s`, `RotateLevelPts` / `pointrotlop`, reads each point ID from
-`PointsToRotatePtr` and writes a long to `Rotated + ID * 8`. The adjacent
-rotated depth occupies the other long of that entry. `Rotated` is declared
-`ds.l 2*800`, so map point IDs must be below 800. This is an index constraint,
-not a limit on how many points happen to be visible in a particular view.
+`amiga/AB3DI.s`, `PlayTheGame`, reads all three `twolev` files and calls
+`UnLHA` on each. `amiga/LoadFromDisk.s` provides the routine from
+`amiga/data/code/DeComp4.bin`. Changed files are written as `=SB=` streams
+with LH6 tables and distances. Untouched packed files retain their original
+bytes. Outer ZIP compression is only for download and installation.
 
-The file header at data offset 14 stores the last point index. The current
-editor parser computes `i16(14) + 1` and allows 2,048 map points. That parser
-limit must not be presented as proof of original Amiga compatibility. A strict
-profile must validate the generated artifact and reject out-of-range native
-point references before export, while keeping the editable project saveable.
+| File | Maximum packed bytes | Maximum unpacked bytes |
+| --- | ---: | ---: |
+| `twolev.bin` | 40,000 | 120,000 |
+| `twolev.graph.bin` | 40,000 | 50,000 |
+| `twolev.clips` | 16,000 | 40,000 |
 
-## Object and ordering buffers
+The limits come from `PlayTheGame`, `AllocLevelMemory` and `amiga/includes/AB3DI.i`.
+Wall overrides use the original sheet sizes and are also packed. `LoadWalls`
+in `amiga/WallChunk.s` reads each packed wall into the 32 KiB `WorkSpace`.
 
-`amiga/AB3DI.s` declares each player's object-distance table as `ds.w 250`.
-The C port's `src/game_state.h` declares `MAX_OBJECTS 250`; the editor already
-uses the generated object limit, including reserved source slots. Original
-runtime shot-pool expansion and collision-point indexing still need a separate
-profile audit; the source record count alone does not prove their safety.
+## Engine checks
 
-`amiga/OrderZones.s` declares `ToDrawTab`, `OrderTab`, and `FinalOrder` as
-`ds.l 400`. These are not all 400-room tables: `settodraw` uses a byte indexed
-by room ID, whereas `putinn` advances an eight-byte ordering record and writes
-sentinels. Derive each table's usable range from its writes and traversal
-before publishing a zone or visible-room threshold. Do not translate a buffer
-declaration directly into an unverified user-facing limit.
+- `assignclips` walks each room offset from `twolev.graph.bin` using the
+  room count from `twolev.bin`. It requires a complete room table.
+- `RotateLevelPts` indexes 800 rotated map-point records. `CalcPLR1InLine`
+  iterates through object points and writes to a 250-word distance table.
+- `OrderZones` uses eight-byte `OrderTab` records and reserves entry zero.
+  Its 1,600-byte allocation fits 199 visible rooms. Collision line offsets
+  are multiplied by 16 as signed words, limiting the usable index to 2047.
+- `DoorRoutine` and `LiftRoutine` each use 40 word entries, including the
+  final `999` sentinel.
+- The original game reads its exit from `ENDZONES` and compares it to the
+  room header ID. Export checks that the compiled exit still matches that
+  ID. Concave builds that require shared draw groups are rejected because
+  the original game has no `twolev.cfg` support.
 
-## Remaining profile proof
+## Verification
 
-Audit graphics command storage, clipping/scratch buffers, moving mechanisms,
-fixed-point arithmetic and packaged resources against their assembly consumers.
-Check all sixteen original levels and adversarial boundaries against those
-contracts. Export controls must identify the selected engine, give actionable
-diagnostics, and leave source and recovery intact on rejection. The existing
-current-port preview/export guards remain useful but do not complete R12.
+Unit tests check all 16 original triplets, repack edits, and verify generated
+room data, wall overrides and rejection cases. The Chromium and Firefox tests
+export a new room with its own player start. The original 68020 `UnLHA`
+routine decoded the browser-generated triplets byte-for-byte against
+`sb_unpack`. The released AGA executable ran under ENGINE9000 and rendered
+the new room at the authored player start.
+
+The browser preview runs the C port. The Amiga gameplay check covers the new
+room scenario. Full renderer arithmetic, clipping and moving-mechanism parity
+across all authored maps remains open.

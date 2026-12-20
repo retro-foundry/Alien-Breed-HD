@@ -9,6 +9,9 @@ import { restoreSourceTeleports, type SourceTeleport } from './sourceTeleports';
 import { restoreRoomAppearances, validateRoomAppearances, type RoomAppearance } from './roomAppearance';
 import { nativeWallSheets, restoreWallOverrides, wallOverrideFiles, type WallOverride } from './wallOverrides';
 import { readWallTexture } from './wallTextures';
+import { amigaLevelFiles } from './amigaExport';
+import { readAmigaLevelDisk } from './amigaDisk';
+import { isSb } from './sb';
 
 const MAX_ARCHIVE = 64 * 1024 * 1024;
 const MAX_FILE = 16 * 1024 * 1024;
@@ -19,7 +22,10 @@ const PLAYER_STARTS = 'player-starts.json';
 const OBJECT_PLACEMENTS = 'object-placements.json';
 const TELEPORTER_LINKS = 'teleporter-links.json';
 const ROOM_APPEARANCES = 'room-appearances.json';
-export interface ProjectCandidate { name: string; folder: string; files: LevelFiles; playtestSlot: number; exitZone: number | null; roomSourceSnapshot?: unknown; drawGroups?: readonly number[]; sourceStarts?: readonly SourceStart[]; sourceObjects?: readonly SourceObject[]; sourceTeleports?: readonly SourceTeleport[]; roomAppearances?: readonly RoomAppearance[]; wallOverrides?: readonly WallOverride[] }
+const isDiskImage = (name: string) => /\.adf$/i.test(name);
+const archiveEntryName = (path: string) => path.replaceAll('\\', '/').split('/').at(-1)?.toLowerCase() ?? '';
+export type ExportTarget = 'hd' | 'amiga';
+export interface ProjectCandidate { name: string; folder: string; files: LevelFiles; exportTarget: ExportTarget; playtestSlot: number; exitZone: number | null; roomSourceSnapshot?: unknown; drawGroups?: readonly number[]; sourceStarts?: readonly SourceStart[]; sourceObjects?: readonly SourceObject[]; sourceTeleports?: readonly SourceTeleport[]; roomAppearances?: readonly RoomAppearance[]; wallOverrides?: readonly WallOverride[] }
 
 export function encodeProject(document: LevelDocument): Uint8Array {
   const files = exportLevel(document);
@@ -59,7 +65,13 @@ export function encodeGameLevel(document: LevelDocument): Uint8Array {
     'INSTALL.txt': strToU8(`Alien Breed level slot ${document.playtestSlot + 1}\n\nExtract this ZIP into the game's data directory. It replaces ${folder}\nKeep a copy of the original level before replacing it.\n${document.wallOverrides ? 'This export also replaces shared includes/walls materials. Back up those original files; these sheets affect every level using them.\n' : ''}${document.exitZone === null ? '' : 'Custom exit setup requires the updated Alien Breed port; the original Amiga engine uses its built-in exit.\n'}`) }, { level: 6 });
 }
 
-function candidates(entries: Record<string, Uint8Array>, title: string): ProjectCandidate[] {
+export function encodeAmigaGameLevel(document: LevelDocument, slotExit: number): Uint8Array {
+  if (!sourceMatchesLevel(document)) throw new Error('Build the latest editable source before exporting for the original Amiga game.');
+  return zipSync({ ...amigaLevelFiles(document, slotExit),
+    'INSTALL.txt': strToU8(`Alien Breed 3D for Amiga - level slot ${document.playtestSlot + 1}\n\nBack up the files you are replacing. Extract this ZIP, keeping its paths,\ninto the directory containing the original game's levels folder. For the\nfloppy release, install the levels/ files at the same paths on the level disk.\n${document.wallOverrides?.length ? 'The includes/walls replacements go on the disk or in the installation\nthat holds the original wall files. They affect all levels using them.\n' : ''}`) }, { level: 6 });
+}
+
+function candidates(entries: Record<string, Uint8Array>, title: string, fromAmigaDisk = false): ProjectCandidate[] {
   let projectName: string | undefined;
   let projectSlot: number | undefined;
   let projectExit: number | null | undefined;
@@ -165,7 +177,7 @@ function candidates(entries: Record<string, Uint8Array>, title: string): Project
   for (const [name, bytes] of Object.entries(entries)) {
     const path = name.replaceAll('\\', '/');
     if (path.includes('\0') || path.split('/').includes('..')) throw new Error('The archive contains an unsafe file path.');
-    const base = path.split('/').at(-1)?.toLowerCase() ?? '';
+    const base = archiveEntryName(path);
     if (!LEVEL_NAMES.includes(base)) continue;
     const folder = path.slice(0, path.length - base.length);
     const group = groups.get(folder) ?? {};
@@ -181,14 +193,17 @@ function candidates(entries: Record<string, Uint8Array>, title: string): Project
     const letter = /level_([a-p])\/$/i.exec(folder)?.[1];
     const setup = files['twolev.cfg'] ? decodeLevelSetupDetails(files['twolev.cfg']) : undefined, setupExit = setup?.exitZone;
     if (projectExit !== undefined && setupExit !== undefined && projectExit !== setupExit) throw new Error('The project manifest and level setup disagree about the exit zone.');
+    // HD exports always include a setup file, even when retaining the stock exit.
+    const exportTarget = !manifest && !setup && (fromAmigaDisk || [data, graphics, clips].every(isSb)) ? 'amiga' : 'hd';
     result.push({ name: projectName ?? (letter ? `Level ${letter.toLowerCase().charCodeAt(0) - 96}` : title), folder, files: { data, graphics, clips },
+      exportTarget,
       playtestSlot: projectSlot ?? (letter ? letter.toLowerCase().charCodeAt(0) - 97 : 0), exitZone: projectExit !== undefined ? projectExit : setupExit ?? null,
       ...(setup?.drawGroups ? { drawGroups: setup.drawGroups } : {}), ...(sourceSnapshot === undefined ? {} : { roomSourceSnapshot: sourceSnapshot }),
       ...(sourceStarts === undefined ? {} : { sourceStarts }), ...(sourceObjects === undefined ? {} : { sourceObjects }),
       ...(sourceTeleports === undefined ? {} : { sourceTeleports }), ...(roomAppearances === undefined ? {} : { roomAppearances }),
       ...(wallOverrides === undefined ? {} : { wallOverrides }) });
   }
-  if (result.length === 0) throw new Error('No game level was found. Open an .ab3d project, a level ZIP, or select all three twolev files together.');
+  if (result.length === 0) throw new Error('No game level was found. Open an Amiga level disk (.adf), a level ZIP, an .ab3d project, or all three twolev files together.');
   if (entries[ROOM_SOURCE] && (!manifest || result.length !== 1)) throw new Error('Editable room source must belong to one saved project.');
   if (entries[PLAYER_STARTS] && (!manifest || result.length !== 1)) throw new Error('Editable player starts must belong to one saved project.');
   if (entries[OBJECT_PLACEMENTS] && (!manifest || result.length !== 1)) throw new Error('Editable object placements must belong to one saved project.');
@@ -197,20 +212,38 @@ function candidates(entries: Record<string, Uint8Array>, title: string): Project
   return result.sort((a, b) => a.folder.localeCompare(b.folder, undefined, { numeric: true }));
 }
 
+function diskCandidates(images: readonly [string, Uint8Array][]): ProjectCandidate[] {
+  const entries: Record<string, Uint8Array> = {};
+  for (const [name, image] of images) {
+    for (const [path, bytes] of Object.entries(readAmigaLevelDisk(image, name))) {
+      if (Object.hasOwn(entries, path)) throw new Error(`More than one disk contains ${path}. Open one set of disks at a time.`);
+      entries[path] = bytes;
+    }
+  }
+  if (Object.keys(entries).length === 0) throw new Error('No game levels were found on these Amiga disks. Select the level disk (Disk 2).');
+  return candidates(entries, 'Amiga level', true);
+}
+
 export function openArchive(bytes: Uint8Array, name: string): ProjectCandidate[] {
   if (bytes.length > MAX_ARCHIVE) throw new Error('The archive exceeds the 64 MiB import limit.');
+  const allowAdf = /\.zip$/i.test(name);
   let extracted = 0;
   let entries: Record<string, Uint8Array>;
   try {
     entries = unzipSync(bytes, { filter(file) {
-      const base = file.name.replaceAll('\\', '/').split('/').at(-1)?.toLowerCase() ?? '';
-      if (!LEVEL_NAMES.includes(base) && !/^(assets\/(walls|wall-sources)\/|includes\/walls\/)/i.test(file.name.replaceAll('\\', '/')) && file.name !== MANIFEST && file.name !== ROOM_SOURCE && file.name !== PLAYER_STARTS && file.name !== OBJECT_PLACEMENTS && file.name !== TELEPORTER_LINKS && file.name !== ROOM_APPEARANCES) return false;
+      const base = archiveEntryName(file.name);
+      if (!(allowAdf && isDiskImage(base)) && !LEVEL_NAMES.includes(base) && !/^(assets\/(walls|wall-sources)\/|includes\/walls\/)/i.test(file.name.replaceAll('\\', '/'))
+        && ![MANIFEST, ROOM_SOURCE, PLAYER_STARTS, OBJECT_PLACEMENTS, TELEPORTER_LINKS, ROOM_APPEARANCES].includes(file.name)) return false;
       if (file.originalSize > MAX_FILE || (extracted += file.originalSize) > MAX_ARCHIVE)
         throw new Error('The archive contains too much unpacked level data.');
       return true;
     } });
   } catch (error) {
     throw new Error(`Could not open ${name}: ${error instanceof Error ? error.message : 'invalid ZIP data'}`);
+  }
+  if (allowAdf && !entries[MANIFEST] && !Object.keys(entries).some(path => LEVEL_NAMES.includes(archiveEntryName(path)))) {
+    const disks = Object.entries(entries).filter(([path]) => isDiskImage(path));
+    if (disks.length) return diskCandidates(disks);
   }
   return candidates(entries, name.replace(/\.(ab3d|zip)$/i, ''));
 }
@@ -237,6 +270,16 @@ export async function readFiles(files: File[]): Promise<ProjectCandidate[]> {
     const file = files[0]!;
     if (file.size > MAX_ARCHIVE) throw new Error('The archive exceeds the 64 MiB import limit.');
     return openArchive(new Uint8Array(await file.arrayBuffer()), file.name);
+  }
+  if (files.some(file => isDiskImage(file.name))) {
+    if (!files.every(file => isDiskImage(file.name))) throw new Error('Select the Amiga disk images together, or open the other level files separately.');
+    let total = 0;
+    const images: [string, Uint8Array][] = [];
+    for (const file of files) {
+      if (file.size > MAX_FILE || (total += file.size) > MAX_ARCHIVE) throw new Error('The selected Amiga disks exceed the import size limit.');
+      images.push([file.name, new Uint8Array(await file.arrayBuffer())]);
+    }
+    return diskCandidates(images);
   }
   const entries: Record<string, Uint8Array> = {};
   for (const file of files) {

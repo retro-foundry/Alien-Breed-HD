@@ -17,6 +17,7 @@ test('saved and exported exits drive actual game completion and can be cleared',
   const saved = page.waitForEvent('download'); await page.getByRole('button', { name: 'Save project', exact: true }).click();
   const projectPath = testInfo.outputPath('spawn-exit.ab3d'); await (await saved).saveAs(projectPath);
   expect(decodeProject(new Uint8Array(await readFile(projectPath))).exitZone).toBe(spawn);
+  await page.getByRole('combobox', { name: 'Export target' }).selectOption('hd');
   const exported = page.waitForEvent('download'); await page.getByRole('button', { name: 'Export level', exact: true }).click();
   const gamePath = testInfo.outputPath('spawn-exit-game.zip'); await (await exported).saveAs(gamePath);
   expect(openArchive(new Uint8Array(await readFile(gamePath)), 'level.zip')[0]!.exitZone).toBe(spawn);

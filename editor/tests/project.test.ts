@@ -19,13 +19,14 @@ describe('portable project files', () => {
     const opened = openArchive(encodeGameLevel(openLevel('Level 1', original)), 'level.zip');
     expect(opened).toHaveLength(1);
     expect(opened[0]?.files).toEqual(original);
+    expect(opened[0]?.exportTarget).toBe('hd');
   });
   it('finds separate levels in a game release archive', () => {
     const one = originalFiles(1), two = originalFiles(2);
     const bytes = zipSync({ 'data/levels/level_a/twolev.bin': one.data, 'data/levels/level_a/twolev.graph.bin': one.graphics,
       'data/levels/level_a/twolev.clips': one.clips, 'data/levels/level_b/twolev.bin': two.data,
       'data/levels/level_b/twolev.graph.bin': two.graphics, 'data/levels/level_b/twolev.clips': two.clips });
-    expect(openArchive(bytes, 'game.zip').map(project => project.name)).toEqual(['Level 1', 'Level 2']);
+    expect(openArchive(bytes, 'game.zip').map(({ name, exportTarget }) => [name, exportTarget])).toEqual([['Level 1', 'amiga'], ['Level 2', 'amiga']]);
   });
   it('reports incomplete sets, corrupt archives and unsupported project versions', () => {
     expect(() => openArchive(new Uint8Array([1, 2, 3]), 'broken.zip')).toThrow(/Could not open/);

@@ -23,7 +23,7 @@ export function parseGameExitZones(value: unknown): readonly number[] {
 }
 
 let gameConfig: Promise<readonly number[]> | undefined;
-async function defaultExit(slot: number): Promise<number> {
+export async function originalSlotExit(slot: number): Promise<number> {
   gameConfig ??= fetch(`${import.meta.env.BASE_URL}reference/game-config.json`).then(async response => {
     if (!response.ok) throw new Error('Could not load the game configuration. Check the editor asset installation and try again.');
     return parseGameExitZones(await response.json());
@@ -41,7 +41,7 @@ export function preparePlayableLevel(source: LevelDocument): Promise<PlayableLev
     if (sourceMatchesLevel(source)) return buildPlayableLevel(source, -1);
     // Yield so controls can show the build state before the synchronous compiler.
     await new Promise(resolve => setTimeout(resolve, 0));
-    return buildPlayableLevel(source, source.roomSource.exitRoom !== undefined ? -1 : source.exitZone ?? await defaultExit(source.playtestSlot));
+    return buildPlayableLevel(source, source.roomSource.exitRoom !== undefined ? -1 : source.exitZone ?? await originalSlotExit(source.playtestSlot));
   })().catch(error => { artifacts.delete(source); throw error; });
   artifacts.set(source, promise); return promise;
 }

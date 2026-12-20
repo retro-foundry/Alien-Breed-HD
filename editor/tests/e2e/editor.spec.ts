@@ -1,8 +1,13 @@
 import { expect, test } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
-import { openArchive, decodeProject } from '../../src/model/project';
+import { openArchive, decodeProject, encodeGameLevel, encodeProject } from '../../src/model/project';
 import { openLevel } from '../../src/model/level';
+import { isSb } from '../../src/model/sb';
+import { applyCommand, setSourceStart } from '../../src/model/commands';
+import { finishRoomDraft } from '../../src/model/roomCreation';
+import { beginRoomDraft, setDraftCorners } from '../../src/model/roomSource';
+import { originalFiles } from '../helpers';
 import oracles from '../fixtures/original-levels.json' with { type: 'json' };
 
 test('a cancelled backup cannot mark edits saved when recovery storage is unavailable', async ({ page }) => {
@@ -111,6 +116,64 @@ test('real maps, editing, undo, portable saves, recovery and rejected imports', 
   await page.screenshot({ path: testInfo.outputPath('editor.png'), fullPage: true });
 });
 
+test('opening an original map selects the Original Amiga game export target', async ({ page }) => {
+  await page.goto('/?view=top');
+  const target = page.getByRole('combobox', { name: 'Export target' });
+  const input = page.getByLabel('Open level files');
+  await expect(page.locator('.project-picker strong')).toHaveText('Level 1');
+  await expect(target).toHaveValue('amiga');
+  await target.selectOption('hd');
+  await page.getByRole('combobox', { name: 'Original level' }).selectOption('2');
+  await expect(page.locator('.project-picker strong')).toHaveText('Level 2');
+  await expect(target).toHaveValue('amiga');
+
+  const packed = originalFiles(1);
+  const portLevel = encodeGameLevel(openLevel('Level 1', packed));
+  await input.setInputFiles({ name: 'hd-level.zip', mimeType: 'application/zip', buffer: Buffer.from(portLevel) });
+  await expect(page.locator('.project-picker strong')).toHaveText('Level 1');
+  await expect(target).toHaveValue('hd');
+
+  await input.setInputFiles([
+    { name: 'twolev.bin', mimeType: 'application/octet-stream', buffer: Buffer.from(packed.data) },
+    { name: 'twolev.graph.bin', mimeType: 'application/octet-stream', buffer: Buffer.from(packed.graphics) },
+    { name: 'twolev.clips', mimeType: 'application/octet-stream', buffer: Buffer.from(packed.clips) },
+  ]);
+  await expect(page.locator('.project-picker strong')).toHaveText('Imported level');
+  await expect(target).toHaveValue('amiga');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export level', exact: true }).click();
+  expect((await download).suggestedFilename()).toBe('Imported level-amiga.zip');
+});
+
+test('exports edited level files for the original Amiga game', async ({ page }, testInfo) => {
+  const original = openLevel('Amiga export check', originalFiles(1));
+  const draft = setDraftCorners(beginRoomDraft(original, original.roomSource, 0),
+    [{ x: 6000, z: 6000 }, { x: 6512, z: 6000 }, { x: 6512, z: 6512 }, { x: 6000, z: 6512 }]);
+  const room = applyCommand(original, finishRoomDraft(original, draft));
+  const source = applyCommand(room, setSourceStart(room, 1, room.roomSource.rooms.at(-1)!.id, 6256, 6256));
+  await page.goto('/?view=top');
+  await expect(page.locator('.project-picker strong')).toHaveText('Level 1');
+  await page.locator('input[type=file]').setInputFiles({ name: 'amiga-source.ab3d', mimeType: 'application/zip', buffer: Buffer.from(encodeProject(source)) });
+  await expect(page.locator('.project-picker strong')).toHaveText(source.name);
+  await page.getByRole('button', { name: /^Zone 003/ }).click();
+  const brightness = page.getByRole('spinbutton', { name: 'Brightness', exact: true });
+  await brightness.fill('23'); await brightness.press('Tab');
+  await page.getByRole('combobox', { name: 'Export target' }).selectOption('amiga');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export level', exact: true }).click();
+  const path = testInfo.outputPath('edited-amiga.zip');
+  const archive = await download;
+  expect(archive.suggestedFilename()).toBe('Amiga export check-amiga.zip');
+  await archive.saveAs(path);
+  const project = openArchive(new Uint8Array(await readFile(path)), 'edited-amiga.zip')[0]!;
+  expect(Object.values(project.files).every(isSb)).toBe(true);
+  expect(project.exitZone).toBeNull();
+  const compiled = openLevel(project.name, project.files);
+  expect(compiled.zones[3]?.brightness).toBe(23);
+  expect(compiled.starts[0]).toMatchObject({ x: 6256, z: 6256, zone: original.zones.length });
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
 test('an invalid player position reports an error without changing the map or crashing', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -156,6 +219,7 @@ test('the project target slot survives undo, saves, recovery and reopening the 3
   await page.getByRole('button', { name: 'Save project', exact: true }).click();
   const path = testInfo.outputPath('slot-nine.ab3d'); await (await saved).saveAs(path);
   expect(decodeProject(new Uint8Array(await readFile(path))).playtestSlot).toBe(8);
+  await page.getByRole('combobox', { name: 'Export target' }).selectOption('hd');
   const exported = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export level', exact: true }).click();
   const exportPath = testInfo.outputPath('slot-nine-game.zip'); await (await exported).saveAs(exportPath);
