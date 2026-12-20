@@ -14,6 +14,84 @@ static RendererPixel pixels[TEST_W * TEST_H];
 static uint16_t rendered[2][TEST_H];
 static RenderSliceContext slice;
 
+typedef struct {
+    int controllers, faces, shifted, samples;
+} LiftChecks;
+
+static void check_lift_encodings(void)
+{
+    /* The same longword can describe legacy tile 16 or packed tile 1.
+     * Exercise both representations, vertical offsets, and an existing
+     * packed controller whose phase differs from its graphic record. */
+    static const struct {
+        uint32_t base;
+        int16_t authored_tile, authored_row, tile, row;
+    } cases[] = {
+        {0x00002009, 2, 9, 2, 9},
+        {0x00020009, 2, 9, 2, 9},
+        {0x0002fff9, 2, -7, 2, -7},
+        {0x00010000, 16, 0, 16, 0},
+        {0x00010000, 1, 0, 1, 0},
+        {0x00030015, 0, 0, 3, 21},
+        {0x00000009, 0, 9, 0, 9},
+    };
+    uint8_t wall[30]={0}, lift[20]={0}, entry[10]={0};
+    uint32_t offsets[]={0,1};
+    int16_t heights[]={64};
+    LevelState level={.graphics=wall,.graphics_byte_count=sizeof wall,
+        .lift_data=lift,.num_lifts=1,.lift_wall_list=entry,
+        .lift_wall_list_offsets=offsets,.lift_wall_texture_heights=heights};
+    for (unsigned i=0;i<sizeof cases/sizeof *cases;i++) {
+        obj_sw(wall+10,cases[i].authored_tile);
+        obj_sw(wall+12,cases[i].authored_row);
+        obj_sl(entry+6,(int32_t)cases[i].base);
+        int16_t row=0,fromtile=0,height=0;
+        assert(renderer_lift_wall_texture_info_for_gfx_off(&level,0,obj_w(wall+10),&row,&fromtile,&height));
+        assert(fromtile==cases[i].tile*16 && row==cases[i].row && height==64);
+    }
+    puts("PASS: legacy and packed lift alignment, signed row offsets and ambiguous tile bases");
+}
+
+static void check_level_lifts(GameState *state,LiftChecks *checks)
+{
+    LevelState *level=&state->level;
+    if (!level->num_lifts) return;
+    unsigned count=level->lift_wall_list_offsets[level->num_lifts];
+    uint32_t *authored=calloc(count,sizeof *authored);
+    assert(authored || !count);
+    for (unsigned j=0;j<count;j++) {
+        uint32_t off=(uint32_t)obj_l(level->lift_wall_list+j*10+2);
+        authored[j]=(uint32_t)obj_l(level->graphics+off+10);
+        if (authored[j]>>16) checks->shifted++;
+    }
+    for (int step=0;step<4;step++) {
+        for (int li=0;li<level->num_lifts;li++) {
+            uint8_t *lift=level->lift_data+li*20;
+            int32_t top=obj_l(lift+10),bottom=obj_l(lift+14);
+            if (step) obj_sl(lift+4,bottom+(int32_t)(((int64_t)top-bottom)*(step-1)/2));
+        }
+        objects_apply_moving_positions(state);
+        for (int li=0;li<level->num_lifts;li++) {
+            for (unsigned j=level->lift_wall_list_offsets[li];j<level->lift_wall_list_offsets[li+1];j++) {
+                uint32_t off=(uint32_t)obj_l(level->lift_wall_list+j*10+2);
+                const uint8_t *wall=level->graphics+off;
+                int16_t row=0,fromtile=0,height=0;
+                assert(renderer_lift_wall_texture_info_for_gfx_off(level,off,obj_w(wall+10),&row,&fromtile,&height));
+                int16_t expected_tile=(int16_t)(authored[j]>>16);
+                int16_t expected_row=(int16_t)authored[j];
+                assert((uint32_t)obj_l(wall+10)==authored[j]);
+                assert(fromtile==expected_tile*16 && (row&wall[16])==(expected_row&wall[16]));
+                assert(obj_l(wall+20)==obj_l(level->lift_data+li*20+4));
+                assert(height==level->lift_wall_texture_heights[j]);
+                checks->samples++;
+            }
+        }
+    }
+    checks->controllers+=level->num_lifts;
+    checks->faces+=count;
+    free(authored);
+}
+
 static void raster_door(const LevelState *level, uint32_t offset, int32_t camera_y)
 {
     const uint8_t *wall = level->graphics + offset;
@@ -37,7 +115,7 @@ static void raster_door(const LevelState *level, uint32_t offset, int32_t camera
     }
 }
 
-static int check_level(int map, int *doors, int *faces)
+static int check_level(int map, int *doors, int *faces, LiftChecks *lifts)
 {
     static GameState state;
     memset(&state, 0, sizeof(state));
@@ -99,6 +177,7 @@ static int check_level(int map, int *doors, int *faces)
             }
         }
     }
+    check_level_lifts(&state,lifts);
     *doors += level->num_doors;
     *faces += level->door_wall_list_offsets[level->num_doors];
     return samples;
@@ -111,12 +190,17 @@ int main(void)
     g_renderer.buffer = tags; g_renderer.cw_buffer = pixels;
     for (unsigned i = 0; i < sizeof(palette) / 2; i++) obj_sw(palette + i * 2, (i % 32) + 1);
     int doors = 0, faces = 0, samples = 0;
+    LiftChecks lifts={0};
+    check_lift_encodings();
     for (int map = 0; map < 16; map++) {
-        int result = check_level(map, &doors, &faces);
+        int result = check_level(map, &doors, &faces, &lifts);
         if (result < 0) return 1;
         samples += result;
     }
     assert(doors == 123 && faces == 245);
+    assert(lifts.controllers==61 && lifts.faces==179 && lifts.shifted==7);
     printf("PASS: %d rendered texel samples, %d doors / %d faces across all 16 levels: closed alignment and opening/closing material motion\n", samples, doors, faces);
+    printf("PASS: %d lift phase samples, %d lifts / %d faces across all 16 levels, %d nonzero authored tile offsets\n",
+           lifts.samples,lifts.controllers,lifts.faces,lifts.shifted);
     return 0;
 }

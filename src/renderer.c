@@ -17458,6 +17458,7 @@ static int renderer_door_wall_texture_info_for_gfx_off(const LevelState *level,
 
 static int renderer_lift_wall_texture_info_for_gfx_off(const LevelState *level,
                                                        uint32_t gfx_off,
+                                                       int16_t authored_tile,
                                                        int16_t *out_totalyoff,
                                                        int16_t *out_fromtile,
                                                        int16_t *out_wall_height_for_tex)
@@ -17476,8 +17477,19 @@ static int renderer_lift_wall_texture_info_for_gfx_off(const LevelState *level,
         level->num_lifts,NULL,gfx_off,&j)<0)return 0;
     const uint8_t *ent=level->lift_wall_list+(size_t)j*10u;
     uint32_t packed=(uint32_t)rd32(ent+6);
-    *out_fromtile=(int16_t)((int32_t)(int16_t)(packed>>16)*16);
-    *out_totalyoff=(int16_t)(packed&0xffffu);
+    int16_t tile=(int16_t)(packed>>16);
+    int16_t row=(int16_t)packed;
+    /* The original AMOS compiler writes tile*4096 for lifts and doors.
+     * Existing HD editor exports can use a packed tile/row pair for lifts.
+     * Lift movement retains the authored graphic tile, which identifies
+     * the legacy byte-base encoding without changing those packed exports. */
+    uint32_t legacy_tile=packed>>12;
+    if(legacy_tile==(uint16_t)authored_tile) {
+        tile=(int16_t)legacy_tile;
+        row=(int16_t)(packed&0x0fffu);
+    }
+    *out_fromtile=(int16_t)((int32_t)tile*16);
+    *out_totalyoff=row;
     if(out_wall_height_for_tex && level->lift_wall_texture_heights) {
         int16_t h=level->lift_wall_texture_heights[j];
         if(h>0)*out_wall_height_for_tex=h;
@@ -18722,7 +18734,8 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
             int16_t leftend  = rd16(ptr + 4);   /* strip start */
             int16_t rightend = rd16(ptr + 6);   /* strip end */
             /* ASM line 1770-1772: fromtile = (ptr+8) << 4 */
-            int16_t fromtile = rd16(ptr + 8) << 4; /* horiz texture offset */
+            int16_t tile_word = rd16(ptr + 8);
+            int16_t fromtile = (int16_t)((int32_t)tile_word * 16); /* horiz texture offset */
             int16_t totalyoff = rd16(ptr + 10); /* vertical texture offset */
             uint8_t  valand    = ptr[14];             /* vert AND mask */
             uint8_t  valshift  = ptr[15];             /* vert shift */
@@ -18860,7 +18873,7 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
                     int16_t lift_totalyoff = 0;
                     int16_t lift_fromtile = 0;
                     int16_t lift_wall_height_for_tex = 0;
-                    if (renderer_lift_wall_texture_info_for_gfx_off(level, wall_gfx_off,
+                    if (renderer_lift_wall_texture_info_for_gfx_off(level, wall_gfx_off, tile_word,
                                                                      &lift_totalyoff,
                                                                      &lift_fromtile,
                                                                      &lift_wall_height_for_tex)) {

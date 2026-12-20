@@ -387,6 +387,22 @@ is pixel-identical. The rendered checks also pass with native RGB565
 pixels. The full feedback suite, Windows Release build and single-threaded
 Emscripten Release build pass.
 
+## Lift texture alignment across all levels
+
+The archived AMOS compiler (`amiga/archive/amos/leveld.asc`) writes the same
+4096-byte tile base for door and lift wall lists. The lift renderer had been
+reading the base as a pair of packed tile and row words, losing seven authored
+horizontal offsets across levels A, F and I. In level A, lift zone 29 uses
+tile 2 (column 32) with a legacy base of `0x2000`.
+
+The retained graphic tile now identifies matching legacy bases. Existing
+HD-editor exports retain their packed tile and row offsets, including signed
+row phases. `tests/feedback_door_render.c` checks both encodings and 716
+alignment samples through the movement of all 61 lifts and 179 lift faces,
+including the seven nonzero tiles. The existing 8,085 door record samples
+and 23,514 rendered door texel samples also pass. Both DOS renderers and both
+Amiga CPU builds compile successfully.
+
 ## Level 8 robot movement, attacks and death
 
 The follow-up report is addressed in the shared robot handler, using
