@@ -346,7 +346,6 @@ void renderer_clear(uint8_t color);
 void renderer_clear_frame_history(void);
 #ifdef AB3D_AMIGA
 void renderer_amiga_invalidate_scene_cache(void);
-bool renderer_amiga_water_visible(const GameState *state);
 void renderer_amiga_prepare_gameplay(void);
 void renderer_amiga_prepare_water_blends(const LevelState *level);
 void renderer_amiga_prepare_gun_frames(void);

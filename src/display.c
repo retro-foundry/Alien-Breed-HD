@@ -5930,8 +5930,7 @@ static void display_draw_display_impl(GameState *state)
     RendererPixel *fast_world=g_renderer.cw_buffer;
     bool direct=false;
     uint64_t history_start=amiga_coarse_profile?SDL_GetPerformanceCounter():0;
-    if(amiga_direct_rtg && (amiga_direct_water_raster || !renderer_amiga_water_visible(state)) &&
-       display_amiga_canvas_eligible(state,g_renderer.width,g_renderer.height)) {
+    if(amiga_direct_rtg && display_amiga_canvas_eligible(state,g_renderer.width,g_renderer.height)) {
         bool previous=amiga_render_history_valid(g_window);
         uint16_t *page=amiga_lock_render_page(g_window,fast_world);
         if(page) {

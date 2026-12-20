@@ -43,7 +43,7 @@ struct Device *TimerBase;
 SDL_Window *amiga_window;
 static SDL_Window *amiga_game_window;
 bool amiga_direct_rtg=true;
-bool amiga_direct_water_raster=true;
+static int direct_rtg_override=-1;
 static int water_refraction_override=-1;
 static struct MsgPort *clock_port;
 static struct timerequest *clock_request;
@@ -116,16 +116,10 @@ static unsigned blast_trace_count;
 
 void amiga_parse_args(int argc, char **argv)
 {
-    /* Emu68 supplies devicetree.resource, which is also required by its
-     * VideoCore RTG driver. Emu68 1.0.x discards all translated code on an
-     * instruction cache flush, making the generated wall sampler costly. */
-    if (OpenResource("devicetree.resource")) {
+    /* Emu68 1.0.x discards translated code on an instruction cache flush,
+     * making the generated wall sampler costly on these accelerators. */
+    if (OpenResource("devicetree.resource"))
         amiga_generated_wall_code = false;
-        /* Emu68 maps the VideoCore framebuffer write-through. Water
-         * reads and rewrites existing pixels, so keep that work cached
-         * in Fast RAM and upload the finished frame sequentially. */
-        amiga_direct_water_raster = false;
-    }
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) request_width = atoi(argv[++i]);
         else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) request_height = atoi(argv[++i]);
@@ -165,11 +159,8 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--fps-log") == 0) amiga_fps_log = true;
         else if (strcmp(argv[i], "--p96-copy") == 0) p96_copy = true;
         else if (strcmp(argv[i], "--cgx-copy") == 0) p96_copy = false;
-        else if (strcmp(argv[i], "--direct-rtg") == 0) {
-            amiga_direct_rtg = true;
-            amiga_direct_water_raster = true;
-        }
-        else if (strcmp(argv[i], "--fast-ram-raster") == 0) amiga_direct_rtg = false;
+        else if (strcmp(argv[i], "--direct-rtg") == 0) direct_rtg_override = 1;
+        else if (strcmp(argv[i], "--fast-ram-raster") == 0) direct_rtg_override = 0;
     }
 }
 
@@ -579,7 +570,7 @@ int SDL_Init(Uint32 flags)
         if (!IntuitionBase) IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 39);
         if (!GfxBase) GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39);
         if (!CyberGfxBase) CyberGfxBase = OpenLibrary("cybergraphics.library", 40);
-        if (p96_copy && !P96Base) P96Base = OpenLibrary("Picasso96API.library", 2);
+        if (!P96Base) P96Base = OpenLibrary("Picasso96API.library", 2);
         if (!IntuitionBase) return SDL_SetError("Cannot open intuition.library v39. AmigaOS 3.x is required.");
         if (!GfxBase) return SDL_SetError("Cannot open graphics.library v39. AmigaOS 3.x is required.");
         if (!CyberGfxBase) return SDL_SetError("Cannot open cybergraphics.library v40. Install a working Picasso96/CyberGraphX RTG driver.");
@@ -687,6 +678,19 @@ int amiga_select_mode(int *width, int *height)
     *height = GetCyberIDAttr(CYBRIDATTR_HEIGHT, screen_mode);
     printf("[RTG] Selected %dx%d, depth %lu (%lu-bit storage)\n", *width,*height,
            GetCyberIDAttr(CYBRIDATTR_DEPTH,screen_mode),8*GetCyberIDAttr(CYBRIDATTR_BPPIX,screen_mode));
+    /* Query the selected board, since an Emu68 system can also use another
+     * RTG card. VideoCore's write-through framebuffer favours sequential
+     * uploads of complete frames composed in cached Fast RAM. */
+    const char *board = NULL;
+    if (P96Base && p96GetModeIDAttr(screen_mode,P96IDA_ISP96)) {
+        ULONG name = p96GetModeIDAttr(screen_mode,P96IDA_BOARDNAME);
+        if (name && name != ~0UL) board = (const char *)(uintptr_t)name;
+    }
+    bool videocore = board && strcmp(board,"VideoCore") == 0;
+    amiga_direct_rtg = direct_rtg_override < 0 ? !videocore : direct_rtg_override != 0;
+    printf("[RTG] Board: %s, rendering: %s%s\n", board?board:"unknown",
+        amiga_direct_rtg?"direct RTG when available":"Fast RAM with frame upload",
+        direct_rtg_override<0?"":" (command-line override)");
     return 1;
 }
 
@@ -974,7 +978,7 @@ void amiga_discard_render_history(void)
  * previous display page using the RTG driver's bitmap blitter. */
 uint16_t *amiga_lock_render_page(SDL_Window *w,const uint16_t *history)
 {
-    if(!w || !w->flip_port || w->render_lock)return NULL;
+    if(!amiga_direct_rtg || !w || !w->flip_port || w->render_lock)return NULL;
     finish_flip(w,FLIP_SAFE);
     struct BitMap *back=w->pages[w->front^1]->sb_BitMap;
     if(!GetCyberMapAttr(back,CYBRMATTR_ISCYBERGFX) ||
@@ -1042,7 +1046,7 @@ void amiga_show_pixels(SDL_Window *w,const uint16_t *pixels)
         target.BitMap=w->pages[w->front^1]->sb_BitMap;
     } else target.BitMap=w->screen->RastPort.BitMap;
     uint64_t begin_copy=measure?SDL_GetPerformanceCounter():0;
-    if (P96Base && p96GetBitMapAttr(target.BitMap,P96BMA_ISP96)) {
+    if (p96_copy && P96Base && p96GetBitMapAttr(target.BitMap,P96BMA_ISP96)) {
         struct RenderInfo source={ (APTR)pixels, (WORD)(w->width*2), 0, RGBFB_R5G6B5PC };
         p96WritePixelArray(&source,0,0,&target,0,0,w->width,w->height);
     } else {

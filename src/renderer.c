@@ -3166,22 +3166,8 @@ static uint8_t amiga_water_u_phase[256];
 static unsigned amiga_water_u_offset=UINT_MAX;
 static RendererPixel *amiga_water_verify_pixels;
 static unsigned amiga_water_verify_capacity,amiga_water_verified;
-static bool amiga_water_drawn;
 static unsigned amiga_water_spans,amiga_water_pixels,amiga_water_wide_rows;
 static unsigned amiga_floor_poly_rejects;
-
-bool renderer_amiga_water_visible(const GameState *state)
-{
-    /* Use the previous rendered water coverage as well as the current
-     * room's plane, so a drop into a pool switches before the first
-     * submerged frame. A dry room looking into water is caught by the
-     * rendered spans. */
-    if(amiga_water_drawn || g_renderer.last_fill_screen_water!=0)return true;
-    if(!state)return false;
-    const PlayerState *view=state->mode==MODE_SLAVE?&state->plr2:&state->plr1;
-    ZoneInfo room;
-    return level_get_zone_info(&state->level,view->zone,&room)==0 && room.water_y<room.floor_y;
-}
 
 static void renderer_amiga_prepare_water_colors(void)
 {
@@ -10309,7 +10295,6 @@ static inline void renderer_native_draw_water_row(RenderSliceContext *ctx,const 
         const RendererPixel *bg0=row0+first;
         const RendererPixel *bg1=row1?row1+first:NULL;
 #ifdef AB3D_AMIGA
-        amiga_water_drawn=true;
         if(amiga_coarse_profile) {
             ++amiga_water_spans;
             amiga_water_pixels+=count;
@@ -10594,9 +10579,6 @@ static void renderer_draw_floor_span_ctx(RenderSliceContext *ctx,
     }
 
     const int span_len = xr - xl + 1;
-#ifdef AB3D_AMIGA
-    if(is_water)amiga_water_drawn=true;
-#endif
     if (ctx && ctx->profile_collect_stats) {
         ctx->workload_stats.floor_spans++;
         ctx->workload_stats.floor_pixels += (uint64_t)span_len;
@@ -17522,7 +17504,6 @@ static void renderer_reset_level_sky_cache_internal(void)
     amiga_water_verify_capacity=amiga_water_verified=0;
     ab3d_aligned_free(amiga_water_blends);amiga_water_blends=NULL;
     ab3d_aligned_free(amiga_water_single_lookup);amiga_water_single_lookup=NULL;
-    amiga_water_drawn=false;
     amiga_motion_zone_door_data=amiga_motion_zone_lift_data=NULL;
     memset(amiga_motion_door_zones,0,sizeof amiga_motion_door_zones);
     memset(amiga_motion_lift_zones,0,sizeof amiga_motion_lift_zones);
@@ -21052,9 +21033,6 @@ static void renderer_draw_display_impl(GameState *state)
 }
 
 void renderer_draw_display(GameState *state) {
-#ifdef AB3D_AMIGA
-    amiga_water_drawn=false;
-#endif
 #ifdef AB3D_DOS
     dos_profile_begin(DOS_RENDER);
 #endif

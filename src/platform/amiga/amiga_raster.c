@@ -1198,7 +1198,7 @@ void amiga_raster_prepare_gameplay_caches(void)
     printf("[RTG] Gameplay caches: %u wall row maps, %u shaded columns, generated wall code %s\n",
         row_offsets?map_slots:0,shade_colors?shade_slots:0,wall_code?"enabled":"disabled");
     printf("[RTG] Water rendering: %s\n",
-        amiga_direct_rtg && amiga_direct_water_raster?"direct RTG when available":"Fast RAM");
+        amiga_direct_rtg?"direct RTG when available":"Fast RAM");
 }
 
 static void report_floor_cache(void)

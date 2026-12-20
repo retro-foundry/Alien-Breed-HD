@@ -30,7 +30,6 @@ extern bool amiga_verify_water_filter;
 extern bool amiga_fps_log;
 extern bool amiga_no_audio;
 extern bool amiga_direct_rtg;
-extern bool amiga_direct_water_raster;
 extern bool amiga_coarse_profile;
 extern bool amiga_static_scene_cache;
 extern bool amiga_generated_wall_code;

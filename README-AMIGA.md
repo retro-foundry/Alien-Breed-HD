@@ -3,8 +3,10 @@
 The native Amiga build uses the original levels, textures, sprites, weapon
 graphics, sound effects and title artwork. The renderer stores textures and
 its working data in accelerator Fast RAM. On compatible linear RGB565 PC
-screens it draws directly into the hidden RTG bitmap and flips it when complete.
-Other formats use a Fast RAM framebuffer and Picasso96 or CyberGraphX uploads.
+screens, other RTG boards can draw directly into the hidden bitmap and flip it
+when complete. VideoCore renders the entire scene and overlays in Fast RAM,
+then uploads the completed frame. Other formats use the same Fast RAM
+framebuffer and Picasso96 or CyberGraphX uploads.
 Paula plays up to four original signed 8-bit sound effects from Chip RAM via
 `audio.device` at period 443. The package includes stereo PCM recordings of the
 original tracker modules, also played through Paula. Music is loaded in
@@ -63,11 +65,22 @@ of the first level. Add `--turn` to rotate at the starting position. Use
 `--benchmark 360 --level 1 --walk --turn` to walk forward for 3.6 seconds,
 then rotate in the next part of the level. `--profile-coarse` also reports
 rendering, presentation, and actual FPS samples during normal gameplay.
-Both profiling options add timing overhead. Omit them when measuring FPS. `--fast-ram-raster` forces drawing in Fast RAM
-when using an RTG board whose video memory is slower for CPU rendering.
-On PiStorm/Emu68, the game automatically renders water-visible frames in Fast
-RAM, then uploads the finished frame to RTG. `--direct-rtg` forces direct
-RTG drawing when available, including water, for performance comparisons.
+Both profiling options add timing overhead. Omit them when measuring FPS.
+The game automatically selects Fast RAM rendering when the selected Picasso96
+board is VideoCore. World pixels, water, sprites, HUD and damage flashes are
+composed in the existing Fast RAM framebuffers, followed by a complete RTG
+upload at the selected resolution. The startup log identifies the board and
+rendering path. The `--fast-ram-raster` argument selects this path on other RTG
+boards. `--direct-rtg` enables direct drawing when the selected bitmap supports
+it, for performance comparisons.
+
+The December 2026 verification used the UAE RTG board in WinUAE with a test
+VideoCore board-name query and Emu68 resource marker. At 640x480, the 68020
+build uploaded all 144 gameplay frames, including damage flashes, and the
+68060 build uploaded all 180 frames of a Level C water drop. With the UAE
+board name, the 68060 build drew all 48 test frames directly at 640x480, and
+the 68020 build drew all 48 directly at 320x240 with the Emu68 resource marker.
+Actual VideoCore throughput still needs PiStorm hardware measurements.
 
 On PiStorm and other Emu68 systems exposing `devicetree.resource`, the
 game automatically uses its static wall sampling routines. This avoids
@@ -103,8 +116,10 @@ select the respective effect for benchmark comparisons.
 In a 240-frame Level C pool drop and turn at 640x480, with `--fixed-ticks`,
 cycle-timed 50 MHz 68060 WinUAE, 40 MB Fast RAM, 16-bit RTG and audio
 disabled, the further rendering optimizations gave these results. The
-test installed a `devicetree.resource` marker to exercise the same
-static wall sampling and Fast RAM presentation paths as Emu68.
+test installed a `devicetree.resource` marker to exercise static wall
+sampling and the earlier Emu68 water-visible Fast RAM presentation policy.
+Use `--fast-ram-raster` on WinUAE's UAE RTG board to select Fast RAM
+presentation with the current board-specific policy.
 
 | Measurement | Previous build | Updated build |
 | --- | ---: | ---: |
