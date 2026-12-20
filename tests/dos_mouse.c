@@ -7,6 +7,7 @@
 #include <dpmi.h>
 
 GameState g_state;
+bool renderer_smooth_water = false;
 void display_handle_resize(void) {}
 void audio_dos_pump(void) {}
 void dos_profile_begin(int bucket) { (void)bucket; }

@@ -1150,8 +1150,6 @@ static void player_mouse_control(PlayerState *plr, const uint8_t *key_map,
  * Mouse left button or fire key fires weapon.
  * Shift to run.
  * ----------------------------------------------------------------------- */
-#define MOUSE_AXIS_X 0
-#define MOUSE_AXIS_Y 1
 #define MOUSE_TURN_SCALE 4  /* AB3D2 c/system.c Sys_ReadMouse: Vis_AngPos_w += diffX << 2 */
 
 static int16_t player_clamp_mouse_look(int32_t look_y)
@@ -1311,54 +1309,6 @@ static int player_input_index(const GameState *state, const PlayerState *plr)
     return (state && plr == &state->plr2) ? 1 : 0;
 }
 
-static int player_mouse_present_extent(int axis)
-{
-#ifdef AB3D_DOS
-    /* DOS SDL delivers raw INT 33h/0Bh mickeys, like AB3D2 Sys_ReadMouse
-     * hardware counts. They are independent of the VGA view size, so must
-     * not receive the desktop window-pixel-to-reference amplification. */
-    return (axis == MOUSE_AXIS_X) ? RENDER_DEFAULT_WIDTH : RENDER_DEFAULT_HEIGHT;
-#else
-    int present = (axis == MOUSE_AXIS_X) ? g_renderer.present_width : g_renderer.present_height;
-    if (present <= 0) {
-        present = (axis == MOUSE_AXIS_X) ? renderer_get_width() : renderer_get_height();
-    }
-    if (present <= 0) {
-        present = (axis == MOUSE_AXIS_X) ? RENDER_DEFAULT_WIDTH : RENDER_DEFAULT_HEIGHT;
-    }
-    return present;
-#endif
-}
-
-static int16_t player_mouse_delta_to_reference(const GameState *state,
-                                               const PlayerState *plr,
-                                               int axis,
-                                               int16_t delta)
-{
-    static int32_t remainders[2][2];
-    int idx = player_input_index(state, plr);
-    int reference = (axis == MOUSE_AXIS_X) ? RENDER_DEFAULT_WIDTH : RENDER_DEFAULT_HEIGHT;
-    int present = player_mouse_present_extent(axis);
-
-    if (delta == 0) {
-        if (abs(remainders[idx][axis]) >= present) {
-            remainders[idx][axis] %= present;
-        }
-        return 0;
-    }
-
-    /* SDL reports relative movement in presented-window pixels. AB3D2 consumes
-     * mouse deltas in its own low-resolution view space, so preserve the source
-     * cadence by first converting into the current letterboxed render extent. */
-    int64_t scaled = (int64_t)delta * (int64_t)reference + remainders[idx][axis];
-    int64_t ref_delta = scaled / present;
-    remainders[idx][axis] = (int32_t)(scaled % present);
-
-    if (ref_delta > INT16_MAX) ref_delta = INT16_MAX;
-    if (ref_delta < INT16_MIN) ref_delta = INT16_MIN;
-    return (int16_t)ref_delta;
-}
-
 static int16_t *player_sim_aim_speed_ptr(GameState *state, const PlayerState *plr)
 {
     if (!state || !plr) return NULL;
@@ -1447,14 +1397,10 @@ static void player_mouse_kbd_control(PlayerState *plr, const uint8_t *key_map,
     MouseState mouse;
     input_read_mouse(&mouse);
 
-    int16_t ref_mouse_dx = player_mouse_delta_to_reference(state, plr, MOUSE_AXIS_X, mouse.dx);
-    int16_t ref_mouse_dy = (state && state->cfg_mouse_look)
-        ? player_mouse_delta_to_reference(state, plr, MOUSE_AXIS_Y, mouse.dy)
-        : 0;
-
     /* AB3D2 modules/player.s uses source-space Sys_MouseY to update STOPOFFSET,
-     * then the renderer shifts its projection center. */
-    player_apply_mouse_look(plr, state, ref_mouse_dy);
+     * then the renderer shifts its projection center. The input layer delivers
+     * relative counts with no viewport-dependent gain. */
+    player_apply_mouse_look(plr, state, mouse.dy);
 
     int16_t move_speed = WALK_SPEED;
 
@@ -1475,7 +1421,7 @@ static void player_mouse_kbd_control(PlayerState *plr, const uint8_t *key_map,
     /* ---- Turning from mouse X ---- */
     /* input.c accumulates relative deltas between 50 Hz logic ticks. */
     int16_t angpos = plr->s_angpos;
-    angpos += (int16_t)(ref_mouse_dx * MOUSE_TURN_SCALE);
+    angpos += (int16_t)(mouse.dx * MOUSE_TURN_SCALE);
     angpos &= ANGLE_MASK;
     plr->s_angpos = angpos;
     plr->s_sinval = sin_lookup(angpos);

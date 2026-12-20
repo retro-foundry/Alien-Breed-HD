@@ -49,8 +49,8 @@ that filter, and on exit it restores the previous system setting.
   and saved games use the shared Alien Breed HD game code. Press Escape to
   open the in-game menu. Mouse Sensitivity in Options adjusts horizontal
   turning and vertical mouse look from 10 to 400 percent in steps of 10.
-  The default 100 percent retains the original response. Left/Right changes
-  the value, and Enter or a mouse click cycles it. The setting is saved as
+  The default 100 percent uses relative mouse counts at every resolution.
+  Left/Right changes the value, and Enter or a mouse click cycles it. The setting is saved as
   `mouse_sensitivity` in `ab3d.ini`.
 - Scroll the mouse wheel to cycle through available weapons during play.
   NewMouse-compatible drivers and AmigaOS 3.2 extended mouse events are

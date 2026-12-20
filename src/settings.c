@@ -38,6 +38,7 @@ static void log_effective_settings(const GameState *state,
 #if defined(__EMSCRIPTEN__)
 #define SETTINGS_WEB_MOUSE_LOOK_KEY          "ab3d1.settings.mouse_look"
 #define SETTINGS_WEB_INVERT_MOUSE_KEY        "ab3d1.settings.mouse_look_invert_y"
+#define SETTINGS_WEB_MOUSE_SENSITIVITY_KEY   "ab3d1.settings.mouse_sensitivity"
 #define SETTINGS_WEB_SHOW_FPS_KEY            "ab3d1.settings.show_fps"
 #define SETTINGS_WEB_VOLUME_KEY              "ab3d1.settings.volume"
 #define SETTINGS_WEB_CROSSHAIR_KEY           "ab3d1.settings.crosshair"
@@ -505,6 +506,14 @@ static void settings_apply_persistent_menu_options(GameState *state)
         settings_web_local_storage_get_int(
             SETTINGS_WEB_INVERT_MOUSE_KEY,
             state->cfg_mouse_look_invert_y ? 1 : 0) != 0;
+    {
+        int sensitivity = settings_web_local_storage_get_int(
+            SETTINGS_WEB_MOUSE_SENSITIVITY_KEY, state->cfg_mouse_sensitivity);
+        if (sensitivity >= MOUSE_SENSITIVITY_PERCENT_MIN &&
+            sensitivity <= MOUSE_SENSITIVITY_PERCENT_MAX) {
+            state->cfg_mouse_sensitivity = (int16_t)sensitivity;
+        }
+    }
     state->cfg_show_fps =
         settings_web_local_storage_get_int(
             SETTINGS_WEB_SHOW_FPS_KEY,
@@ -990,6 +999,8 @@ void settings_save_menu_options(const GameState *state)
         !settings_web_local_storage_set_int(
             SETTINGS_WEB_INVERT_MOUSE_KEY,
             state->cfg_mouse_look_invert_y ? 1 : 0) ||
+        !settings_web_local_storage_set_int(
+            SETTINGS_WEB_MOUSE_SENSITIVITY_KEY, state->cfg_mouse_sensitivity) ||
         !settings_web_local_storage_set_int(
             SETTINGS_WEB_SHOW_FPS_KEY,
             state->cfg_show_fps ? 1 : 0) ||

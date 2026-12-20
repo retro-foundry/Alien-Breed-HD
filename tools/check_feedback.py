@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from dos_math import write_math_tables
 
 
 def main():
@@ -15,14 +16,19 @@ def main():
     root = Path(__file__).resolve().parent.parent
     output = root / "build" / "feedback-tests"
     output.mkdir(parents=True, exist_ok=True)
+    write_math_tables(output)
     compiler = ([sys.executable, args.emcc] if args.emcc.endswith(".py")
                 else [shutil.which(args.emcc) or args.emcc])
     node = shutil.which("node")
     if not node:
         parser.error("Node is required to execute the WebAssembly regression checks")
     cases = (
-        ("dos_mouse_scale", ["src/game_state.c", "src/game_data.c"],
+        ("mouse_scale", ["src/game_state.c", "src/game_data.c", "src/math_tables.c", "src/level.c"],
+         ["-sUSE_SDL=2"]),
+        ("dos_mouse_scale", ["src/game_state.c", "src/game_data.c", "src/math_tables.c", "src/level.c"],
          ["-DAB3D_DOS", "-sUSE_SDL=2"]),
+        ("amiga_mouse_scale", ["src/game_state.c", "src/game_data.c", "src/math_tables.c", "src/level.c"],
+         ["-DAB3D_AMIGA", "-sUSE_SDL=2"]),
         ("save_layout", [], ["-sUSE_SDL=2", "-sNODERAWFS=1"]),
         ("level_start", ["src/player.c", "src/game_state.c", "src/game_data.c",
                          "src/math_tables.c", "src/level.c", "src/sb_decompress.c", "src/logging.c"],
@@ -97,8 +103,9 @@ def main():
         if args.only and name not in args.only:
             continue
         target = output / f"{name}.js"
-        subprocess.run(compiler + [f"tests/feedback_{name}.c"] + sources +
-                       ["-Isrc", "-Ithird_party", "-O2", "-sENVIRONMENT=node", "-sEXIT_RUNTIME=1"] +
+        test_name = "mouse_scale" if name in ("dos_mouse_scale", "amiga_mouse_scale") else name
+        subprocess.run(compiler + [f"tests/feedback_{test_name}.c"] + sources +
+                       ["-Isrc", "-Ithird_party", "-I" + str(output), "-O2", "-sENVIRONMENT=node", "-sEXIT_RUNTIME=1"] +
                        flags + ["-o", str(target)], cwd=root, check=True)
         subprocess.run([node, str(target)], cwd=root, check=True)
 

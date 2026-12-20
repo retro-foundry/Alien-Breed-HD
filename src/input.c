@@ -200,10 +200,8 @@ static uint8_t g_gamepad_duck_toggle_queue = 0;
 static int16_t g_gamepad_weapon_cycle_steps = 0;
 static int16_t g_gamepad_mouse_dx = 0;
 static int16_t g_gamepad_mouse_dy = 0;
-#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
 static int g_mouse_sensitivity_remainder_x;
 static int g_mouse_sensitivity_remainder_y;
-#endif
 static int8_t g_gamepad_menu_axis_x = 0;
 static int8_t g_gamepad_menu_axis_y = 0;
 static bool g_gamepad_fire_held = false;
@@ -227,10 +225,12 @@ static int16_t input_add_i16_clamped(int16_t base, int delta)
     return (int16_t)(base + delta);
 }
 
-#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
 static int input_scale_mouse_delta(int delta, int sensitivity, int *remainder)
 {
-    if (sensitivity == MOUSE_SENSITIVITY_PERCENT_DEFAULT) return delta;
+    if (sensitivity == MOUSE_SENSITIVITY_PERCENT_DEFAULT) {
+        *remainder = 0;
+        return delta;
+    }
 
     /* An unusually large coalesced motion saturates the input accumulator
      * even at minimum sensitivity. Keep the normal hardware path 32-bit. */
@@ -244,7 +244,17 @@ static int input_scale_mouse_delta(int delta, int sensitivity, int *remainder)
     *remainder = scaled % MOUSE_SENSITIVITY_PERCENT_DEFAULT;
     return whole;
 }
-#endif
+
+/* Relative mouse counts use the same game units at every display size.
+ * Gamepad motion is already in those units and is added separately. */
+static void input_accumulate_mouse_motion(int dx, int dy)
+{
+    int sensitivity = g_state.cfg_mouse_sensitivity;
+    g_mouse.dx = input_add_i16_clamped(g_mouse.dx,
+        input_scale_mouse_delta(dx, sensitivity, &g_mouse_sensitivity_remainder_x));
+    g_mouse.dy = input_add_i16_clamped(g_mouse.dy,
+        input_scale_mouse_delta(dy, sensitivity, &g_mouse_sensitivity_remainder_y));
+}
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
@@ -252,18 +262,52 @@ EM_JS(void, input_emscripten_canvas_cursor_default, (void), {
     var c = Module['canvas'];
     if (c) c.style.cursor = 'default';
 });
-/* Browser exits pointer lock on Esc before SDL may see KEYDOWN; sync release here. */
+/* SDL's Emscripten backend scales locked movement by canvas/client size.
+ * Collect the browser's relative counts before that transform. SDL still
+ * handles pointer capture, buttons, the wheel and absolute menu coordinates. */
 EM_JS(void, input_emscripten_install_pointer_lock_listener, (void), {
     Module['ab3dPointerLockLost'] = 0;
-    document.addEventListener('pointerlockchange', function() {
-        if (!document.pointerLockElement && Module['canvas']) {
-            Module['ab3dPointerLockLost'] = 1;
+    var motion = Module['ab3dLockedMouseMotion'];
+    if (!motion) {
+        motion = Module['ab3dLockedMouseMotion'] = { x: 0, y: 0 };
+        document.addEventListener('pointerlockchange', function() {
+            motion.x = motion.y = 0;
+            if (document.pointerLockElement !== Module['canvas']) {
+                Module['ab3dPointerLockLost'] = 1;
+            }
+        });
+        document.addEventListener('mousemove', function(event) {
+            if (!Module['canvas'] || document.pointerLockElement !== Module['canvas']) return;
+            if (Number.isFinite(event.movementX)) motion.x += event.movementX;
+            if (Number.isFinite(event.movementY)) motion.y += event.movementY;
+        }, true);
+    }
+    motion.x = motion.y = 0;
+});
+EM_JS(void, input_emscripten_clear_mouse_motion, (void), {
+    var motion = Module['ab3dLockedMouseMotion'];
+    if (motion) motion.x = motion.y = 0;
+});
+EM_JS(void, input_emscripten_take_mouse_motion, (int *dx, int *dy), {
+    var motion = Module['ab3dLockedMouseMotion'];
+    var x = 0, y = 0;
+    if (motion) {
+        if (Module['canvas'] && document.pointerLockElement === Module['canvas']) {
+            x = Math.trunc(motion.x);
+            y = Math.trunc(motion.y);
+            motion.x -= x;
+            motion.y -= y;
+        } else {
+            motion.x = motion.y = 0;
         }
-    });
+    }
+    HEAP32[dx >> 2] = Math.max(-2147483648, Math.min(2147483647, x));
+    HEAP32[dy >> 2] = Math.max(-2147483648, Math.min(2147483647, y));
 });
 #else
 static void input_emscripten_canvas_cursor_default(void) { }
 static void input_emscripten_install_pointer_lock_listener(void) { }
+static void input_emscripten_clear_mouse_motion(void) { }
 #endif
 
 /* Unwind SDL's cursor hide stack (ShowCursor is reference-counted). */
@@ -540,10 +584,9 @@ static void input_apply_relative_mouse(SDL_bool want_capture, uint8_t *key_map)
         g_mouse.wheel_y = 0;
         g_mouse.dx = 0;
         g_mouse.dy = 0;
-#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
         g_mouse_sensitivity_remainder_x = 0;
         g_mouse_sensitivity_remainder_y = 0;
-#endif
+        input_emscripten_clear_mouse_motion();
         g_gamepad_mouse_dx = 0;
         g_gamepad_mouse_dy = 0;
         input_clear_key_sources();
@@ -764,19 +807,12 @@ static void input_update_impl(uint8_t *key_map, uint8_t *last_pressed)
                 g_menu_mouse.moved = true;
                 break;
             }
-            /* Only use mouse motion for look when captured */
+#if !defined(__EMSCRIPTEN__)
+            /* Browser pointer-lock motion is collected before SDL scaling. */
             if (SDL_GetRelativeMouseMode()) {
-#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
-                int sensitivity = g_state.cfg_mouse_sensitivity;
-                g_mouse.dx = input_add_i16_clamped(g_mouse.dx,
-                    input_scale_mouse_delta(ev.motion.xrel, sensitivity, &g_mouse_sensitivity_remainder_x));
-                g_mouse.dy = input_add_i16_clamped(g_mouse.dy,
-                    input_scale_mouse_delta(ev.motion.yrel, sensitivity, &g_mouse_sensitivity_remainder_y));
-#else
-                g_mouse.dx = input_add_i16_clamped(g_mouse.dx, ev.motion.xrel);
-                g_mouse.dy = input_add_i16_clamped(g_mouse.dy, ev.motion.yrel);
-#endif
+                input_accumulate_mouse_motion(ev.motion.xrel, ev.motion.yrel);
             }
+#endif
             break;
 
         case SDL_MOUSEBUTTONDOWN:
@@ -883,6 +919,15 @@ static void input_update_impl(uint8_t *key_map, uint8_t *last_pressed)
     if (g_input_capture_active && !SDL_GetRelativeMouseMode()) {
         input_apply_relative_mouse(SDL_FALSE, key_map);
     }
+#if defined(__EMSCRIPTEN__)
+    if (g_input_capture_active && SDL_GetRelativeMouseMode() && !g_menu_mouse_active) {
+        int dx, dy;
+        input_emscripten_take_mouse_motion(&dx, &dy);
+        input_accumulate_mouse_motion(dx, dy);
+    } else {
+        input_emscripten_clear_mouse_motion();
+    }
+#endif
     /* No gameplay from mouse while uncaptured (belt-and-suspenders vs stale buttons). */
     if (!SDL_GetRelativeMouseMode()) {
         g_mouse.left_button = false;

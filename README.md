@@ -7,6 +7,11 @@ The project keeps Amiga data formats and game behavior where possible, while run
 Use number keys 1–6 or the mouse wheel to select available weapons during
 gameplay.
 
+Mouse look uses relative movement with the same sensitivity at every window,
+fullscreen and rendering resolution. Open Options and adjust Mouse Sensitivity
+from 10 to 400 percent. The setting is available on all supported platforms and
+is saved in `ab3d.ini` or browser storage.
+
 ![Alien Breed HD Image](docs/alien.jpg)
 
 ---

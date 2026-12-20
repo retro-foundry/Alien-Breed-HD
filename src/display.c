@@ -3486,6 +3486,10 @@ static void emscripten_clamp_dims_aspect(int *w, int *h, int max_dim)
  * ----------------------------------------------------------------------- */
 void display_init(GameState *state)
 {
+#if !defined(AB3D_DOS) && !defined(AB3D_AMIGA)
+    /* Game look consumes relative counts, even on HiDPI displays or scaled renderers. */
+    SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SCALING, "0");
+#endif
     int base_rw = 1280;
     int base_rh = 720;
     int supersampling = 1;

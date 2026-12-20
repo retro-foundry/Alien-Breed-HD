@@ -431,7 +431,7 @@ typedef struct {
     /* Append preferences so earlier full-save GameState fields keep their offsets. */
     int16_t         cfg_run_speed; /* Percentage of original Amiga running speed. */
     int16_t         cfg_dos_screen_size; /* DOS 3D view percentage; HUD stays native. */
-    int16_t         cfg_mouse_sensitivity; /* Native mouse movement percentage. */
+    int16_t         cfg_mouse_sensitivity; /* Relative mouse movement percentage. */
 
 } GameState;
 
