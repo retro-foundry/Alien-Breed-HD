@@ -9,6 +9,8 @@ import { resolveAnimationRoom } from './animationRooms';
 import { roomHeightFields, roomSettings } from './roomHeights';
 import { roomTemplate, type StaticMechanismPose } from './staticMechanismPose';
 import { restoreWallSettings, type WallSettings } from './wallSettings';
+import { readGraphicRecord } from './graphics';
+import { doorTextureBase, liftTextureOffsets } from './movingWallAlignment';
 import { restoreSourceMovingRoom, setSourceMovingRoom } from './sourceMovingRoom';
 
 export type ImportedMechanismOwner = Exclude<MechanismOwner, { type: 'authored' }>;
@@ -59,6 +61,7 @@ export function retireMechanism(document: LevelDocument, owner: ImportedMechanis
   const matches = built.document.mechanisms.filter(control => control.kind === native.kind && resolveAnimationRoom(built.document, control.zone, native.kind === 'lift') === controlledZone);
   if (matches.length !== 1) throw new Error('Controller retirement needs one unambiguous compiled moving room.');
   const effective = matches[0]!;
+  const graphics = new BinaryReader(built.document.files.graphics, 'retired moving wall alignment');
   const phase = (graphic: number, sourceRoom: string) => {
     const entries = effective.walls.filter(wall => {
       if (!built.topology) return wall.graphic === graphic;
@@ -66,9 +69,12 @@ export function retireMechanism(document: LevelDocument, owner: ImportedMechanis
       return identity?.sourceOffset === graphic && built.topology.cells.find(cell => cell.id === identity.room)?.sourceId === sourceRoom;
     });
     if (!entries.length || entries.some(entry => entry.base !== entries[0]!.base)) throw new Error('A moving wall has missing or inconsistent compiled texture alignment.');
-    const base = entries[0]!.base >>> 0, signed = (word: number) => word << 16 >> 16;
-    return { horizontalOffset: signed(native.kind === 'door' ? base >>> 12 : base >>> 16),
-      verticalOffset: signed(native.kind === 'door' ? (base & 4095) + ((-Math.floor(height)) & 255) : base & 65535) };
+    const entry = entries[0]!;
+    const wall = readGraphicRecord(graphics, entry.graphic, built.document.points.length).wall;
+    if (!wall) throw new Error('A moving wall has lost its compiled alignment record.');
+    if (native.kind === 'lift') return liftTextureOffsets(entry.base, wall);
+    const base = doorTextureBase(entry.base, wall, effective.current), signed = (word: number) => word << 16 >> 16;
+    return { horizontalOffset: signed(base >>> 12), verticalOffset: signed((base & 4095) + ((-Math.floor(height)) & 255)) };
   };
   const rooms = document.roomSource.rooms.map((room): SourceRoom => {
     if (!owners.has(room.id)) return room;

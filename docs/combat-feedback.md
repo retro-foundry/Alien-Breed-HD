@@ -403,6 +403,38 @@ including the seven nonzero tiles. The existing 8,085 door record samples
 and 23,514 rendered door texel samples also pass. Both DOS renderers and both
 Amiga CPU builds compile successfully.
 
+## Independent authored door and lift shifts
+
+Both moving-wall routines in the original `amiga/Anims.s` write the
+controller's longword to the two graphic offset words at +10 and +12.
+The archived AMOS compiler emits the same 4096-byte tile base for both
+mechanisms. The HD renderer now preserves separately authored horizontal and
+vertical shifts in the graphics. For doors, the parser subtracts the native
+initial absolute-height scroll from the row word to recover the authored
+phase bias. The existing per-door-wall texture metadata retains this resolved
+base and the original wall identity across movement and save restoration.
+The saved-game structure and controller records retain their layout.
+
+Lift graphics retain their offset words during movement. The renderer uses
+the matching legacy or packed controller encoding and preserves explicit
+graphic shifts on either axis. When the graphic carries its default values,
+explicit controller-only offsets remain supported. The editor synchronizes
+both records for explicit resets, decodes inherited lift tiles when editing
+only the row, and retains source alignment during controller retirement.
+
+`tests/feedback_door_render.c` renders 231 additional texel samples from
+edited level A faces, including separate horizontal and vertical edits,
+signed rows, and live door graphics restored from older saves. Dedicated
+encoding cases cover legacy and packed bases. It also checks all 23,514
+original door texel samples and 716
+original lift phases. The rendered checks pass in ARGB and native RGB565,
+and the historical v7, v8 and v9 save-layout regressions pass. Targeted
+editor tests cover both axes, copied mechanisms and retirement across all
+16 original levels. Both Amiga CPU builds and both DOS renderers compile,
+and the 4 MB DOS runtime checks pass at 320x240 and 320x200. WinUAE at
+cycle-timed 50 MHz 68060 and 640x480 16-bit RTG renders the edited level A
+test copy, verifying 975 native wall strips across 20 frames.
+
 ## Level 8 robot movement, attacks and death
 
 The follow-up report is addressed in the shared robot handler, using

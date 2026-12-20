@@ -5051,15 +5051,17 @@ static uint32_t door_wall_texture_words(uint32_t legacy_base, int32_t door_pos)
 /* Pure Anims.s DoorRoutine/LiftRoutine geometry projection. Keeping this
  * separate lets paused editor inspection show a loaded controller's position
  * without advancing timers, velocity, trigger flags, players or audio. */
-static void moving_wall_apply_position(LevelState *level, const uint8_t *entry,
+static void moving_wall_apply_position(LevelState *level, uint32_t wall_index,
                                        int32_t position, bool lift)
 {
+    const uint8_t *list = lift ? level->lift_wall_list : level->door_wall_list;
+    const uint8_t *entry = list + (size_t)wall_index * DOOR_WALL_ENT_SIZE;
     int32_t graphic = (int32_t)be32(entry + 2);
     if (graphic < 0) return;
     uint8_t *wall = level->graphics + (uint32_t)graphic;
     wbe32(wall + (lift ? 20 : 24), position);
     if (!lift) {
-        uint32_t texture = door_wall_texture_words((uint32_t)be32(entry + 6), position);
+        uint32_t texture = door_wall_texture_words(level_door_wall_texture_base(level, wall_index), position);
         wbe32(wall + 10, (int32_t)texture);
     }
     /* Lift texture references stay decoded; the renderer synthesizes their
@@ -5084,7 +5086,7 @@ void objects_apply_moving_positions(GameState *state)
             else level_set_zone_roof(level, zone, position);
             if (!walls || !offsets || !level->graphics) continue;
             for (uint32_t wall = offsets[index]; wall < offsets[index + 1]; wall++)
-                moving_wall_apply_position(level, walls + wall * DOOR_WALL_ENT_SIZE, position, lift != 0);
+                moving_wall_apply_position(level, wall, position, lift != 0);
         }
     }
 }
@@ -5229,7 +5231,7 @@ void door_routine(GameState *state)
                         triggered = true;
                     wbe16(fl + 14, clear_touch_flags ? (int16_t)0 : (int16_t)(uint16_t)0x8000);
                 }
-                moving_wall_apply_position(&state->level, ent, door_pos, false);
+                moving_wall_apply_position(&state->level, j, door_pos, false);
             }
             if (!triggered && (plr1_door_press_near || plr2_door_press_near))
                 triggered = true;
@@ -5474,7 +5476,7 @@ void lift_routine(GameState *state)
                         triggered = true;
                     wbe16(fl + 14, clear_touch_flags ? (int16_t)0 : (int16_t)(uint16_t)0x8000);
                 }
-                moving_wall_apply_position(&state->level, ent, lift_pos, true);
+                moving_wall_apply_position(&state->level, j, lift_pos, true);
             }
             if (triggered)
                 lift_vel = trigger_vel;

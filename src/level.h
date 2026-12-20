@@ -23,6 +23,21 @@
 int level_apply_setup(LevelState *level, const uint8_t *bytes, size_t length,
                       int16_t original_exit, int16_t *out_exit);
 
+/* Door alignment is derived from the original graphics at level load, so
+ * restoring live graphics and controller bytes from a save retains it. */
+static inline uint32_t level_door_wall_texture_base(const LevelState *level, uint32_t wall_index)
+{
+    const uint8_t *entry = level->door_wall_list + (size_t)wall_index * 10u;
+    uint32_t base = (uint32_t)obj_l(entry + 6);
+    if (level->door_wall_textures) {
+        const DoorWallTextureInfo *texture = &level->door_wall_textures[wall_index];
+        if (texture->aligned_base != texture->source_base && texture->source_base == base &&
+            texture->graphic == (uint32_t)obj_l(entry + 2))
+            return texture->aligned_base;
+    }
+    return base;
+}
+
 static inline int level_same_draw_room(const LevelState *level, int a, int b)
 {
     if (a < 0 || b < 0) return 0;

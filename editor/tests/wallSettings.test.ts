@@ -14,6 +14,9 @@ import { setRoomControllerCopies } from '../src/model/movingControllerCopies';
 import { importedAnimationTables } from '../src/model/animationBuild';
 import { createRoomOpening } from '../src/model/roomOpening';
 import { clearRoomWallSettings } from '../src/model/wallSettings';
+import { openLevel } from '../src/model/level';
+import { originalFiles } from './helpers';
+import { doorTextureBase, liftTextureOffsets } from '../src/model/movingWallAlignment';
 
 for (const upper of [false, true]) it(`independently edits ${upper ? 'upper' : 'lower'} face alignment and brightness, with save and Undo`, () => {
   const fixture = nativeRoomCopyFixture(upper ? twoStoreyHeightTemplate() : 0), room = fixture.copy;
@@ -109,4 +112,43 @@ it('preserves a signed legacy door base tile when editing only the row phase', (
   expect(changed.base).toBeLessThan(0); expect(changed.base >>> 12).toBe(wall.base >>> 12);
   const current = new DataView(copied.header.buffer, copied.header.byteOffset).getInt16(4) / 4;
   expect((changed.base + ((-Math.floor(current)) & 255)) & 255).toBe(9);
+});
+
+it('resolves authored shifts and preserves explicit controller-only alignment', () => {
+  expect(doorTextureBase(0, { horizontalOffset: 2, verticalOffset: 57 }, -48)).toBe(0x2009);
+  expect(doorTextureBase(0x1000, { horizontalOffset: 3, verticalOffset: 41 }, -48)).toBe(0x30f9);
+  expect(doorTextureBase(0x400b, { horizontalOffset: 0, verticalOffset: 0 }, 0)).toBe(0x400b);
+  expect(doorTextureBase(0x10f9, { horizontalOffset: 1, verticalOffset: -7 }, 0)).toBe(0x10f9);
+  expect(liftTextureOffsets(0x2009, { horizontalOffset: 2, verticalOffset: 0 })).toEqual({ horizontalOffset: 2, verticalOffset: 9 });
+  expect(liftTextureOffsets(0x2fff9, { horizontalOffset: 2, verticalOffset: 0 })).toEqual({ horizontalOffset: 2, verticalOffset: -7 });
+  expect(liftTextureOffsets(0x2000, { horizontalOffset: 4, verticalOffset: 17 })).toEqual({ horizontalOffset: 4, verticalOffset: 17 });
+  expect(liftTextureOffsets(0x2000, { horizontalOffset: 4, verticalOffset: 0 })).toEqual({ horizontalOffset: 4, verticalOffset: 0 });
+  expect(liftTextureOffsets(-4096, { horizontalOffset: -1, verticalOffset: 0 })).toEqual({ horizontalOffset: -1, verticalOffset: 0 });
+  expect(liftTextureOffsets(0x32000, { horizontalOffset: 0, verticalOffset: 0 })).toEqual({ horizontalOffset: 3, verticalOffset: 8192 });
+  expect(liftTextureOffsets(0x30015, { horizontalOffset: 0, verticalOffset: 0 })).toEqual({ horizontalOffset: 3, verticalOffset: 21 });
+});
+
+it('preserves independent axes when editing an original lift with a legacy tile base', () => {
+  const original = openLevel('Original lift alignment', originalFiles(1), 0, -1);
+  const graphic = 5746;
+  const lift = original.mechanisms.find(item => item.kind === 'lift' && item.walls.some(wall => wall.graphic === graphic))!;
+  expect(lift.walls.find(wall => wall.graphic === graphic)!.base).toBe(0x2000);
+  const zone = original.zones.find(zone => [...zone.lower, ...zone.upper].some(record => record.offset === graphic))!;
+  const room = original.roomSource.rooms.find(room => room.originZone === zone.id)!;
+  const target = { room: room.id, record: graphic, upper: zone.upper.some(record => record.offset === graphic) };
+  const custom = applyCommand(original, { label: 'Authored lift row', patches: [numberPatch(original, 'graphics', graphic + 12, 17, 2, true)] });
+  for (const { source, settings, tile, row } of [
+    { source: original, settings: { verticalOffset: -7 }, tile: 2, row: -7 },
+    { source: custom, settings: { horizontalOffset: 0 }, tile: 0, row: 17 },
+    { source: custom, settings: { verticalOffset: 0 }, tile: 2, row: 0 },
+  ]) {
+    const edited = applyCommand(source, editRoomSource(setWallSettings(source, target, settings)));
+    const built = buildPlayableLevel(edited, -1);
+    const cell = built.topology!.cells.find(cell => cell.sourceId === room.id)!;
+    const identity = built.surfaceSources!.find(item => item.room === cell.id && item.upper === target.upper && item.sourceOffset === graphic)!;
+    const wall = (target.upper ? built.document.zones[cell.id]!.upper : built.document.zones[cell.id]!.lower).find(item => item.offset === identity.offset)!.wall!;
+    const entry = built.document.mechanisms.filter(item => item.kind === 'lift').flatMap(item => item.walls).find(item => item.graphic === identity.offset)!;
+    expect(wall).toMatchObject({ horizontalOffset: tile, verticalOffset: row });
+    expect(entry.base).toBe((tile << 16) | (row & 65535));
+  }
 });

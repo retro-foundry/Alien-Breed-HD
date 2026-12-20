@@ -17391,11 +17391,11 @@ static AmigaDynamicWallMatch amiga_lift_wall_matches[AMIGA_DYNAMIC_WALL_CACHE];
 #endif
 
 static int renderer_find_dynamic_wall(const uint8_t *list,const uint32_t *offsets,
-    int count,const int16_t *required_heights,uint32_t gfx_off,uint32_t *entry)
+    int count,const DoorWallTextureInfo *door_textures,uint32_t gfx_off,uint32_t *entry)
 {
 #ifdef AB3D_AMIGA
     unsigned slot=((gfx_off>>1)^(gfx_off>>12))&(AMIGA_DYNAMIC_WALL_CACHE-1);
-    AmigaDynamicWallMatch *cache=required_heights?amiga_door_wall_matches:amiga_lift_wall_matches;
+    AmigaDynamicWallMatch *cache=door_textures?amiga_door_wall_matches:amiga_lift_wall_matches;
     AmigaDynamicWallMatch *match=&cache[slot];
     if(match->list==list && match->gfx_off==gfx_off) {
         *entry=match->entry;
@@ -17408,7 +17408,7 @@ static int renderer_find_dynamic_wall(const uint8_t *list,const uint32_t *offset
         uint32_t start=offsets[i],end=offsets[i+1];
         for(uint32_t j=start;j<end;j++) {
             if((uint32_t)rd32(list+(size_t)j*10u+2)!=gfx_off)continue;
-            if(required_heights && required_heights[j]<=0)continue;
+            if(door_textures && door_textures[j].height<=0)continue;
             owner=i;
             result=j;
             break;
@@ -17424,21 +17424,21 @@ static int renderer_find_dynamic_wall(const uint8_t *list,const uint32_t *offset
 
 static int renderer_door_wall_texture_info_for_gfx_off(const LevelState *level,
                                                        uint32_t gfx_off, uint8_t valshift,
-                                                       int32_t *out_span_fp, int32_t *out_phase_fp)
+                                                       int32_t *out_span_fp, int32_t *out_phase_fp,
+                                                       int16_t *out_fromtile)
 {
     if (out_span_fp) *out_span_fp = 0;
     if (out_phase_fp) *out_phase_fp = 0;
     if (!level || !out_span_fp || !out_phase_fp || !level->graphics || !level->door_data ||
         !level->door_wall_list || !level->door_wall_list_offsets ||
-        !level->door_wall_texture_heights || level->num_doors <= 0) {
+        !level->door_wall_textures || level->num_doors <= 0) {
         return 0;
     }
     uint32_t j;
     int di=renderer_find_dynamic_wall(level->door_wall_list,level->door_wall_list_offsets,
-        level->num_doors,level->door_wall_texture_heights,gfx_off,&j);
+        level->num_doors,level->door_wall_textures,gfx_off,&j);
     if(di<0)return 0;
-    const uint8_t *ent=level->door_wall_list+(size_t)j*10u;
-    int16_t h=level->door_wall_texture_heights[j];
+    int16_t h=level->door_wall_textures[j].height;
     /* Anims.s stores an absolute world-height phase. Anchor the UVs to
      * the moving lower edge and retain the authored closed panel scale. */
     const uint8_t *wall=level->graphics+gfx_off;
@@ -17448,17 +17448,20 @@ static int renderer_door_wall_texture_info_for_gfx_off(const LevelState *level,
     int32_t full_height=(int32_t)h*256;
     int64_t period_fp=(int64_t)renderer_wall_texture_period_height(valshift)*65536;
     int64_t span=renderer_divide_i64_i32(((int64_t)bottom-top)*period_fp,full_height);
-    int64_t base_phase=((uint32_t)rd32(ent+6)&0x0fffu)*65536LL;
+    uint32_t base=level_door_wall_texture_base(level,j);
+    int64_t base_phase=(base&0x0fffu)*65536LL;
     int64_t phase=base_phase+renderer_divide_i64_i32(((int64_t)closed-bottom)*period_fp,full_height);
     if(span>INT32_MAX)span=INT32_MAX;
     *out_span_fp=span>0?(int32_t)span:0;
     *out_phase_fp=(int32_t)(phase%period_fp);
+    if(out_fromtile)*out_fromtile=(int16_t)((int32_t)(int16_t)(base>>12)*16);
     return 1;
 }
 
 static int renderer_lift_wall_texture_info_for_gfx_off(const LevelState *level,
                                                        uint32_t gfx_off,
                                                        int16_t authored_tile,
+                                                       int16_t authored_row,
                                                        int16_t *out_totalyoff,
                                                        int16_t *out_fromtile,
                                                        int16_t *out_wall_height_for_tex)
@@ -17482,12 +17485,20 @@ static int renderer_lift_wall_texture_info_for_gfx_off(const LevelState *level,
     /* The original AMOS compiler writes tile*4096 for lifts and doors.
      * Existing HD editor exports can use a packed tile/row pair for lifts.
      * Lift movement retains the authored graphic tile, which identifies
-     * the legacy byte-base encoding without changing those packed exports. */
-    uint32_t legacy_tile=packed>>12;
-    if(legacy_tile==(uint16_t)authored_tile) {
-        tile=(int16_t)legacy_tile;
-        row=(int16_t)(packed&0x0fffu);
+     * the legacy byte-base encoding. A matching row also identifies the
+     * legacy phase when a nonzero graphic tile has been edited. */
+    int32_t legacy_tile = (int32_t)packed >> 12;
+    int16_t legacy_row = (int16_t)(packed & 0x0fffu);
+    if (legacy_tile == authored_tile || legacy_tile == (uint16_t)authored_tile ||
+        (authored_tile && authored_tile != tile && authored_row == legacy_row)) {
+        tile = (int16_t)legacy_tile;
+        row = legacy_row;
     }
+    /* The graphic retains the initial lift alignment throughout movement.
+     * An explicit wall shift takes precedence over a stale controller,
+     * while controller-only offsets remain available for unshifted words. */
+    if (authored_tile) tile = authored_tile;
+    if (authored_row) row = authored_row;
     *out_fromtile=(int16_t)((int32_t)tile*16);
     *out_totalyoff=row;
     if(out_wall_height_for_tex && level->lift_wall_texture_heights) {
@@ -18845,7 +18856,7 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
                 else if (has_door_wall_list && tex_id != SWITCHES_WALL_TEX_ID) {
                     if (renderer_door_wall_texture_info_for_gfx_off(level, wall_gfx_off,
                                                                     use_valshift,
-                                                                    &door_span_fp, &door_phase_fp)) {
+                                                                    &door_span_fp, &door_phase_fp, &fromtile)) {
                         has_door_texture_mapping = 1;
                         if (door_span_fp <= 0) skip_this_wall = 1;
                     } else if (!use_upper) {
@@ -18873,7 +18884,7 @@ static void renderer_draw_zone_ctx(RenderSliceContext *ctx, GameState *state, in
                     int16_t lift_totalyoff = 0;
                     int16_t lift_fromtile = 0;
                     int16_t lift_wall_height_for_tex = 0;
-                    if (renderer_lift_wall_texture_info_for_gfx_off(level, wall_gfx_off, tile_word,
+                    if (renderer_lift_wall_texture_info_for_gfx_off(level, wall_gfx_off, tile_word,totalyoff,
                                                                      &lift_totalyoff,
                                                                      &lift_fromtile,
                                                                      &lift_wall_height_for_tex)) {

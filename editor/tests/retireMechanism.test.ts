@@ -113,6 +113,11 @@ for (let level = 1; level <= 16; level++) it(`retires the independently owned or
     const owner = { type: 'native' as const, kind: mechanism.kind, id: mechanism.id };
     const result = applyCommand(document, editRoomSource(retireMechanism(document, owner, mechanism.current)));
     expect(buildPlayableLevel(result, -1).document.mechanisms).toHaveLength(document.mechanisms.length - 1);
+    const captured = result.roomSource.rooms.flatMap(room => (room.staticMechanisms ?? []).flatMap(pose => pose.walls));
+    for (const entry of mechanism.walls) {
+      const wall = document.zones.flatMap(zone => [...zone.lower, ...zone.upper]).find(record => record.offset === entry.graphic)!.wall!;
+      expect(captured.find(wall => wall.record === entry.graphic)).toMatchObject({ horizontalOffset: wall.horizontalOffset, verticalOffset: wall.verticalOffset });
+    }
   }
 }, 60000);
 

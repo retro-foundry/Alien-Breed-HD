@@ -161,6 +161,15 @@ typedef struct {
     bool active;
 } BlastLighting;
 
+/* Authored door span and initial alignment derived at level load. A saved
+ * animation entry can be matched against its original graphic and base. */
+typedef struct {
+    uint32_t graphic;
+    uint32_t source_base;
+    uint32_t aligned_base;
+    int16_t height;
+} DoorWallTextureInfo;
+
 typedef struct {
     uint8_t *data;               /* LEVELDATA - raw level data buffer */
     size_t   data_byte_count;    /* size of data buffer when loaded from file; 0 = unknown */
@@ -211,7 +220,7 @@ typedef struct {
      * door_wall_list_offsets[i] = first entry index for door i. */
     uint8_t         *door_wall_list;
     uint32_t        *door_wall_list_offsets; /* [num_doors+1]: start index per door (offsets[i+1]-offsets[i] = count) */
-    int16_t         *door_wall_texture_heights; /* [door_wall_list_offsets[num_doors]], authored wall span in texels */
+    DoorWallTextureInfo *door_wall_textures; /* [door_wall_list_offsets[num_doors]]; the existing texture-height pointer slot */
     int              num_doors;            /* number of door entries in door_data */
 
     /* Amiga lift wall list: same 10-byte entry layout as door wall list. */

@@ -226,6 +226,41 @@ static int parse_amiga_door_wall_list(const uint8_t **p, uint8_t *dst,
     return n;
 }
 
+/* AMOS leveld.asc writes tile*4096 into the animation list, and the
+ * door graphic's row word includes Anims.s DoorRoutine's absolute scroll.
+ * Resolve independent authored alignment before the first animation update
+ * replaces those words. Explicit controller phases survive when the graphic
+ * carries its unshifted defaults. The raw list remains available to saves. */
+static void prepare_door_wall_textures(LevelState *level)
+{
+    if (!level->door_wall_list || !level->door_wall_textures) return;
+    for (int door = 0; door < level->num_doors; ++door) {
+        int32_t initial = read_long(level->door_data + (size_t)door * 22u + 4);
+        unsigned scroll = (uint32_t)(-(initial >> 8)) & 255u;
+        uint32_t start = level->door_wall_list_offsets[door];
+        uint32_t end = level->door_wall_list_offsets[door + 1];
+        for (uint32_t j = start; j < end; ++j) {
+            const uint8_t *entry = level->door_wall_list + (size_t)j * 10u;
+            uint32_t off = (uint32_t)read_long(entry + 2);
+            uint32_t source = (uint32_t)read_long(entry + 6);
+            DoorWallTextureInfo *texture = &level->door_wall_textures[j];
+            *texture = (DoorWallTextureInfo){off, source, source,
+                amiga_dynamic_wall_texture_height(level->graphics, level->graphics_byte_count, (int32_t)off)};
+            if (off > level->graphics_byte_count || level->graphics_byte_count - off < 30u) continue;
+            const uint8_t *wall = level->graphics + off;
+            if (read_word(wall) != 0 && read_word(wall) != 13) continue;
+            uint32_t tile = source >> 12;
+            uint32_t row = source & 4095u;
+            uint16_t authored_tile = (uint16_t)read_word(wall + 10);
+            uint16_t authored_row = (uint16_t)read_word(wall + 12);
+            unsigned phase = (authored_row - scroll) & 255u;
+            if (authored_tile && authored_tile != (uint16_t)tile) tile = authored_tile;
+            if (phase && (authored_row || !(row & 255u))) row = (row & ~255u) | phase;
+            texture->aligned_base = (tile << 12) | row;
+        }
+    }
+}
+
 /* Water list after lift table terminator (Anims.s DoWaterAnims): normalize zone ids to zone indices.
  * Structure:
  *   21 entries of [top(l), bot(l), curr(l), vel(w), (zone(w), gfx_off(l))* , -1(w)] */
@@ -342,7 +377,7 @@ int level_parse(LevelState *level)
     /* Doors: Amiga format (match standalone). 999 terminator; 18-byte header + variable wall list. */
     level->door_wall_list = NULL;
     level->door_wall_list_offsets = NULL;
-    level->door_wall_texture_heights = NULL;
+    level->door_wall_textures = NULL;
     level->door_wall_list_owned = false;
     level->num_doors = 0;
     if (door_offset <= 16) {
@@ -370,10 +405,10 @@ int level_parse(LevelState *level)
                 uint8_t *buf = (uint8_t *)malloc((size_t)(nd + 1) * 22u);
                 uint8_t *wall_list = (total_walls > 0) ? (uint8_t *)malloc((size_t)total_walls * 10u) : NULL;
                 uint32_t *wall_offsets = (nd > 0) ? (uint32_t *)malloc((size_t)(nd + 1) * sizeof(uint32_t)) : NULL;
-                int16_t *wall_texture_heights = (total_walls > 0)
-                    ? (int16_t *)malloc((size_t)total_walls * sizeof(int16_t))
+                DoorWallTextureInfo *wall_textures = (total_walls > 0)
+                    ? (DoorWallTextureInfo *)calloc((size_t)total_walls,sizeof(*wall_textures))
                     : NULL;
-                if (buf && (total_walls == 0 || (wall_list && wall_offsets && wall_texture_heights))) {
+                if (buf && (total_walls == 0 || (wall_list && wall_offsets && wall_textures))) {
                     const uint8_t *s = door_src;
                     int out_idx = 0;
                     uint32_t wall_index = 0;
@@ -389,7 +424,7 @@ int level_parse(LevelState *level)
                         uint32_t door_start = wall_index;
                         int nw = parse_amiga_door_wall_list(&wall_start,
                                                             wall_list ? wall_list + wall_index * 10 : NULL,
-                                                            wall_texture_heights ? wall_texture_heights + wall_index : NULL,
+                                                            NULL,
                                                             lg, level->graphics_byte_count,
                                                             64);
                         wall_index += nw;
@@ -416,16 +451,17 @@ int level_parse(LevelState *level)
                     level->num_doors = out_idx;
                     level->door_wall_list = wall_list;
                     level->door_wall_list_offsets = wall_offsets;
-                    level->door_wall_texture_heights = wall_texture_heights;
+                    level->door_wall_textures = wall_textures;
                     level->door_wall_list_owned = true;
+                    prepare_door_wall_textures(level);
                 } else {
 #if defined(AB3D_DOS) || defined(AB3D_AMIGA)
                     ab3d_out_of_memory("level door tables", !buf ? (size_t)(nd+1)*22u :
                         !wall_list ? (size_t)total_walls*10u :
                         !wall_offsets ? (size_t)(nd+1)*sizeof(uint32_t) :
-                        (size_t)total_walls*sizeof(int16_t));
+                        (size_t)total_walls*sizeof(*wall_textures));
 #endif
-                    free(wall_texture_heights);
+                    free(wall_textures);
                     free(wall_list);
                     free(wall_offsets);
                     if (buf) free(buf);

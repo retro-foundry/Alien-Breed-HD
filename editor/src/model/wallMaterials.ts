@@ -13,6 +13,7 @@ import { encodeWallSurface, type WallSurface } from './surfaces';
 import catalog from './nativeWalls.json' with { type: 'json' };
 import { restoreBoundaryMaterials } from './boundaryMaterials';
 import { wallSettingsCurrent } from './wallSettings';
+import { doorTextureBase, liftTextureOffsets } from './movingWallAlignment';
 
 export interface WallMaterial {
   readonly record: number; readonly upper: boolean; readonly texture: number;
@@ -47,10 +48,11 @@ function validateSourceSampling(document: LevelDocument, wall: WallSurface, mate
   const column = settings?.horizontalOffset, sampling = settings?.repeat ? { ...material, horizontalMask: settings.repeat.width - 1 } : material;
   validateWallMaterialSampling(wall, sampling, column ?? wall.horizontalOffset);
   if (column !== undefined) return; // The controller base is rebuilt with this explicit tile.
-  // LiftRoutine may replace FROMTILE with the wall-list base phase.
-  for (const mechanism of activeNativeMechanisms(document)) if (mechanism.kind === 'lift')
+  // Moving walls also accept a phase supplied by their animation record.
+  for (const mechanism of activeNativeMechanisms(document))
     for (const entry of mechanism.walls) if (entry.graphic === material.record)
-      validateWallMaterialSampling(wall, sampling, entry.base >> 16);
+      validateWallMaterialSampling(wall, sampling, mechanism.kind === 'lift' ? liftTextureOffsets(entry.base, wall).horizontalOffset
+        : (doorTextureBase(entry.base, wall, mechanism.current) >>> 12) << 16 >> 16);
 }
 
 export function restoreWallMaterials(value: unknown): readonly WallMaterial[] {

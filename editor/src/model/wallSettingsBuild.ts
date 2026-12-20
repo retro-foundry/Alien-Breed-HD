@@ -10,13 +10,12 @@ import type { AnimationTables, MovingRoomAnimation } from './animationBuild';
 import { validateWallMaterialSampling } from './wallMaterials';
 import type { WallSettings } from './wallSettings';
 import { repeatWallSurface } from './wallRepeat';
+import { doorTextureBase, liftTextureOffsets } from './movingWallAlignment';
 
 const identity = (item: WallSettings) => `${item.upper}:${'record' in item ? 'record:' + item.record : 'boundary:' + item.boundary}`;
 function settingsFor(room: SourceRoom, item: GraphicsRecordInput, upper: boolean) {
-  const explicit = room.wallSettings?.find(settings => settings.upper === upper && ('record' in settings ? settings.record === item.sourceOffset
+  return room.wallSettings?.find(settings => settings.upper === upper && ('record' in settings ? settings.record === item.sourceOffset
     : item.sourceOffset === undefined && item.boundaryIndex !== undefined && room.boundaryMaterials?.edges[item.boundaryIndex] === settings.boundary));
-  const pose = room.staticMechanisms?.flatMap(pose => pose.walls).find(wall => wall.record === item.sourceOffset);
-  return pose ? { upper, ...pose, ...explicit } : explicit;
 }
 
 /** Native WallRoutine adds the signed wallbrightoff to endpoint light words.
@@ -29,7 +28,9 @@ export function buildWallSettings(document: LevelDocument, input: CellGraphics):
   for (const cell of input.topology.cells) {
     const room = document.roomSource.rooms.find(room => room.id === cell.sourceId)!, stream = streams.get(cell.id)!;
     const layer = (records: typeof stream.lower, upper: boolean) => records.map(item => {
-      const settings = settingsFor(room, item, upper);
+      const explicit = settingsFor(room, item, upper);
+      const pose = room.staticMechanisms?.flatMap(pose => pose.walls).find(wall => wall.record === item.sourceOffset);
+      const settings = pose ? { upper, ...pose, ...explicit } : explicit;
       if (!settings) return item;
       const wall = readGraphicRecord(new BinaryReader(item.bytes, 'wall alignment and brightness'), 0, input.topology.points.length).wall;
       if (!wall || wall.texture === 11) throw new Error('Wall alignment settings cannot replace switch control graphics or non-wall commands. Reset those settings.');
@@ -39,9 +40,10 @@ export function buildWallSettings(document: LevelDocument, input: CellGraphics):
         ...(fields.brightness !== undefined ? { brightness: fields.brightness } : {}),
         ...(fields.horizontalOffset !== undefined ? { horizontalOffset: fields.horizontalOffset } : {}),
         ...(fields.verticalOffset !== undefined ? { verticalOffset: fields.verticalOffset } : {}) };
-      // Brightness/row-only edits must not reject a retained legacy sheet
-      // layout. Newly chosen column offsets must fit the actual painted sheet.
-      if (fields.horizontalOffset !== undefined || settings.repeat) validateWallMaterialSampling(updated, updated);
+      // Preserve the original sampling of a retired controller. Validate
+      // changed materials, column offsets and repeat widths against the sheet.
+      const painted = pose && room.wallMaterials?.some(material => material.upper === upper && material.record === item.sourceOffset);
+      if (explicit?.horizontalOffset !== undefined || explicit?.repeat || painted) validateWallMaterialSampling(updated, updated);
       applied.add(`${room.id}:${identity(settings)}`);
       return { ...item, bytes: encodeWallSurface(updated) };
     });
@@ -67,16 +69,22 @@ export function syncWallSettingsAnimations(document: LevelDocument, graphics: Ce
     const item = (target.upper ? stream.upper : stream.lower)![target.index]!, room = document.roomSource.rooms.find(room => room.id === cell.sourceId)!;
     const settings = settingsFor(room, item, target.upper);
     if (!settings || settings.horizontalOffset === undefined && settings.verticalOffset === undefined && !settings.repeat) return wall;
+    const surface = readGraphicRecord(new BinaryReader(item.bytes, 'moving wall alignment'), 0, graphics.topology.points.length).wall;
+    if (!surface) throw new Error('A moving wall alignment lost its straight wall target.');
     const current = new BinaryReader(record.header, 'moving wall initial phase').i16(4) / 4;
-    const tile = settings.horizontalOffset ?? (kind === 'door' ? wall.base >>> 12 : wall.base >> 16);
-    const row = settings.verticalOffset === undefined ? wall.base & (kind === 'door' ? 4095 : 65535)
+    const doorBase = kind === 'door' ? doorTextureBase(wall.base, surface, current) : 0;
+    // For a horizontal-only lift edit, the original tile distinguishes a
+    // legacy base and preserves its independent row before replacing the tile.
+    const priorLiftWall = kind === 'lift' && settings.horizontalOffset !== undefined && settings.verticalOffset === undefined && item.sourceOffset !== undefined
+      ? readGraphicRecord(new BinaryReader(document.files.graphics, 'original moving wall alignment'), item.sourceOffset, document.points.length).wall : undefined;
+    const liftPhase = kind === 'lift' ? liftTextureOffsets(wall.base, priorLiftWall ?? surface) : undefined;
+    const tile = settings.horizontalOffset ?? (liftPhase ? liftPhase.horizontalOffset : doorBase >>> 12);
+    const row = settings.verticalOffset === undefined ? (liftPhase ? liftPhase.verticalOffset & 65535 : doorBase & 4095)
       : kind === 'door' ? (settings.verticalOffset + Math.floor(current)) & 255 : settings.verticalOffset & 65535;
     // DoorRoutine interprets the legacy base as uint32_t before extracting
     // its tile. Preserve that exact bit pattern when the signed file word is
     // negative and only the row is being edited.
     const base = checkedInteger(tile * (kind === 'door' ? 4096 : 65536) + row, -2147483648, 4294967295, 'Moving wall texture alignment') | 0;
-    const surface = readGraphicRecord(new BinaryReader(item.bytes, 'moving wall alignment'), 0, graphics.topology.points.length).wall;
-    if (!surface) throw new Error('A moving wall alignment lost its straight wall target.');
     if (settings.horizontalOffset !== undefined || settings.repeat) validateWallMaterialSampling(surface, surface, tile);
     return { ...wall, base };
   }) })) ?? null;

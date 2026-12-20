@@ -956,10 +956,10 @@ void io_release_level_memory(LevelState *level)
         free(level->door_wall_list);
         free(level->door_wall_list_offsets);
     }
-    free(level->door_wall_texture_heights);
+    free(level->door_wall_textures);
     level->door_wall_list = NULL;
     level->door_wall_list_offsets = NULL;
-    level->door_wall_texture_heights = NULL;
+    level->door_wall_textures = NULL;
     level->door_wall_list_owned = false;
     level->num_doors = 0;
     if (level->lift_wall_list_owned) {
