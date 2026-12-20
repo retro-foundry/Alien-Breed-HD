@@ -1,6 +1,7 @@
 /* Execute production movement math against its original division oracles. */
 #include "../src/movement.c"
 #include <assert.h>
+#include <math.h>
 #include "dos_movement_reference.h"
 
 static uint32_t touch_seed=0x82a7c4e1;

@@ -29,7 +29,7 @@ def main():
          ["-sUSE_SDL=2", "-sNODERAWFS=1"]),
         ("pixels", [], ["-DAB3D_NATIVE_RGB565"]),
         ("movement", ["src/math_tables.c", "src/level.c"], []),
-        ("wall_touch", [], []),
+        ("wall_touch", [], ["-DAB3D_DOS"]),
         ("points", ["src/math_tables.c", "src/level.c"], []),
         ("visibility", ["src/math_tables.c", "src/level.c", "src/visibility.c",
                         "src/sb_decompress.c", "src/logging.c"],
