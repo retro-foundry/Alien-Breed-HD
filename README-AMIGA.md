@@ -2,11 +2,9 @@
 
 The native Amiga build uses the original levels, textures, sprites, weapon
 graphics, sound effects and title artwork. The renderer stores textures and
-its working data in accelerator Fast RAM. On compatible linear RGB565 PC
-screens, other RTG boards can draw directly into the hidden bitmap and flip it
-when complete. VideoCore renders the entire scene and overlays in Fast RAM,
-then uploads the completed frame. Other formats use the same Fast RAM
-framebuffer and Picasso96 or CyberGraphX uploads.
+composes the complete scene and overlays in accelerator Fast RAM on every
+RTG board. It uploads the completed framebuffer sequentially through
+Picasso96 or CyberGraphX and flips the hidden bitmap when available.
 Paula plays up to four original signed 8-bit sound effects from Chip RAM via
 `audio.device` at period 443. The package includes stereo PCM recordings of the
 original tracker modules, also played through Paula. Music is loaded in
@@ -66,21 +64,42 @@ of the first level. Add `--turn` to rotate at the starting position. Use
 then rotate in the next part of the level. `--profile-coarse` also reports
 rendering, presentation, and actual FPS samples during normal gameplay.
 Both profiling options add timing overhead. Omit them when measuring FPS.
-The game automatically selects Fast RAM rendering when the selected Picasso96
-board is VideoCore. World pixels, water, sprites, HUD and damage flashes are
-composed in the existing Fast RAM framebuffers, followed by a complete RTG
-upload at the selected resolution. The startup log identifies the board and
-rendering path. The `--fast-ram-raster` argument selects this path on other RTG
-boards. `--direct-rtg` enables direct drawing when the selected bitmap supports
-it, for performance comparisons.
+Fast RAM rendering is the default on every RTG board. World pixels, water,
+sprites, HUD, automap, damage flashes, menus and briefings are composed in the
+existing Fast RAM framebuffers, followed by a complete RTG upload at the selected
+resolution. Picasso96 handles its own pixel-array transfers. The locked-bitmap
+upload uses aligned 32-bit sequential stores, with non-native pixel formats
+converted one scanline at a time in Fast RAM. The startup log identifies the
+board and rendering path. `--fast-ram-raster` explicitly selects the default
+path. `--direct-rtg` enables direct drawing on compatible bitmaps for
+performance comparisons.
 
-The December 2026 verification used the UAE RTG board in WinUAE with a test
+The earlier VideoCore-specific verification used the UAE RTG board in WinUAE with a test
 VideoCore board-name query and Emu68 resource marker. At 640x480, the 68020
 build uploaded all 144 gameplay frames, including damage flashes, and the
 68060 build uploaded all 180 frames of a Level C water drop. With the UAE
 board name, the 68060 build drew all 48 test frames directly at 640x480, and
 the 68020 build drew all 48 directly at 320x240 with the Emu68 resource marker.
 Actual VideoCore throughput still needs PiStorm hardware measurements.
+
+The all-board policy was compared on a cycle-timed 50 MHz 68060 in WinUAE
+with 40 MB Fast RAM, 16-bit UAE RTG, fixed simulation ticks, coarse profiling
+and audio disabled. The Level 1 turn/fire routes ran for 120 frames, and
+the Level C pool drop ran for 180 frames.
+
+| Route | Previous direct FPS | Fast RAM FPS | Mean Picasso96 upload |
+| --- | ---: | ---: | ---: |
+| Level 1, 320x240 | 34.07 | 32.80 | 1.21 ms |
+| Level 1, 640x480 | 9.10 | 8.74 | 4.70 ms |
+| Level C pool, 640x480 | 8.67 | 8.34 | 4.69 ms |
+
+All buffered frames used the upload path. On this emulator, direct bitmap
+access is inexpensive and the additional transfer costs about 4% of frame
+rate. Physical RTG cards have different memory and bus costs. With
+`--cgx-copy`, the new aligned transfer reduces mean 640x480 upload time from
+3.97 to 3.85 ms on the same Level 1 route. The copy kernels pass native
+68020 and 68060 build checks for all 13 supported pixel formats, padded and
+unaligned rows, and a complete 1920x1200 RGB565PC framebuffer.
 
 On PiStorm and other Emu68 systems exposing `devicetree.resource`, the
 game automatically uses its static wall sampling routines. This avoids
@@ -118,8 +137,8 @@ cycle-timed 50 MHz 68060 WinUAE, 40 MB Fast RAM, 16-bit RTG and audio
 disabled, the further rendering optimizations gave these results. The
 test installed a `devicetree.resource` marker to exercise static wall
 sampling and the earlier Emu68 water-visible Fast RAM presentation policy.
-Use `--fast-ram-raster` on WinUAE's UAE RTG board to select Fast RAM
-presentation with the current board-specific policy.
+That test selected Fast RAM presentation explicitly. The same presentation
+path is now the default on WinUAE's UAE RTG board and all other boards.
 
 | Measurement | Previous build | Updated build |
 | --- | ---: | ---: |
@@ -510,7 +529,7 @@ On the same 320x240 68060 setup, title, title options, pause and pause options
 redraws average 2.38, 2.72, 2.20 and 2.63 ms respectively. Incremental
 selection changes match fresh menu rendering pixel for pixel.
 
-The direct RTG canvas supports numeric health/ammo as well as bars, keys,
+The borrowed world canvas supports numeric health/ammo as well as bars, keys,
 crosshair and FPS. HUD preservation rectangles are reused until an option
 or resolution changes. With the numeric HUD and FPS enabled, a 180-frame
 Level 1 run reduces the mean HUD and presentation stage from 3.18 to 1.11 ms,
@@ -534,7 +553,7 @@ the following mean HUD and presentation times.
 | Bars | 1.781 ms | 1.076 ms | 39.6% |
 | Numbers | 1.106 ms | 0.790 ms | 28.6% |
 
-All frames use direct RTG presentation and Paula reports zero underruns.
+In those benchmarks all frames used direct RTG presentation and Paula reported zero underruns.
 The 192 deterministic HUD combinations at 320x240, 320x256 and 640x480,
 including the 32-bit upload path at 320x240, match the reference pixels and
 retain the clean world framebuffer. The component-table oracle also checks
@@ -545,12 +564,13 @@ Important edges have one adjacent dark shadow pixel. The player heading
 marker retains its size in screen pixels when the map zoom changes.
 Integer projection and clipped line rasterization prepare a sparse overlay,
 reusing the affected pixels until the projected segments or their colors
-change. Direct RTG rasterization stays enabled while the map is visible.
+change. The map is composed in the borrowed Fast RAM world canvas before the
+frame upload.
 
 With the map open during a 90-frame Level 1 turning benchmark at 320x240,
 the cycle-timed 50 MHz 68060 setup above reduced mean HUD and presentation
 time from 31.08 ms to 1.71 ms. Both runs discovered 82 wall segments and
-the current build presented all 90 frames directly.
+the optimized comparison build presented all 90 frames directly.
 The map presentation oracle matches eight clipped and overlapping map/HUD
 frames in the independent, borrowed and direct RTG paths at 320x200,
 320x240, 320x256 and 640x480. The borrowed and independent 32-bit upload

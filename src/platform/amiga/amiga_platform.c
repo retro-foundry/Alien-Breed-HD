@@ -1,6 +1,7 @@
 #include "amiga_internal.h"
 #include "renderer_pixel.h"
 #include "renderer.h"
+#include "renderer_alloc.h"
 #include "amiga_raster.h"
 #include "audio.h"
 #include "logging.h"
@@ -42,7 +43,7 @@ struct Library *P96Base;
 struct Device *TimerBase;
 SDL_Window *amiga_window;
 static SDL_Window *amiga_game_window;
-bool amiga_direct_rtg=true;
+bool amiga_direct_rtg=false;
 static int direct_rtg_override=-1;
 static int water_refraction_override=-1;
 static struct MsgPort *clock_port;
@@ -678,16 +679,14 @@ int amiga_select_mode(int *width, int *height)
     *height = GetCyberIDAttr(CYBRIDATTR_HEIGHT, screen_mode);
     printf("[RTG] Selected %dx%d, depth %lu (%lu-bit storage)\n", *width,*height,
            GetCyberIDAttr(CYBRIDATTR_DEPTH,screen_mode),8*GetCyberIDAttr(CYBRIDATTR_BPPIX,screen_mode));
-    /* Query the selected board, since an Emu68 system can also use another
-     * RTG card. VideoCore's write-through framebuffer favours sequential
-     * uploads of complete frames composed in cached Fast RAM. */
+    /* Compose in cached Fast RAM on every RTG board. Keep the selected board
+     * name for diagnostics and the explicit direct-rendering comparison. */
     const char *board = NULL;
     if (P96Base && p96GetModeIDAttr(screen_mode,P96IDA_ISP96)) {
         ULONG name = p96GetModeIDAttr(screen_mode,P96IDA_BOARDNAME);
         if (name && name != ~0UL) board = (const char *)(uintptr_t)name;
     }
-    bool videocore = board && strcmp(board,"VideoCore") == 0;
-    amiga_direct_rtg = direct_rtg_override < 0 ? !videocore : direct_rtg_override != 0;
+    amiga_direct_rtg = direct_rtg_override == 1;
     printf("[RTG] Board: %s, rendering: %s%s\n", board?board:"unknown",
         amiga_direct_rtg?"direct RTG when available":"Fast RAM with frame upload",
         direct_rtg_override<0?"":" (command-line override)");
@@ -820,7 +819,7 @@ void SDL_DestroyWindow(SDL_Window *w)
     if (w->pointer) FreeMem(w->pointer,6*sizeof(uint16_t));
     release_pages(w);
     if (w->screen) CloseScreen(w->screen);
-    free(w->upload);
+    ab3d_aligned_free(w->upload);
     if (w==amiga_window) amiga_window=NULL;
     if(w==amiga_game_window)amiga_game_window=NULL;
     free(w);
@@ -905,13 +904,41 @@ static uint32_t rgb888(uint16_t pixel)
     unsigned r=pixel>>11,g=(pixel>>5)&63,b=pixel&31;
     return 0xff000000u | ((r<<3|r>>2)<<16) | ((g<<2|g>>4)<<8) | (b<<3|b>>2);
 }
+
+/* RTG memory is a sequential write destination. Align the destination before
+ * issuing longword stores; only the unaligned edges need byte writes. The
+ * 32-bit loop counter also handles an entire high-resolution framebuffer. */
+static void copy_rtg_bytes(uint8_t *dst,const uint8_t *src,unsigned bytes)
+{
+    while(bytes && ((uintptr_t)dst&3)) {
+        *dst++=*src++;
+        --bytes;
+    }
+    unsigned groups=bytes/32;
+    if(groups) {
+        __asm__ volatile("1: move.l (%[src])+,(%[dst])+\n\t"
+            "move.l (%[src])+,(%[dst])+\n\tmove.l (%[src])+,(%[dst])+\n\t"
+            "move.l (%[src])+,(%[dst])+\n\tmove.l (%[src])+,(%[dst])+\n\t"
+            "move.l (%[src])+,(%[dst])+\n\tmove.l (%[src])+,(%[dst])+\n\t"
+            "move.l (%[src])+,(%[dst])+\n\tsubq.l #1,%[groups]\n\tbne.s 1b"
+            : [src] "+&a"(src),[dst] "+&a"(dst),[groups] "+&d"(groups): : "cc","memory");
+    }
+    unsigned longs=(bytes&31)/4;
+    if(longs) {
+        --longs;
+        __asm__ volatile("1: move.l (%[src])+,(%[dst])+\n\tdbra %[longs],1b"
+            : [src] "+&a"(src),[dst] "+&a"(dst),[longs] "+&d"(longs): : "cc","memory");
+    }
+    for(unsigned tail=bytes&3;tail;--tail)*dst++=*src++;
+}
+
 static void copy_rgb16_be(uint16_t *dst, const uint16_t *src, unsigned count)
 {
     unsigned pairs=count/2;
     if(pairs) {
         uint32_t pixels;
         --pairs;
-        /* Swap the bytes of both words, issuing a single 32-bit RTG write. */
+        /* Swap the bytes of both words with one longword store. */
         __asm__ volatile(
             "1: move.l (%[src])+,%[pixels]\n\t"
             "ror.w #8,%[pixels]\n\t"
@@ -929,16 +956,45 @@ static void copy_rgb16_be(uint16_t *dst, const uint16_t *src, unsigned count)
         *dst=p;
     }
 }
-static void copy_to_bitmap(uint8_t *dst,const uint16_t *src,unsigned width,unsigned height,unsigned pitch,ULONG format)
+
+static unsigned rtg_pixel_bytes(ULONG format)
 {
+    if(format<PIXFMT_RGB15 || format>PIXFMT_RGBA32)return 0;
+    if(format<=PIXFMT_BGR16PC)return 2;
+    if(format==PIXFMT_RGB24 || format==PIXFMT_BGR24)return 3;
+    return 4;
+}
+
+static uint32_t *amiga_upload_scratch(SDL_Window *w,size_t pixels)
+{
+    if(w->upload_capacity<pixels) {
+        ab3d_aligned_free(w->upload);
+        w->upload=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,pixels*sizeof *w->upload);
+        if(!w->upload)ab3d_out_of_memory("RTG upload buffer",pixels*sizeof *w->upload);
+        w->upload_capacity=pixels;
+    }
+    return w->upload;
+}
+
+static void copy_to_bitmap(uint8_t *dst,const uint16_t *src,unsigned width,unsigned height,
+                           unsigned pitch,ULONG format,uint32_t *row)
+{
+    unsigned row_bytes=width*rtg_pixel_bytes(format);
+    if(format==PIXFMT_RGB16PC && pitch==row_bytes) {
+        copy_rtg_bytes(dst,(const uint8_t *)src,row_bytes*height);
+        return;
+    }
     for(unsigned y=0;y<height;y++,dst+=pitch,src+=width) {
-        if(format==PIXFMT_RGB16PC) { memcpy(dst,src,width*2); continue; }
-        if(format==PIXFMT_RGB16) {
-            copy_rgb16_be((uint16_t *)dst,src,width);
+        if(format==PIXFMT_RGB16PC) {
+            copy_rtg_bytes(dst,(const uint8_t *)src,row_bytes);
             continue;
         }
-        if(format<=PIXFMT_BGR16PC) {
-            uint16_t *out=(uint16_t *)dst;
+        /* Convert one scanline in Fast RAM. The framebuffer sees only copies,
+         * including packed 15/24-bit modes and 32-bit color expansion. */
+        if(format==PIXFMT_RGB16) {
+            copy_rgb16_be((uint16_t *)row,src,width);
+        } else if(format<=PIXFMT_BGR16PC) {
+            uint16_t *out=(uint16_t *)row;
             bool bgr=format==PIXFMT_BGR15 || format==PIXFMT_BGR15PC || format==PIXFMT_BGR16 || format==PIXFMT_BGR16PC;
             bool bits15=format<=PIXFMT_BGR15PC,swap=format==PIXFMT_RGB15PC||format==PIXFMT_BGR15PC||format==PIXFMT_BGR16PC;
             for(unsigned x=0;x<width;x++) {
@@ -947,20 +1003,18 @@ static void copy_to_bitmap(uint8_t *dst,const uint16_t *src,unsigned width,unsig
                 p=bits15?(r<<10)|(g>>1<<5)|b:(r<<11)|(g<<5)|b;
                 if(swap) p=(p>>8)|(p<<8);out[x]=p;
             }
-            continue;
-        }
-        if(format==PIXFMT_RGB24 || format==PIXFMT_BGR24) {
-            uint8_t *out=dst;
+        } else if(format==PIXFMT_RGB24 || format==PIXFMT_BGR24) {
+            uint8_t *out=(uint8_t *)row;
             for(unsigned x=0;x<width;x++) { uint32_t c=rgb888(src[x]);
                 out[0]=format==PIXFMT_RGB24?c>>16:c;out[1]=c>>8;out[2]=format==PIXFMT_RGB24?c:c>>16;out+=3; }
-            continue;
+        } else {
+            for(unsigned x=0;x<width;x++) { uint32_t c=rgb888(src[x]);
+                if(format==PIXFMT_BGRA32)c=(c<<24)|(c&0xff00)<<8|(c>>8&0xff00)|0xff;
+                else if(format==PIXFMT_RGBA32)c=(c<<8)|0xff;
+                row[x]=c;
+            }
         }
-        uint32_t *out=(uint32_t *)dst;
-        for(unsigned x=0;x<width;x++) { uint32_t c=rgb888(src[x]);
-            if(format==PIXFMT_BGRA32)c=(c<<24)|(c&0xff00)<<8|(c>>8&0xff00)|0xff;
-            else if(format==PIXFMT_RGBA32)c=(c<<8)|0xff;
-            out[x]=c;
-        }
+        copy_rtg_bytes(dst,(const uint8_t *)row,row_bytes);
     }
 }
 bool amiga_render_history_valid(SDL_Window *w)
@@ -1050,20 +1104,24 @@ void amiga_show_pixels(SDL_Window *w,const uint16_t *pixels)
         struct RenderInfo source={ (APTR)pixels, (WORD)(w->width*2), 0, RGBFB_R5G6B5PC };
         p96WritePixelArray(&source,0,0,&target,0,0,w->width,w->height);
     } else {
-    ULONG address=0,pitch=0,format=0;
-    APTR lock=LockBitMapTags(target.BitMap,LBMI_BASEADDRESS,(ULONG)&address,LBMI_BYTESPERROW,(ULONG)&pitch,
-        LBMI_PIXFMT,(ULONG)&format,TAG_DONE);
-    if(lock && address && format>=PIXFMT_RGB15 && format<=PIXFMT_RGBA32) {
-        copy_to_bitmap((uint8_t *)(uintptr_t)address,pixels,w->width,w->height,pitch,format);
-        UnLockBitMap(lock);
-    } else {
-        if(lock)UnLockBitMap(lock);
-        if(!w->upload)w->upload=malloc((size_t)w->width*w->height*4);
-        if(!w->upload)ab3d_out_of_memory("RTG upload buffer",(size_t)w->width*w->height*4);
-        for(unsigned i=0;i<(unsigned)w->width*w->height;i++)w->upload[i]=rgb888(pixels[i]);
-        ULONG written=WritePixelArray(w->upload,0,0,w->width*4,&target,0,0,w->width,w->height,RECTFMT_ARGB);
-        if(written!=(ULONG)w->width*w->height){ab3d_fatal("RTG frame upload failed");}
-    }
+        /* Allocate conversion scratch before taking the bitmap lock. A single
+         * row suffices for every format supported by the locked bitmap. */
+        uint32_t *row=amiga_upload_scratch(w,w->width);
+        ULONG address=0,pitch=0,format=0;
+        APTR lock=LockBitMapTags(target.BitMap,LBMI_BASEADDRESS,(ULONG)&address,LBMI_BYTESPERROW,(ULONG)&pitch,
+            LBMI_PIXFMT,(ULONG)&format,TAG_DONE);
+        unsigned pixel_bytes=rtg_pixel_bytes(format);
+        if(lock && address && pixel_bytes && pitch>=(unsigned)w->width*pixel_bytes) {
+            copy_to_bitmap((uint8_t *)(uintptr_t)address,pixels,w->width,w->height,pitch,format,row);
+            UnLockBitMap(lock);
+        } else {
+            if(lock)UnLockBitMap(lock);
+            unsigned count=(unsigned)w->width*w->height;
+            uint32_t *upload=amiga_upload_scratch(w,count);
+            for(unsigned i=0;i<count;i++)upload[i]=rgb888(pixels[i]);
+            ULONG written=WritePixelArray(upload,0,0,w->width*4,&target,0,0,w->width,w->height,RECTFMT_ARGB);
+            if(written!=count){ab3d_fatal("RTG frame upload failed");}
+        }
     }
     uint64_t end_copy=measure?SDL_GetPerformanceCounter():0;
     if(w->flip_port)present_page(w);

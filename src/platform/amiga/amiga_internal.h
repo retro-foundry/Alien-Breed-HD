@@ -16,6 +16,7 @@ struct SDL_Window {
     bool render_history, retain_render_history;
     uint16_t *pointer;
     uint32_t *upload;
+    size_t upload_capacity; /* 32-bit pixels */
     int width, height;
 };
 
