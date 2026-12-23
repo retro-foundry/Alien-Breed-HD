@@ -2,7 +2,7 @@
  * still ends at ObjectMove.s checkwalls' first negative word. Preserve the
  * PC port's fractional segment and pixel-centre ownership without rounding
  * intermediate world points onto an edge. Included privately by renderer.c. */
-#include "wide_dos.h"
+#include "renderer_wide.h"
 
 typedef struct { uint64_t numerator,denominator; } DosGeometryFraction;
 
@@ -21,8 +21,8 @@ static int dos_geometry_fraction_compare(DosGeometryFraction a,DosGeometryFracti
         return an==bn?0:an>bn?1:-1;
     }
 #endif
-    return dos_wide_compare(dos_wide_unsigned_product(a.numerator,b.denominator),
-                            dos_wide_unsigned_product(b.numerator,a.denominator));
+    return renderer_wide_compare(renderer_wide_unsigned_product(a.numerator,b.denominator),
+                                 renderer_wide_unsigned_product(b.numerator,a.denominator));
 }
 
 static int dos_geometry_fraction_near(DosGeometryFraction a,DosGeometryFraction b)
@@ -43,14 +43,14 @@ static int dos_geometry_fraction_near(DosGeometryFraction a,DosGeometryFraction 
             difference*1000000000u<=(uint64_t)(uint32_t)a.denominator*(uint32_t)b.denominator;
     }
 #endif
-    DosWideInteger an=dos_wide_unsigned_product(a.numerator,b.denominator);
-    DosWideInteger bn=dos_wide_unsigned_product(b.numerator,a.denominator);
-    DosWideInteger difference=dos_wide_compare(an,bn)<0?dos_wide_subtract(bn,an):dos_wide_subtract(an,bn);
+    RendererWideInteger an=renderer_wide_unsigned_product(a.numerator,b.denominator);
+    RendererWideInteger bn=renderer_wide_unsigned_product(b.numerator,a.denominator);
+    RendererWideInteger difference=renderer_wide_compare(an,bn)<0?renderer_wide_subtract(bn,an):renderer_wide_subtract(an,bn);
     /* Same 1e-9 parameter tolerance as the PC implementation. A signed
      * 32-bit segment crossed with a 16-bit floor edge has <48-bit products;
      * this comparison, including the billion multiplier, fits in 128 bits. */
-    return dos_wide_compare(dos_wide_multiply_u32(difference,1000000000),
-                            dos_wide_unsigned_product(a.denominator,b.denominator))<=0;
+    return renderer_wide_compare(renderer_wide_multiply_u32(difference,1000000000),
+                                 renderer_wide_unsigned_product(a.denominator,b.denominator))<=0;
 }
 
 static void dos_geometry_add_fraction(DosGeometryFraction *values,int *count,int64_t numerator,int64_t denominator)

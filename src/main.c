@@ -228,6 +228,54 @@ static bool prepare_amiga_water_drop(GameState *state)
     state->infinite_health=true;
     return true;
 }
+
+/* Reproduce the two authored GreenInd.vec models in level D, room 102,
+ * with adjoining door 103 open. The second pass approaches the near plane
+ * and varies the viewing angle to exercise large clipped triangles. */
+static bool prepare_amiga_door_lights(GameState *state,unsigned frame)
+{
+    static const int centers[]={-5288,-4944};
+    static const int distances[]={32,48,72},close_distances[]={12,20,28};
+    const unsigned step=frame%192,group=(step%96)/16;
+    const bool close=step>=96;
+    int x=centers[group/3]+(close?-32+4*(int)(step%16):-48+6*(int)(step%16));
+    int z=640+(close?close_distances[group%3]:distances[group%3]);
+    const int zone=102;
+    const uint8_t *room=level_get_zone_data_ptr(&state->level,zone);
+    if(state->current_level!=3 || !room || obj_w(room)!=zone ||
+       level_find_zone_for_point(&state->level,x,z,zone)!=zone) {
+        fprintf(stderr,"[RTG BENCH] Door lights require the original level D indicator room\n");
+        return false;
+    }
+    if(!frame) {
+        bool opened=false;
+        for(int i=0;state->level.door_data && i<state->level.num_doors;++i) {
+            uint8_t *door=state->level.door_data+i*22;
+            if(obj_w(door)!=103)continue;
+            obj_sl(door+4,obj_l(door+10));obj_sw(door+8,0);
+            opened=true;break;
+        }
+        if(!opened) {
+            fprintf(stderr,"[RTG BENCH] Level D indicator door 103 is missing\n");
+            return false;
+        }
+        door_routine(state);
+    }
+    PlayerState *p=&state->plr1;
+    int32_t offset=(int32_t)(room-state->level.data);
+    p->xoff=p->s_xoff=p->oldxoff=p->p_xoff=p->s_oldxoff=x*65536;
+    p->zoff=p->s_zoff=p->oldzoff=p->p_zoff=p->s_oldzoff=z*65536;
+    p->yoff=p->s_yoff=p->oldyoff=p->p_yoff=p->tyoff=p->s_tyoff=obj_l(room+ZONE_OFF_FLOOR)-PLAYER_HEIGHT;
+    p->yvel=p->s_yvel=0;
+    p->zone=p->s_zone=zone;
+    p->roompt=p->s_roompt=p->old_roompt=p->s_old_roompt=offset;
+    p->list_of_graph_rooms=p->s_list_of_graph_rooms=offset+ZONE_OFF_LIST_OF_GRAPH;
+    p->points_to_rotate_ptr=p->s_points_to_rotate_ptr=offset+obj_w(room+ZONE_OFF_PTS);
+    p->angpos=p->s_angpos=p->oldangpos=p->p_angpos=ANGLE_180+(close?(int)(step%8)*64-224:0);
+    p->look_y=p->s_look_y=p->oldlook_y=p->p_look_y=0;
+    state->infinite_health=true;
+    return true;
+}
 #endif
 
 /*
@@ -419,6 +467,10 @@ int main(int argc, char *argv[])
             }
         }
         for (int i = 0; i < amiga_benchmark_frames && g_state.running; ++i) {
+            if(amiga_benchmark_door_lights && !prepare_amiga_door_lights(&g_state,(unsigned)i)) {
+                tear_down_game(&g_state);
+                return 1;
+            }
             unsigned elapsed_ms=amiga_benchmark_fixed_ticks?(unsigned)i*20:
                 (unsigned)((amiga_clock_us()-start)/1000);
             if(amiga_benchmark_route && route_phase<sizeof route_ms/sizeof route_ms[0] && elapsed_ms>=route_ms[route_phase]) {

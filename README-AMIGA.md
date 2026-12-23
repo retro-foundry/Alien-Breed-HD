@@ -107,6 +107,29 @@ the translated-code cache flushes caused by generated wall routines on
 Emu68 1.0.x. The `--no-generated-wall-code` argument also disables wall
 code generation on other systems for testing.
 
+The level D green door indicators use the original `GreenInd.vec` polygon
+models. Their Amiga renderer now shares the DOS exact integer triangle
+reference, including near-plane triangles whose projected area previously
+exceeded the fast sampler's range. Magnified spans draw runs of identical
+texels and brightness, keeping per-pixel depth tests where walls can obscure
+the model. This removes software floating-point pixel sampling and its
+rounding discrepancies at close range.
+
+```text
+--benchmark 192 --level 4 --door-lights --width 640 --height 512 --depth 16 --fixed-ticks --profile-coarse --no-generated-wall-code
+```
+
+The first 96 frames pass both green indicators in room 102 with door 103 open.
+The second 96 frames approach the models more closely at changing angles.
+Add `--verify-native-polygons` to compare each optimized triangle against the
+independent wide integer reference. The initial 96-frame and 48-frame close
+tests at 640x512 verified 2,077 triangles. With generated wall code disabled,
+the cycle-timed WinUAE 50 MHz 68060 benchmark reduced average polygon work
+from 239.61 to 73.92 ms per frame on the first pass. The faster-emulation close
+test reduced mean polygon work from 349.55 to 3.93 ms per frame by eliminating
+the former wide-triangle software floating-point path. Physical accelerator
+performance depends on the machine and scene.
+
 `--benchmark 240 --level 3 --water-drop --turn --width 640 --height 480 --depth 16 --profile-coarse`
 replays the drop into the deep pool in the original third level while
 turning. Omit `--turn` to measure a fixed view as the player falls and

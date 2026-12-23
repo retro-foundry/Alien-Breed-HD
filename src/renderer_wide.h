@@ -1,28 +1,28 @@
-#ifndef AB3D_WIDE_DOS_H
-#define AB3D_WIDE_DOS_H
+#ifndef AB3D_RENDERER_WIDE_H
+#define AB3D_RENDERER_WIDE_H
 #include <stdint.h>
 #include <limits.h>
 #include "renderer_fixed.h"
 
 /* Exact 128-bit intermediates for the 32-bit compiler. */
-typedef struct { uint64_t low,high; } DosWideInteger;
+typedef struct { uint64_t low,high; } RendererWideInteger;
 
-static inline DosWideInteger dos_wide_unsigned_product(uint64_t a,uint64_t b)
+static inline RendererWideInteger renderer_wide_unsigned_product(uint64_t a,uint64_t b)
 {
     uint64_t ll=(uint64_t)(uint32_t)a*(uint32_t)b;
     uint64_t lh=(uint64_t)(uint32_t)a*(b>>32);
     uint64_t hl=(a>>32)*(uint32_t)b;
-    DosWideInteger result={ll,(a>>32)*(b>>32)+(lh>>32)+(hl>>32)};
+    RendererWideInteger result={ll,(a>>32)*(b>>32)+(lh>>32)+(hl>>32)};
     uint64_t previous=result.low;result.low+=lh<<32;result.high+=result.low<previous;
     previous=result.low;result.low+=hl<<32;result.high+=result.low<previous;
     return result;
 }
 
-static inline DosWideInteger dos_wide_product(int64_t a,int32_t b)
+static inline RendererWideInteger renderer_wide_product(int64_t a,int32_t b)
 {
     uint64_t magnitude=a<0?-(uint64_t)a:(uint64_t)a;
     uint32_t factor=b<0?-(uint32_t)b:(uint32_t)b;
-    DosWideInteger result=dos_wide_unsigned_product(magnitude,factor);
+    RendererWideInteger result=renderer_wide_unsigned_product(magnitude,factor);
     if((a<0)!=(b<0)) {
         result.low=~result.low+1;
         result.high=~result.high+(result.low==0);
@@ -30,33 +30,33 @@ static inline DosWideInteger dos_wide_product(int64_t a,int32_t b)
     return result;
 }
 
-static inline DosWideInteger dos_wide_add(DosWideInteger a,DosWideInteger b)
+static inline RendererWideInteger renderer_wide_add(RendererWideInteger a,RendererWideInteger b)
 {
-    DosWideInteger sum={a.low+b.low,a.high+b.high};
+    RendererWideInteger sum={a.low+b.low,a.high+b.high};
     sum.high+=sum.low<a.low;
     return sum;
 }
 
-static inline DosWideInteger dos_wide_subtract(DosWideInteger a,DosWideInteger b)
+static inline RendererWideInteger renderer_wide_subtract(RendererWideInteger a,RendererWideInteger b)
 {
-    DosWideInteger difference={a.low-b.low,a.high-b.high-(a.low<b.low)};
+    RendererWideInteger difference={a.low-b.low,a.high-b.high-(a.low<b.low)};
     return difference;
 }
 
-static inline int dos_wide_compare(DosWideInteger a,DosWideInteger b)
+static inline int renderer_wide_compare(RendererWideInteger a,RendererWideInteger b)
 {
     if(a.high!=b.high)return a.high>b.high?1:-1;
     return a.low==b.low?0:a.low>b.low?1:-1;
 }
 
-static inline DosWideInteger dos_wide_multiply_u32(DosWideInteger a,uint32_t b)
+static inline RendererWideInteger renderer_wide_multiply_u32(RendererWideInteger a,uint32_t b)
 {
-    DosWideInteger result=dos_wide_unsigned_product(a.low,b);
+    RendererWideInteger result=renderer_wide_unsigned_product(a.low,b);
     result.high+=a.high*b;
     return result;
 }
 
-static inline int64_t dos_wide_divide(DosWideInteger value,uint64_t divisor)
+static inline int64_t renderer_wide_divide(RendererWideInteger value,uint64_t divisor)
 {
     if((!value.high && value.low<=INT64_MAX) ||
        (value.high==UINT64_MAX && value.low>INT64_MAX)) {

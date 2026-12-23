@@ -22,8 +22,8 @@
 #ifdef AB3D_AMIGA
 #include "amiga_platform.h"
 #endif
-#ifdef AB3D_DOS
-#include "triangle_dos.h"
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+#include "renderer_triangle.h"
 #endif
 #include "renderer_alloc.h"
 #include "math_tables.h"
@@ -773,18 +773,20 @@ static int poly_textures_ready(void)
            g_poly_tex_pal_size >= (15u * 512u);
 }
 
+static inline uint8_t poly_texel_at(const uint8_t *texture,size_t bytes,
+                                    uint16_t tex_map_word,int u,int v)
+{
+    size_t uv = ((size_t)(v & 63) << 8) | (size_t)(u & 63);  /* v:high byte, u:low byte */
+    size_t tex_off = (uv << 2) + (size_t)tex_map_word;
+    if (tex_off >= bytes) tex_off %= bytes;
+    return texture[tex_off];
+}
+
 static uint8_t sample_poly_texel_index(uint16_t tex_map_word,
                                        int32_t u_fixed, int32_t v_fixed)
 {
     if (!poly_textures_ready()) return 0;
-
-    int u = (int)(u_fixed >> 16) & 63;
-    int v = (int)(v_fixed >> 16) & 63;
-    size_t uv = ((size_t)v << 8) | (size_t)u;  /* v:high byte, u:low byte */
-    size_t tex_off = (uv << 2) + (size_t)tex_map_word;
-    if (tex_off >= g_poly_tex_maps_size) tex_off %= g_poly_tex_maps_size;
-
-    return g_poly_tex_maps[tex_off];
+    return poly_texel_at(g_poly_tex_maps,g_poly_tex_maps_size,tex_map_word,u_fixed>>16,v_fixed>>16);
 }
 
 static uint16_t sample_poly_palette_cw(uint8_t pal_idx, int shade_level)
@@ -817,8 +819,8 @@ static inline int poly_pixel_behind_wall(int x, int y, int32_t z_view)
 /* At pixel centres the two-dimensional edge equations are integer
  * numerators over twice the triangle area. Step each affine attribute
  * as a quotient plus a positive remainder, avoiding per-pixel divides
- * and soft-float barycentric products. Wide or unusual triangles keep
- * the full existing sampler. */
+ * and soft-float barycentric products. The independent wide rational
+ * sampler handles triangles whose coefficients exceed the narrow range. */
 typedef struct {
     int32_t value;
     uint32_t remainder;
@@ -849,6 +851,59 @@ static inline void poly_advance_value(PolyRationalValue *value,PolyRationalValue
     if(value->remainder>=denominator){value->remainder-=denominator;++value->value;}
 }
 
+/* For magnified affine attributes, count the pixels before the integer value
+ * changes. Positive and negative gradients both use exact rational carries.
+ * The resulting run never crosses more than one coordinate boundary. */
+static inline unsigned poly_run_length(PolyRationalValue value,PolyRationalValue step,
+                                       uint32_t denominator,unsigned remaining)
+{
+    unsigned run=remaining;
+    if(step.value==0) {
+        if(step.remainder)run=(denominator-value.remainder-1)/step.remainder+1;
+    } else {
+        run=value.remainder/(denominator-step.remainder)+1;
+    }
+    return run<remaining?run:remaining;
+}
+
+static inline void poly_advance_run(PolyRationalValue *value,PolyRationalValue step,
+                                    uint32_t denominator,unsigned count)
+{
+    if(step.value==0) {
+        value->remainder+=step.remainder*count;
+        if(value->remainder>=denominator){value->remainder-=denominator;++value->value;}
+    } else {
+        uint32_t distance=(denominator-step.remainder)*count;
+        if(distance>value->remainder){value->remainder+=denominator;--value->value;}
+        value->remainder-=distance;
+    }
+}
+
+static inline int32_t poly_wall_depth(const ColumnClip *clip,int x,int y)
+{
+    int32_t wall=0,z=clip->z[x],z2=clip->z2[x];
+    if(z>0 && y>=clip->top[x] && y<=clip->bot[x])wall=z;
+    if(z2>0 && y>=clip->top2[x] && y<=clip->bot2[x] && (!wall || z2<wall))wall=z2;
+    return wall;
+}
+
+/* A wall farther away than every vertex cannot hide a pixel of this triangle.
+ * Check its clipped rectangle once, so magnified models in front of walls do
+ * not need a depth interpolator or two wall-span queries for every pixel. */
+static bool poly_wall_may_occlude(const ColumnClip *clip,const int32_t *sz,
+                                  int min_x,int max_x,int min_y,int max_y)
+{
+    if(!clip->top || !clip->bot || !clip->z || !clip->top2 || !clip->bot2 || !clip->z2)return false;
+    int32_t farthest=sz[0];
+    for(unsigned i=1;i<3;++i)if(sz[i]>farthest)farthest=sz[i];
+    for(int x=min_x;x<=max_x;++x) {
+        int32_t z=clip->z[x],z2=clip->z2[x];
+        if((z>0 && z<=farthest && clip->top[x]<=max_y && clip->bot[x]>=min_y) ||
+           (z2>0 && z2<=farthest && clip->top2[x]<=max_y && clip->bot2[x]>=min_y))return true;
+    }
+    return false;
+}
+
 static bool draw_textured_triangle_fixed(RendererPixel *cw,const int *sx,const int *sy,
     const int32_t *sz,const int32_t *u,const int32_t *v,const int16_t *shades,
     int gouraud,int holes,uint16_t tex_map,int shade_level,
@@ -864,11 +919,11 @@ static bool draw_textured_triangle_fixed(RendererPixel *cw,const int *sx,const i
     if(!area)return true;
     int direction=area<0?-1:1;
     int64_t wide_denominator=(area<0?-area:area)*2;
-    /* In this range a nonzero edge numerator is outside the old 1e-6
-     * coverage tolerance, and exact texture boundaries are the only
-     * samples that may depend on double rounding. */
-    if(wide_denominator>=1000000)return false;
+    /* Keep the exact edge tolerance used by the wide integer reference.
+     * Both quotient remainders fit in a 32-bit unsigned addition. */
+    if(wide_denominator>INT32_MAX)return false;
     int32_t denominator=(int32_t)wide_denominator;
+    int32_t minimum=-(denominator/1000000);
     int32_t step_x[3]={-2*dy0*direction,-2*dy1*direction,0};
     int32_t step_y[3]={2*dx0*direction,2*dx1*direction,0};
     step_x[2]=-step_x[0]-step_x[1];step_y[2]=-step_y[0]-step_y[1];
@@ -887,15 +942,27 @@ static bool draw_textured_triangle_fixed(RendererPixel *cw,const int *sx,const i
         }
         weights[i]=(int32_t)initial[i];
     }
+    const ColumnClip *clip=&g_renderer.clip;
+    const bool has_wall_clip=poly_wall_may_occlude(clip,sz,min_x,max_x,min_y,max_y);
+    const unsigned first_axis=has_wall_clip?0:1;
+    /* Unclipped model vertices carry whole texel coordinates. For triangles
+     * with nonnegative UVs and exact interior coverage, interpolate those
+     * texel indices directly instead of stepping a 16.16 coordinate. */
+    bool integer_uv=minimum==0;
+    int32_t tex_u[3],tex_v[3];
+    for(unsigned i=0;i<3;++i) {
+        if(u[i]<0 || v[i]<0 || ((u[i]|v[i])&65535))integer_uv=false;
+        tex_u[i]=u[i]>>16;tex_v[i]=v[i]>>16;
+    }
     int32_t shade_values[3]={0,0,0};
     if(gouraud && shades)for(unsigned i=0;i<3;++i)shade_values[i]=shades[i];
-    const int32_t *attributes[4]={sz,u,v,shade_values};
+    const int32_t *attributes[4]={sz,integer_uv?tex_u:u,integer_uv?tex_v:v,shade_values};
     PolyRationalAxis axes[4]={0};
     unsigned axis_count=gouraud && shades?4:3;
     if(axis_count==4 && shades[0]==shades[1] && shades[1]==shades[2]) {
         shade_level=shades[0];axis_count=3;
     }
-    for(unsigned a=0;a<axis_count;++a) {
+    for(unsigned a=first_axis;a<axis_count;++a) {
         PolyRationalAxis *axis=&axes[a];
         for(unsigned i=0;i<3;++i) {
             axis->row+=(int64_t)weights[i]*attributes[a][i];
@@ -907,24 +974,25 @@ static bool draw_textured_triangle_fixed(RendererPixel *cw,const int *sx,const i
         if(step<INT32_MIN/2 || step>INT32_MAX/2)return false;
         axis->step=poly_floor_quotient(axis->dx,denominator);
     }
+    /* At four or more pixels per texel/brightness step, division once per
+     * run replaces several per-pixel affine and palette operations. */
+    bool magnified=integer_uv && width>=8;
+    for(unsigned a=1;a<axis_count;++a)
+        if(axes[a].dx>denominator/4 || axes[a].dx<-(denominator/4))magnified=false;
+    if(shade_level<0)shade_level=0;
+    if(shade_level>14)shade_level=14;
     int W=g_renderer.width;
 #ifdef AB3D_NATIVE_RGB565
     const uint16_t *palette=(const uint16_t *)(const void *)g_poly_tex_pal;
 #endif
-    const ColumnClip *clip=&g_renderer.clip;
-    bool has_wall_clip=clip->top && clip->bot && clip->z && clip->top2 && clip->bot2 && clip->z2;
     const uint8_t *texture=g_poly_tex_maps;
     size_t tex_bytes=g_poly_tex_maps_size;
-#ifdef AB3D_AMIGA
-    bool legacy_ready=false;
-    double legacy_x0=0,legacy_y0=0,legacy_x1=0,legacy_y1=0,legacy_x2=0,legacy_y2=0,legacy_inv=0;
-#endif
     for(int y=min_y;y<=max_y;++y) {
         int first=0,last=(int)width;
         /* Intersect just three half-planes to find the exact horizontal
          * span. No edge tests or attribute setup are needed outside it. */
         for(unsigned i=0;i<3;++i) {
-            int32_t w=weights[i],step=step_x[i];
+            int32_t w=weights[i]-minimum,step=step_x[i];
             if(step>0 && w<0) {
                 int left=(-w+step-1)/step;
                 if(left>first)first=left;
@@ -936,71 +1004,70 @@ static bool draw_textured_triangle_fixed(RendererPixel *cw,const int *sx,const i
         }
         if(first<=last) {
             PolyRationalValue values[4];
-            for(unsigned a=0;a<axis_count;++a)
+            for(unsigned a=first_axis;a<axis_count;++a)
                 values[a]=poly_floor_quotient(axes[a].row+axes[a].dx*first,denominator);
             RendererPixel *out=cw+(size_t)y*W+min_x+first;
-            for(int x=min_x+first;x<=min_x+last;++x,++out) {
-                int32_t depth=poly_truncate_value(values[0]);
-                int32_t u_fixed=poly_truncate_value(values[1]),v_fixed=poly_truncate_value(values[2]);
-                int shading=axis_count==4?poly_truncate_value(values[3]):shade_level;
-                int32_t wall=0;
-                if(has_wall_clip) {
-                    int32_t z=clip->z[x],z2=clip->z2[x];
-                    if(z>0 && y>=clip->top[x] && y<=clip->bot[x])wall=z;
-                    if(z2>0 && y>=clip->top2[x] && y<=clip->bot2[x] && (!wall || z2<wall))wall=z2;
-                }
-#ifdef AB3D_AMIGA
-                /* Preserve the legacy double evaluation only for attributes
-                 * at an exact boundary where rounding can change the pixel. */
-                bool depth_boundary=wall>0 && depth==wall && !values[0].remainder;
-                bool u_boundary=u_fixed>0 && !(u_fixed&65535) && !values[1].remainder;
-                bool v_boundary=v_fixed>0 && !(v_fixed&65535) && !values[2].remainder;
-                bool shade_boundary=axis_count==4 && shading>0 && shading<=14 && !values[3].remainder;
-                if(depth_boundary || u_boundary || v_boundary || shade_boundary) {
-                    if(!legacy_ready) {
-                        legacy_x0=sx[0];legacy_y0=sy[0];
-                        legacy_x1=sx[1];legacy_y1=sy[1];
-                        legacy_x2=sx[2];legacy_y2=sy[2];
-                        double old_area=(legacy_x1-legacy_x0)*(legacy_y2-legacy_y0)-
-                            (legacy_x2-legacy_x0)*(legacy_y1-legacy_y0);
-                        legacy_inv=1.0/old_area;legacy_ready=true;
-                    }
-                    double old_x=(double)x+0.5,old_y=(double)y+0.5;
-                    double w0=((legacy_x1-old_x)*(legacy_y2-old_y)-(legacy_x2-old_x)*(legacy_y1-old_y))*legacy_inv;
-                    double w1=((legacy_x2-old_x)*(legacy_y0-old_y)-(legacy_x0-old_x)*(legacy_y2-old_y))*legacy_inv;
-                    double w2=1.0-w0-w1;
-                    if(depth_boundary)depth=(int32_t)(w0*(double)sz[0]+w1*(double)sz[1]+w2*(double)sz[2]);
-                    if(u_boundary)u_fixed=(int32_t)(w0*(double)u[0]+w1*(double)u[1]+w2*(double)u[2]);
-                    if(v_boundary)v_fixed=(int32_t)(w0*(double)v[0]+w1*(double)v[1]+w2*(double)v[2]);
-                    if(shade_boundary) {
-                        double shade=w0*(double)shades[0]+w1*(double)shades[1]+w2*(double)shades[2];
-                        shading=(int)(shade+0.5);
-                    }
-                }
-#endif
-                if(wall<=0 || depth<wall) {
-                    unsigned ui=(unsigned)(u_fixed>>16)&63,vi=(unsigned)(v_fixed>>16)&63;
-                    size_t tex_off=(((size_t)vi<<8)|ui)*4+tex_map;
-                    if(tex_off>=tex_bytes)tex_off%=tex_bytes;
-                    unsigned texel=texture[tex_off];
-                    if(!holes || texel) {
-                        if(shading<0)shading=0;
-                        if(shading>14)shading=14;
+            if(magnified) {
+                int x=min_x+first;
+                unsigned remaining=(unsigned)(last-first+1);
+                while(remaining) {
+                    unsigned run=poly_run_length(values[1],axes[1].step,(unsigned)denominator,remaining);
+                    run=poly_run_length(values[2],axes[2].step,(unsigned)denominator,run);
+                    if(axis_count==4)run=poly_run_length(values[3],axes[3].step,(unsigned)denominator,run);
+                    unsigned texel=poly_texel_at(texture,tex_bytes,tex_map,values[1].value,values[2].value);
+                    int shading=axis_count==4?values[3].value:shade_level;
+                    if(shading<0)shading=0;
+                    if(shading>14)shading=14;
 #ifdef AB3D_NATIVE_RGB565
-                        *out=palette[shading*256+texel];
+                    RendererPixel color=palette[shading*256+texel];
 #else
-                        *out=(RendererPixel)sample_poly_palette_cw((uint8_t)texel,shading);
+                    RendererPixel color=(RendererPixel)sample_poly_palette_cw((uint8_t)texel,shading);
 #endif
+                    if(has_wall_clip) {
+                        /* Occlusion still uses the exact depth at each pixel. */
+                        for(unsigned i=0;i<run;++i) {
+                            if(!holes || texel) {
+                                int32_t wall=poly_wall_depth(clip,x+(int)i,y);
+                                if(wall<=0 || values[0].value<wall)out[i]=color;
+                            }
+                            poly_advance_value(&values[0],axes[0].step,(unsigned)denominator);
+                        }
+                    } else if(!holes || texel) {
+                        for(unsigned i=0;i<run;++i)out[i]=color;
                     }
+                    poly_advance_run(&values[1],axes[1].step,(unsigned)denominator,run);
+                    poly_advance_run(&values[2],axes[2].step,(unsigned)denominator,run);
+                    if(axis_count==4)poly_advance_run(&values[3],axes[3].step,(unsigned)denominator,run);
+                    x+=(int)run;out+=run;remaining-=run;
                 }
-                poly_advance_value(&values[0],axes[0].step,(unsigned)denominator);
-                poly_advance_value(&values[1],axes[1].step,(unsigned)denominator);
-                poly_advance_value(&values[2],axes[2].step,(unsigned)denominator);
-                if(axis_count==4)poly_advance_value(&values[3],axes[3].step,(unsigned)denominator);
+            } else {
+                for(int x=min_x+first;x<=min_x+last;++x,++out) {
+                    int32_t depth=has_wall_clip?poly_truncate_value(values[0]):0;
+                    int ui=integer_uv?values[1].value:poly_truncate_value(values[1])>>16;
+                    int vi=integer_uv?values[2].value:poly_truncate_value(values[2])>>16;
+                    int shading=axis_count==4?poly_truncate_value(values[3]):shade_level;
+                    int32_t wall=has_wall_clip?poly_wall_depth(clip,x,y):0;
+                    if(wall<=0 || depth<wall) {
+                        unsigned texel=poly_texel_at(texture,tex_bytes,tex_map,ui,vi);
+                        if(!holes || texel) {
+                            if(shading<0)shading=0;
+                            if(shading>14)shading=14;
+#ifdef AB3D_NATIVE_RGB565
+                            *out=palette[shading*256+texel];
+#else
+                            *out=(RendererPixel)sample_poly_palette_cw((uint8_t)texel,shading);
+#endif
+                        }
+                    }
+                    if(has_wall_clip)poly_advance_value(&values[0],axes[0].step,(unsigned)denominator);
+                    poly_advance_value(&values[1],axes[1].step,(unsigned)denominator);
+                    poly_advance_value(&values[2],axes[2].step,(unsigned)denominator);
+                    if(axis_count==4)poly_advance_value(&values[3],axes[3].step,(unsigned)denominator);
+                }
             }
         }
         for(unsigned i=0;i<3;++i)weights[i]+=step_y[i];
-        for(unsigned a=0;a<axis_count;++a)axes[a].row+=axes[a].dy;
+        for(unsigned a=first_axis;a<axis_count;++a)axes[a].row+=axes[a].dy;
     }
     return true;
 }
@@ -1064,9 +1131,9 @@ static void draw_textured_triangle(const int *sx, const int *sy,
                                   tex_map_word,shade_level,min_x,max_x,min_y,max_y))return;
 #endif
 
-#ifdef AB3D_DOS
-    DosTriangle triangle;
-    if(!dos_triangle_init(&triangle,sx,sy))return;
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+    RendererTriangle triangle;
+    if(!renderer_triangle_init(&triangle,sx,sy))return;
     int32_t vertex_shades[3]={0,0,0};
     if(shade_values)for(int i=0;i<3;i++)vertex_shades[i]=shade_values[i];
 #else
@@ -1083,14 +1150,14 @@ static void draw_textured_triangle(const int *sx, const int *sy,
 
     for (int y = min_y; y <= max_y; y++) {
         uint32_t *row = rgb ? rgb + (size_t)y * W : NULL;
-#ifndef AB3D_DOS
+#if !defined(AB3D_DOS) && !defined(AB3D_AMIGA)
         double py = (double)y + 0.5;
 #endif
         for (int x = min_x; x <= max_x; x++) {
-#ifdef AB3D_DOS
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
             int64_t weights[3];
-            if(!dos_triangle_weights(&triangle,x,y,weights))continue;
-            int32_t zf=dos_triangle_attribute(&triangle,weights,sz,0);
+            if(!renderer_triangle_weights(&triangle,x,y,weights))continue;
+            int32_t zf=renderer_triangle_attribute(&triangle,weights,sz,0);
 #else
             double px = (double)x + 0.5;
             double w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv_area;
@@ -1102,9 +1169,9 @@ static void draw_textured_triangle(const int *sx, const int *sy,
 #endif
             if (poly_pixel_behind_wall(x, y, zf)) continue;
             /* Amiga doapoly is painter/stream ordered only: no per-pixel object z-buffer. */
-#ifdef AB3D_DOS
-            int32_t uf=dos_triangle_attribute(&triangle,weights,u,0);
-            int32_t vf=dos_triangle_attribute(&triangle,weights,v,0);
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+            int32_t uf=renderer_triangle_attribute(&triangle,weights,u,0);
+            int32_t vf=renderer_triangle_attribute(&triangle,weights,v,0);
 #else
             int32_t uf = (int32_t)(w0 * (double)u[0] + w1 * (double)u[1] + w2 * (double)u[2]);
             int32_t vf = (int32_t)(w0 * (double)v[0] + w1 * (double)v[1] + w2 * (double)v[2]);
@@ -1113,8 +1180,8 @@ static void draw_textured_triangle(const int *sx, const int *sy,
             if (use_holes && pal_idx == 0) continue;
             int pixel_shade = shade_level;
             if (use_gouraud && shade_values) {
-#ifdef AB3D_DOS
-                pixel_shade=dos_triangle_attribute(&triangle,weights,vertex_shades,1);
+#if defined(AB3D_DOS) || defined(AB3D_AMIGA)
+                pixel_shade=renderer_triangle_attribute(&triangle,weights,vertex_shades,1);
 #else
                 double shade_f = w0 * (double)shade_values[0] +
                                  w1 * (double)shade_values[1] +

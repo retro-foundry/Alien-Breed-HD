@@ -21,6 +21,7 @@ extern bool amiga_benchmark_route;
 extern bool amiga_benchmark_hit_flash;
 extern bool amiga_benchmark_fire;
 extern bool amiga_benchmark_water_drop;
+extern bool amiga_benchmark_door_lights;
 extern bool amiga_benchmark_fixed_ticks;
 extern int amiga_benchmark_barrel;
 extern int amiga_benchmark_barrel_distance;

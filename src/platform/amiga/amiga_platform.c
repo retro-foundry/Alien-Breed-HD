@@ -62,6 +62,7 @@ bool amiga_benchmark_route;
 bool amiga_benchmark_hit_flash;
 bool amiga_benchmark_fire;
 bool amiga_benchmark_water_drop;
+bool amiga_benchmark_door_lights;
 bool amiga_benchmark_fixed_ticks;
 int amiga_benchmark_barrel;
 int amiga_benchmark_barrel_distance=128;
@@ -145,6 +146,7 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--hit-flash") == 0) amiga_benchmark_hit_flash = true;
         else if (strcmp(argv[i], "--fire") == 0) amiga_benchmark_fire = true;
         else if (strcmp(argv[i], "--water-drop") == 0) amiga_benchmark_water_drop = true;
+        else if (strcmp(argv[i], "--door-lights") == 0) amiga_benchmark_door_lights = true;
         else if (strcmp(argv[i], "--fixed-ticks") == 0) amiga_benchmark_fixed_ticks = true;
         else if (strcmp(argv[i], "--smooth-water") == 0) water_refraction_override = 1;
         else if (strcmp(argv[i], "--original-water") == 0) water_refraction_override = 0;
