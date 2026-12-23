@@ -187,6 +187,13 @@ static bool g_automap_toggle_requested = false;
 static bool g_automap_pgup_requested = false;
 static bool g_automap_pgdn_requested = false;
 static bool g_fullscreen_toggle_requested = false;
+/* Several physical keys map to the same original control, for example W
+ * and cursor up. Track each physical key and count the held aliases. */
+#ifdef AB3D_DOS
+static uint8_t g_keyboard_scancodes[SDL_SCANCODE_COUNT];
+#else
+static uint8_t g_keyboard_scancodes[SDL_NUM_SCANCODES];
+#endif
 static uint8_t g_keyboard_keys[128];
 static uint8_t g_keyboard_pressed[128];
 static uint8_t g_mouse_keys[128];
@@ -333,6 +340,7 @@ static void input_merge_key_sources(uint8_t *key_map)
 
 static void input_clear_key_sources(void)
 {
+    memset(g_keyboard_scancodes, 0, sizeof(g_keyboard_scancodes));
     memset(g_keyboard_keys, 0, sizeof(g_keyboard_keys));
     memset(g_keyboard_pressed, 0, sizeof(g_keyboard_pressed));
     memset(g_mouse_keys, 0, sizeof(g_mouse_keys));
@@ -340,6 +348,14 @@ static void input_clear_key_sources(void)
     g_mouse_presses = 0;
 #endif
     memset(g_gamepad_keys, 0, sizeof(g_gamepad_keys));
+}
+
+static void input_set_keyboard_state(SDL_Scancode scancode, uint8_t raw_key, bool down)
+{
+    if (g_keyboard_scancodes[scancode] == down) return;
+    g_keyboard_scancodes[scancode] = down;
+    if (down) ++g_keyboard_keys[raw_key];
+    else --g_keyboard_keys[raw_key];
 }
 
 static void input_close_gamepad(void)
@@ -774,7 +790,7 @@ static void input_update_impl(uint8_t *key_map, uint8_t *last_pressed)
             }
             uint8_t raw_key = sdl_to_amiga(ev.key.keysym.scancode);
             if (raw_key != 0xFF) {
-                input_set_key_state(g_keyboard_keys, raw_key, true);
+                input_set_keyboard_state(ev.key.keysym.scancode, raw_key, true);
                 g_keyboard_pressed[raw_key] = 1;
                 if (last_pressed) *last_pressed = raw_key;
             }
@@ -791,7 +807,7 @@ static void input_update_impl(uint8_t *key_map, uint8_t *last_pressed)
             }
             uint8_t raw_key = sdl_to_amiga(ev.key.keysym.scancode);
             if (raw_key != 0xFF) {
-                input_set_key_state(g_keyboard_keys, raw_key, false);
+                input_set_keyboard_state(ev.key.keysym.scancode, raw_key, false);
             }
             break;
         }

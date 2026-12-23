@@ -130,6 +130,30 @@ static void check_driver_wheel(SDL_Window *window)
         input_read_mouse(&state);
         assert(state.wheel_y==0);
     }
+    /* A wheel compatibility driver may emit a cursor-key tap with the
+     * wheel event. Releasing that alias must not release a held W or S. */
+    const SDL_Scancode movement[]={SDL_SCANCODE_W,SDL_SCANCODE_S};
+    const SDL_Scancode cursor[]={SDL_SCANCODE_UP,SDL_SCANCODE_DOWN};
+    const uint8_t actions[]={AMIGA_KEY_UP,AMIGA_KEY_DOWN};
+    for(unsigned i=0;i<2;++i) {
+        assert(Ab3dDos_PushKey(movement[i],true));
+        input_update(keys,&last);
+        assert(keys[actions[i]]);
+        for(int direction=-1;direction<=1;direction+=2) {
+            unsigned alias=direction>0?0:1;
+            assert(Ab3dDos_PushKey(cursor[alias],true));
+            DOSVESA_SendWheel(&mouse,&data,(Uint16)((Uint8)-direction<<8));
+            assert(Ab3dDos_PushKey(cursor[alias],false));
+            input_update(keys,&last);
+            input_read_mouse(&state);
+            assert(keys[actions[i]] && !keys[actions[1-i]]);
+            assert(state.wheel_y==direction);
+            input_consume_mouse_deltas();
+        }
+        assert(Ab3dDos_PushKey(movement[i],false));
+        input_update(keys,&last);
+        assert(!keys[actions[i]]);
+    }
     DOSVESA_SendWheel(&mouse,&data,0x0200);
     DOSVESA_SendWheel(&mouse,&data,0x0300);
     DOSVESA_SendWheel(&mouse,&data,0xff00);
@@ -160,7 +184,7 @@ static void check_driver_wheel(SDL_Window *window)
     assert(state.wheel_y==0 && menu.wheel_y==0);
     SDL_SetHint("SDL_DOS_SKIP_MOUSE_PUMP","0");
     input_shutdown();
-    puts("PASS: DOS WheelAPI capability, signed detents, accumulated steps, and menu/capture boundaries");
+    puts("PASS: DOS WheelAPI capability, signed detents, held movement aliases, and menu/capture boundaries");
 }
 
 static void push_motion(float dx, float dy)
