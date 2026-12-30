@@ -25,6 +25,16 @@ cards are supported by the SDL DOS backend. To run without sound:
   SET AB3D_DOS_SOUND=0
   ABHD.BAT
 
+For optional CD32 music, insert the original Alien Breed 3D mixed-mode CD
+before launching. Use an MSCDEX-compatible CD-ROM driver and a drive with
+CD-audio output. In DOSBox, extract Alien-Breed-3D_Amiga-CD32_EN.zip and
+mount the CUE with its BIN files using IMGMOUNT with -t cdrom. Track 2 plays
+at the title screen, and tracks 3 through 6 rotate by level.
+Options > CD Music Volume appears when the game detects the soundtrack.
+Use Left/Right to adjust it or Enter to cycle it. 0% mutes the CD.
+The game saves cd_music_volume in AB3D.INI. The regular Volume is the
+master level. Intermediate CD levels require drive volume support.
+
 Keyboard: arrows move/turn; A/D strafe; Ctrl fire; Space use; 1-6 weapons;
 Esc menu; Enter selects; Tab map; F5/F9 save/load. See the in-game options.
 Weapon keys: 1 pulse rifle, 2 shotgun, 3 plasma, 4 grenade, 5 rocket,

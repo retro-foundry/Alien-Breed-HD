@@ -27,9 +27,18 @@
 #endif
 
 #define SETTINGS_PATH_MAX 1024
+#if !defined(AB3D_DOS) && !defined(AB3D_AMIGA) && !defined(__EMSCRIPTEN__)
+#define SETTINGS_DESKTOP 1
+#define SETTINGS_LINE_MAX (SETTINGS_PATH_MAX + 64)
+static char g_cd_music_path[SETTINGS_PATH_MAX];
+#else
+#define SETTINGS_LINE_MAX 1024
+#endif
 
 static char g_menu_options_save_path[SETTINGS_PATH_MAX] = "";
 static char g_menu_options_seed_path[SETTINGS_PATH_MAX] = "";
+/* Audio preferences belong to the installation, outside the saved GameState. */
+static int g_cd_music_volume = 100;
 
 static void apply_runtime_constraints(GameState *state);
 static void log_effective_settings(const GameState *state,
@@ -41,6 +50,7 @@ static void log_effective_settings(const GameState *state,
 #define SETTINGS_WEB_MOUSE_SENSITIVITY_KEY   "ab3d1.settings.mouse_sensitivity"
 #define SETTINGS_WEB_SHOW_FPS_KEY            "ab3d1.settings.show_fps"
 #define SETTINGS_WEB_VOLUME_KEY              "ab3d1.settings.volume"
+#define SETTINGS_WEB_CD_MUSIC_VOLUME_KEY     "ab3d1.settings.cd_music_volume"
 #define SETTINGS_WEB_CROSSHAIR_KEY           "ab3d1.settings.crosshair"
 #define SETTINGS_WEB_GAMEPAD_LOOK_SPEED_KEY  "ab3d1.settings.gamepad_look_speed"
 #define SETTINGS_WEB_HUD_BARS_KEY            "ab3d1.settings.hud_bars"
@@ -212,6 +222,7 @@ static int settings_write_menu_options_line(FILE *out,
                                             int *saw_mouse_sensitivity,
                                             int *saw_show_fps,
                                             int *saw_volume,
+                                            int *saw_cd_music_volume,
                                             int *saw_crosshair,
                                             int *saw_gamepad_look_speed,
                                             int *saw_run_default,
@@ -251,6 +262,10 @@ static int settings_write_menu_options_line(FILE *out,
         *saw_volume = 1;
         return fprintf(out, "volume=%d\n",
                        (int)state->cfg_volume) >= 0;
+    }
+    if (strcmp(key, "cd_music_volume") == 0) {
+        *saw_cd_music_volume = 1;
+        return fprintf(out, "cd_music_volume=%d\n", g_cd_music_volume) >= 0;
     }
     if (strcmp(key, "crosshair") == 0 ||
         strcmp(key, "crosshair_colour") == 0 ||
@@ -304,6 +319,7 @@ static int settings_append_missing_menu_options(FILE *out,
                                                 int saw_mouse_sensitivity,
                                                 int saw_show_fps,
                                                 int saw_volume,
+                                                int saw_cd_music_volume,
                                                 int saw_crosshair,
                                                 int saw_gamepad_look_speed,
                                                 int saw_run_default,
@@ -312,7 +328,8 @@ static int settings_append_missing_menu_options(FILE *out,
                                                 int saw_dos_screen_size,
                                                 int saw_smooth_water)
 {
-    if (saw_mouse_look && saw_invert_mouse && saw_mouse_sensitivity && saw_show_fps && saw_volume &&
+    if (saw_mouse_look && saw_invert_mouse && saw_mouse_sensitivity && saw_show_fps &&
+        saw_volume && saw_cd_music_volume &&
         saw_crosshair && saw_gamepad_look_speed && saw_run_default && saw_hud_bars && saw_run_speed && saw_dos_screen_size && saw_smooth_water) {
         return 1;
     }
@@ -339,6 +356,10 @@ static int settings_append_missing_menu_options(FILE *out,
     }
     if (!saw_volume &&
         fprintf(out, "volume=%d\n", (int)state->cfg_volume) < 0) {
+        return 0;
+    }
+    if (!saw_cd_music_volume &&
+        fprintf(out, "cd_music_volume=%d\n", g_cd_music_volume) < 0) {
         return 0;
     }
     if (!saw_crosshair &&
@@ -378,12 +399,13 @@ static void settings_save_menu_options_to_ini(const GameState *state)
     const char *source = NULL;
     FILE *in = NULL;
     FILE *out = NULL;
-    char line[1024];
+    char line[SETTINGS_LINE_MAX];
     int saw_mouse_look = 0;
     int saw_invert_mouse = 0;
     int saw_mouse_sensitivity = 0;
     int saw_show_fps = 0;
     int saw_volume = 0;
+    int saw_cd_music_volume = 0;
     int saw_crosshair = 0;
     int saw_gamepad_look_speed = 0;
     int saw_run_default = 0;
@@ -443,6 +465,7 @@ static void settings_save_menu_options_to_ini(const GameState *state)
                                                   &saw_mouse_sensitivity,
                                                   &saw_show_fps,
                                                   &saw_volume,
+                                                  &saw_cd_music_volume,
                                                   &saw_crosshair,
                                                   &saw_gamepad_look_speed,
                                                   &saw_run_default,
@@ -465,6 +488,7 @@ static void settings_save_menu_options_to_ini(const GameState *state)
                                                   saw_mouse_sensitivity,
                                                   saw_show_fps,
                                                   saw_volume,
+                                                  saw_cd_music_volume,
                                                   saw_crosshair,
                                                   saw_gamepad_look_speed,
                                                   saw_run_default,
@@ -524,6 +548,13 @@ static void settings_apply_persistent_menu_options(GameState *state)
             (int)state->cfg_volume);
         if (volume >= 0 && volume <= 100) {
             state->cfg_volume = (int16_t)volume;
+        }
+    }
+    {
+        int volume = settings_web_local_storage_get_int(
+            SETTINGS_WEB_CD_MUSIC_VOLUME_KEY, g_cd_music_volume);
+        if (volume >= 0 && volume <= 100) {
+            g_cd_music_volume = volume;
         }
     }
     {
@@ -756,6 +787,41 @@ static void apply_line(GameState *state, char *line)
         } else {
             printf("[SETTINGS] volume ignored (use 0..100): %s\n", val);
         }
+    } else if (strcmp(key, "cd_music_volume") == 0) {
+        char *end;
+        long volume = strtol(val, &end, 10);
+        bool parsed = end != val;
+        while (isspace((unsigned char)*end)) ++end;
+        if (parsed && (*end == '\0' || *end == '#' || *end == ';') &&
+            volume >= 0 && volume <= 100) {
+            g_cd_music_volume = (int)volume;
+        } else {
+            printf("[SETTINGS] cd_music_volume ignored (use 0..100): %s\n", val);
+        }
+#ifdef SETTINGS_DESKTOP
+    } else if (strcmp(key, "cd_music_path") == 0) {
+        size_t length = strlen(val);
+        if (val[0] == '"') {
+            char *quote = strchr(val + 1, '"');
+            if (!quote) {
+                printf("[SETTINGS] cd_music_path ignored (missing closing quote)\n");
+                return;
+            }
+            const char *tail = trim(quote + 1);
+            if (*tail && *tail != '#' && *tail != ';') {
+                printf("[SETTINGS] cd_music_path ignored (unexpected text after quoted path)\n");
+                return;
+            }
+            ++val;
+            length = (size_t)(quote - val);
+        }
+        if (length >= sizeof(g_cd_music_path)) {
+            printf("[SETTINGS] cd_music_path ignored (path too long)\n");
+            return;
+        }
+        memcpy(g_cd_music_path, val, length);
+        g_cd_music_path[length] = '\0';
+#endif
     } else if (strcmp(key, "audio_buffer_samples") == 0) {
         int n = atoi(val);
         if (n == 0 || (n >= 256 && n <= 4096)) {
@@ -895,8 +961,20 @@ static void parse_file(GameState *state, const char *path)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return;
+#ifdef SETTINGS_DESKTOP
+    char buf[SETTINGS_LINE_MAX];
+#else
     char buf[512];
+#endif
     while (fgets(buf, sizeof(buf), f)) {
+#ifdef SETTINGS_DESKTOP
+        if (strlen(buf) == sizeof(buf) - 1 && buf[sizeof(buf) - 2] != '\n') {
+            int next;
+            do { next = fgetc(f); } while (next != '\n' && next != EOF);
+            printf("[SETTINGS] Ignoring overlong line in %s\n", path);
+            continue;
+        }
+#endif
         char *cr = strchr(buf, '\r');
         if (cr) *cr = '\0';
         char *line = trim(buf);
@@ -920,10 +998,12 @@ static int try_load_settings_file(GameState *state, const char *path, const char
 
 void settings_load(GameState *state)
 {
+    g_cd_music_volume = 100;
 #if defined(AB3D_AMIGA) || defined(AB3D_DOS)
     renderer_smooth_water=false;
 #endif
-#if !defined(AB3D_DOS) && !defined(AB3D_AMIGA) && !defined(__EMSCRIPTEN__)
+#ifdef SETTINGS_DESKTOP
+    g_cd_music_path[0] = '\0';
     /* Use the same primary desktop as display_init. Refresh the defaults on
      * every INI load so commenting out a previously set value works too. */
     SDL_DisplayMode desktop;
@@ -1008,6 +1088,8 @@ void settings_save_menu_options(const GameState *state)
             SETTINGS_WEB_VOLUME_KEY,
             (int)state->cfg_volume) ||
         !settings_web_local_storage_set_int(
+            SETTINGS_WEB_CD_MUSIC_VOLUME_KEY, g_cd_music_volume) ||
+        !settings_web_local_storage_set_int(
             SETTINGS_WEB_CROSSHAIR_KEY,
             (int)(state->cfg_crosshair_colour & 7u)) ||
         !settings_web_local_storage_set_int(
@@ -1028,6 +1110,23 @@ void settings_save_menu_options(const GameState *state)
     settings_save_menu_options_to_ini(state);
 #endif
 }
+
+int settings_cd_music_volume(void)
+{
+    return g_cd_music_volume;
+}
+
+void settings_set_cd_music_volume(int volume)
+{
+    g_cd_music_volume = SDL_clamp(volume, 0, 100);
+}
+
+#ifdef SETTINGS_DESKTOP
+const char *settings_cd_music_path(void)
+{
+    return g_cd_music_path;
+}
+#endif
 
 void settings_log_recap(const GameState *state)
 {

@@ -238,6 +238,7 @@ render_threads=0
 display_mode=windowed
 weapon_post_gl=0
 volume=100
+cd_music_volume=100
 run_speed=100
 hud_bars=1
 dos_screen_size=100

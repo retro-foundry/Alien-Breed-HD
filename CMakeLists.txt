@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(ab3d1 VERSION 1.0.8 LANGUAGES C)
+project(ab3d1 VERSION 1.0.9 LANGUAGES C)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 set(CMAKE_C_STANDARD 11)
@@ -98,12 +98,15 @@ file(GLOB_RECURSE PROJECT_HEADERS
 
 add_executable(ab3d1 ${SOURCES})
 if(EMSCRIPTEN)
-  target_sources(ab3d1 PRIVATE src/emscripten_loop.c)
+  target_sources(ab3d1 PRIVATE src/emscripten_loop.c src/cd_music_web.c)
   if(AB3D_NO_THREADS)
     target_compile_definitions(ab3d1 PRIVATE AB3D_NO_THREADS)
   endif()
 elseif(AB3D_NO_THREADS)
   target_compile_definitions(ab3d1 PRIVATE AB3D_NO_THREADS)
+endif()
+if(NOT EMSCRIPTEN)
+  target_sources(ab3d1 PRIVATE src/cd_music_archive.c)
 endif()
 if(AB3D_ENABLE_FLOOR_COL_FAST)
   target_compile_definitions(ab3d1 PRIVATE AB3D_ENABLE_FLOOR_COL_FAST=1)
@@ -279,6 +282,9 @@ if(EMSCRIPTEN)
   else()
     set(AB3D_EXPECTS_CROSS_ORIGIN_ISOLATION "false")
   endif()
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/cd_music_web.js")
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/cd_music_web.js" AB3D_CD_MUSIC_WEB)
   configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/shell.html.in"
     "${CMAKE_BINARY_DIR}/emscripten_shell.html"
@@ -286,6 +292,7 @@ if(EMSCRIPTEN)
   )
   file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}/emscripten_shell.html" AB3D_SHELL_HTML_POSIX)
   string(REPLACE "\\" "/" AB3D_SHELL_HTML_POSIX "${AB3D_SHELL_HTML_POSIX}")
+  set_property(TARGET ab3d1 APPEND PROPERTY LINK_DEPENDS "${AB3D_SHELL_HTML_POSIX}")
   file(TO_CMAKE_PATH "${AB3D_EMPRELOAD}" AB3D_EMPRELOAD_POSIX)
   string(REPLACE "\\" "/" AB3D_EMPRELOAD_POSIX "${AB3D_EMPRELOAD_POSIX}")
   target_link_options(ab3d1 PRIVATE

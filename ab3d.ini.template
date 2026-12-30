@@ -88,6 +88,12 @@ display_mode=fullscreen
 
 # Master game audio volume: 0 = silent, 100 = full (linear scale).
 volume=100
+# CD soundtrack level relative to master volume, from 0 to 100.
+cd_music_volume=100
+# Desktop only. Set an absolute path or a path relative to the executable.
+# Leave blank to use Alien-Breed-3D_Amiga-CD32_EN.zip beside the executable.
+# Example: cd_music_path="D:/Amiga CDs/Alien-Breed-3D_Amiga-CD32_EN.zip"
+cd_music_path=
 
 # SDL audio callback buffer size in sample frames.
 # 0 = engine default (desktop 512, web 1024 at a 48 kHz device request).

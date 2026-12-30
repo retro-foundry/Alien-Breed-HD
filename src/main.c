@@ -41,6 +41,7 @@
 #include "display.h"
 #include "input.h"
 #include "audio.h"
+#include "cd_music.h"
 #include "io.h"
 #include "renderer_3dobj.h"
 #include "settings.h"
@@ -103,8 +104,10 @@ static void setup_game(GameState *state)
 
     display_init(state);
     input_init();
+    cd_music_init();
     audio_init();
     audio_set_master_volume((int)state->cfg_volume);
+    cd_music_set_mix_volume(state->cfg_volume, settings_cd_music_volume());
 
     display_alloc_text_screen();
 
@@ -129,6 +132,7 @@ void tear_down_game(GameState *state)
 {
     printf("\nTearDownGame\n");
 
+    cd_music_shutdown();
     audio_mt_end();
 
     io_save_passwords();

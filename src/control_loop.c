@@ -30,6 +30,7 @@
 #include "renderer.h"
 #include "input.h"
 #include "audio.h"
+#include "cd_music.h"
 #ifdef AB3D_DOS
 #include "platform_dos.h"
 #elif defined(AB3D_AMIGA)
@@ -668,6 +669,7 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
 #endif
     (void)map_ready;
 
+    cd_music_play(cd_music_level_track((unsigned)state->current_level));
     printf("[GAME] Entering main loop...\n");
 }
 
@@ -678,6 +680,7 @@ int play_the_game_after_game_loop(GameState *state)
         state->f9_pending_apply_save = true;
         printf("[GAME] Reloading level %d and applying save state\n",
                (int)state->current_level);
+        cd_music_stop();
         audio_mt_end();
         io_release_level_memory(&state->level);
         return 1;
@@ -697,6 +700,7 @@ int play_the_game_after_game_loop(GameState *state)
         state->energy = final_energy;
 
         /* Stop background music */
+        cd_music_stop();
         audio_mt_end();
 
         /* Win/loss follows game_loop (end zone, death, ESC). Do not treat ESC as victory. */
@@ -731,6 +735,7 @@ void play_the_game_finalize_session(GameState *state)
     display_amiga_end_menu();
 #endif
     /* ---- Cleanup for main menu (AB3DI.s CleanupForMainMenu ~4774) ---- */
+    cd_music_stop();
     audio_mt_end();
     display_release_copper_screen();
 

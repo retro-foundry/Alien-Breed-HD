@@ -229,6 +229,28 @@ build/Release/ab3d1.exe
 ./build/ab3d1
 ```
 
+### Optional CD32 soundtrack
+
+- **Desktop** — Put `Alien-Breed-3D_Amiga-CD32_EN.zip` beside the game executable, or point `cd_music_path` in `ab3d.ini` to the ZIP. Leave the BIN and CUE files inside the ZIP. Relative paths start at the executable's directory. Restart the game after changing the path.
+- **Web** — Drop that ZIP onto the game page. The browser reads it locally for the current session. If prompted, select **Enable CD music**.
+- **Amiga RTG** — Insert the original mixed-mode CD before starting the game. Playback uses `cd.device` or the SCSI CD-audio commands on a mounted `CD0:` through `CD9:` drive.
+- **DOS** — Insert the original mixed-mode CD before starting the game with an MSCDEX-compatible CD-ROM driver. In an emulator, mount the extracted CUE with its BIN files to expose the audio tracks.
+
+Use **Options > CD Music Volume** when the soundtrack is available. Left/Right
+adjusts it and Enter cycles it. This setting is saved in `ab3d.ini` or browser
+storage. It adjusts the CD soundtrack relative to master Volume. Physical
+drives need volume control support for intermediate levels.
+
+| CD track | Where it plays |
+| --- | --- |
+| 2 | Title menu |
+| 3 | Levels 1, 5, 9, 13 |
+| 4 | Levels 2, 6, 10, 14 |
+| 5 | Levels 3, 7, 11, 15 |
+| 6 | Levels 4, 8, 12, 16 |
+
+This follows the CD32 executable's track selection. Track 1 holds the game data. The port's short outcome cues still play after death, level completion and the ending.
+
 ---
 
 ## Weapon redraw workflow (PNG round-trip)

@@ -31,6 +31,7 @@
 #include "display.h"
 #include "input.h"
 #include "audio.h"
+#include "cd_music.h"
 #include "settings.h"
 #include "dos_screen_size.h"
 #ifdef AB3D_DOS
@@ -84,6 +85,7 @@ enum {
     INGAME_OPTIONS_MENU_RUN_SPEED,
     INGAME_OPTIONS_MENU_FPS_COUNTER,
     INGAME_OPTIONS_MENU_VOLUME,
+    INGAME_OPTIONS_MENU_CD_VOLUME,
     INGAME_OPTIONS_MENU_HUD_STYLE,
 #if defined(AB3D_AMIGA) || defined(AB3D_DOS)
     INGAME_OPTIONS_MENU_WATER_REFRACTION,
@@ -552,9 +554,14 @@ static int game_loop_move_autosave_menu_selection(GameLoopCtx *ctx, int step)
     return 0;
 }
 
+static int game_loop_main_menu_first_row(const GameLoopCtx *ctx)
+{
+    return ctx->ingame_menu_frontend ? 3 : 2;
+}
+
 static int game_loop_main_menu_item_at_line(const GameLoopCtx *ctx, int line)
 {
-    int row = 2;
+    int row = game_loop_main_menu_first_row(ctx);
 
     if (game_loop_main_menu_item_visible(ctx, INGAME_MENU_CONTINUE)) {
         if (line == row) return INGAME_MENU_CONTINUE;
@@ -579,15 +586,21 @@ static int game_loop_main_menu_item_at_line(const GameLoopCtx *ctx, int line)
     return -1;
 }
 
-static int game_loop_options_menu_item_enabled(int item)
+static int game_loop_options_menu_item_enabled(const GameLoopCtx *ctx, int item)
 {
-    return item >= 0 && item < INGAME_OPTIONS_MENU_COUNT;
+    return item >= 0 && item < INGAME_OPTIONS_MENU_COUNT &&
+           (item != INGAME_OPTIONS_MENU_CD_VOLUME || ctx->ingame_menu_cd_available);
+}
+
+static int game_loop_options_menu_row(const GameLoopCtx *ctx, int item)
+{
+    return item + 2 - (item > INGAME_OPTIONS_MENU_CD_VOLUME && !ctx->ingame_menu_cd_available);
 }
 
 static void game_loop_set_options_menu_selection(GameLoopCtx *ctx, int preferred)
 {
     if (!ctx) return;
-    if (game_loop_options_menu_item_enabled(preferred)) {
+    if (game_loop_options_menu_item_enabled(ctx, preferred)) {
         ctx->ingame_menu_selected = preferred;
         return;
     }
@@ -602,7 +615,7 @@ static int game_loop_move_options_menu_selection(GameLoopCtx *ctx, int step)
     for (int i = 0; i < INGAME_OPTIONS_MENU_COUNT; i++) {
         selected = (selected + step + INGAME_OPTIONS_MENU_COUNT) %
                    INGAME_OPTIONS_MENU_COUNT;
-        if (game_loop_options_menu_item_enabled(selected)) {
+        if (game_loop_options_menu_item_enabled(ctx, selected)) {
             if (ctx->ingame_menu_selected == selected)
                 return 0;
             ctx->ingame_menu_selected = selected;
@@ -612,10 +625,14 @@ static int game_loop_move_options_menu_selection(GameLoopCtx *ctx, int step)
     return 0;
 }
 
-static int game_loop_options_menu_item_at_line(int line)
+static int game_loop_options_menu_item_at_line(const GameLoopCtx *ctx, int line)
 {
-    int item = line - 2;
-    return game_loop_options_menu_item_enabled(item) ? item : -1;
+    for (int item = 0; item < INGAME_OPTIONS_MENU_COUNT; ++item) {
+        if (game_loop_options_menu_item_enabled(ctx, item) &&
+            game_loop_options_menu_row(ctx, item) == line)
+            return item;
+    }
+    return -1;
 }
 
 static int game_loop_menu_item_at_line(const GameLoopCtx *ctx, int line)
@@ -626,7 +643,7 @@ static int game_loop_menu_item_at_line(const GameLoopCtx *ctx, int line)
         return game_loop_main_menu_item_at_line(ctx, line);
 
     if (ctx->ingame_menu_screen == INGAME_MENU_SCREEN_OPTIONS)
-        return game_loop_options_menu_item_at_line(line);
+        return game_loop_options_menu_item_at_line(ctx, line);
 
     if (ctx->ingame_menu_screen == INGAME_MENU_SCREEN_AUTOSAVES) {
         if (line >= 2 && line < 2 + PLAYER_AUTOSAVE_SLOT_COUNT) {
@@ -684,9 +701,6 @@ static void game_loop_start_front_menu_music(GameState *state, GameLoopCtx *ctx)
     (void)state;
     if (!ctx || ctx->front_menu_music_started)
         return;
-#ifdef AB3D_AMIGA
-    renderer_amiga_release_gameplay();
-#endif
     audio_load_module(FRONT_MENU_TITLE_MODULE);
     audio_init_module();
     audio_play_module();
@@ -696,14 +710,22 @@ static void game_loop_start_front_menu_music(GameState *state, GameLoopCtx *ctx)
 static void game_loop_maybe_start_front_menu_music(GameState *state,
                                                    GameLoopCtx *ctx)
 {
-    if (game_loop_front_menu_music_ready())
+    if (cd_music_update()) {
+        if (ctx->front_menu_music_started) {
+            audio_stop_player();
+            audio_unload_module();
+            ctx->front_menu_music_started = 0;
+        }
+    } else if (game_loop_front_menu_music_ready()) {
         game_loop_start_front_menu_music(state, ctx);
+    }
 }
 
 static void game_loop_stop_front_menu_music(GameLoopCtx *ctx)
 {
     if (!ctx)
         return;
+    cd_music_stop();
     audio_stop_player();
     audio_unload_module();
     ctx->front_menu_music_started = 0;
@@ -738,6 +760,7 @@ static void game_loop_apply_volume(GameState *state)
     else if (state->cfg_volume > 100)
         state->cfg_volume = 100;
     audio_set_master_volume((int)state->cfg_volume);
+    cd_music_set_mix_volume(state->cfg_volume, settings_cd_music_volume());
     settings_save_menu_options(state);
 }
 
@@ -756,6 +779,13 @@ static void game_loop_adjust_volume(GameState *state,
     game_loop_play_menu_accept_sound(state);
     game_loop_pause_timing(state, ctx);
     game_loop_draw_ingame_menu(state, ctx);
+}
+
+static void game_loop_set_cd_volume(GameState *state, int volume)
+{
+    settings_set_cd_music_volume(volume);
+    cd_music_set_mix_volume(state->cfg_volume, settings_cd_music_volume());
+    settings_save_menu_options(state);
 }
 
 static const char *game_loop_crosshair_label(uint8_t colour)
@@ -932,6 +962,11 @@ static void game_loop_draw_ingame_menu(GameState *state, const GameLoopCtx *ctx)
     }
 
     if (ctx->ingame_menu_screen == INGAME_MENU_SCREEN_OPTIONS) {
+#ifdef AB3D_DOS
+        /* Keep the native 13-pixel glyphs on one page in 320x200. */
+        if (ctx->ingame_menu_cd_available)
+            display_draw_line_of_text("", 0);
+#endif
         display_draw_line_of_text("OPTIONS", 1);
 
         snprintf(line, sizeof(line), "%c MOUSE LOOK   : %s",
@@ -991,33 +1026,40 @@ static void game_loop_draw_ingame_menu(GameState *state, const GameLoopCtx *ctx)
                  state ? (int)state->cfg_volume : 100);
         display_draw_line_of_text(line, INGAME_OPTIONS_MENU_VOLUME + 2);
 
+        if (ctx->ingame_menu_cd_available) {
+            snprintf(line, sizeof(line), "%c CD MUSIC VOLUME: %3d%%",
+                     ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_CD_VOLUME ? '>' : ' ',
+                     settings_cd_music_volume());
+            display_draw_line_of_text(line, game_loop_options_menu_row(ctx, INGAME_OPTIONS_MENU_CD_VOLUME));
+        }
+
         snprintf(line, sizeof(line), "%c HUD          : %s",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_HUD_STYLE) ?
                  '>' : ' ',
                  (!state || state->cfg_hud_bars) ? "BARS" : "NUMBERS");
-        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_HUD_STYLE + 2);
+        display_draw_line_of_text(line, game_loop_options_menu_row(ctx, INGAME_OPTIONS_MENU_HUD_STYLE));
 
 #if defined(AB3D_AMIGA) || defined(AB3D_DOS)
         snprintf(line, sizeof(line), "%c WATER EFFECT : %s",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_WATER_REFRACTION) ? '>' : ' ',
                  renderer_smooth_water ? "SMOOTH" : "ORIGINAL");
-        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_WATER_REFRACTION + 2);
+        display_draw_line_of_text(line, game_loop_options_menu_row(ctx, INGAME_OPTIONS_MENU_WATER_REFRACTION));
 #endif
 
 #ifdef AB3D_DOS
         snprintf(line, sizeof(line), "%c SCREEN SIZE  : %3d%%",
                  (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_SCREEN_SIZE) ? '>' : ' ',
                  state ? (int)state->cfg_dos_screen_size : DOS_SCREEN_SIZE_DEFAULT);
-        display_draw_line_of_text(line, INGAME_OPTIONS_MENU_SCREEN_SIZE + 2);
+        display_draw_line_of_text(line, game_loop_options_menu_row(ctx, INGAME_OPTIONS_MENU_SCREEN_SIZE));
 #endif
         display_draw_line_of_text(
             (ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_BACK) ?
-            "> BACK" : "  BACK", INGAME_OPTIONS_MENU_BACK + 2);
+            "> BACK" : "  BACK", game_loop_options_menu_row(ctx, INGAME_OPTIONS_MENU_BACK));
         game_loop_present_menu(state, ctx);
         return;
     }
 
-    int row = 2;
+    int row = game_loop_main_menu_first_row(ctx);
 
     if (game_loop_main_menu_item_visible(ctx, INGAME_MENU_CONTINUE)) {
         display_draw_line_of_text((ctx->ingame_menu_selected == INGAME_MENU_CONTINUE) ?
@@ -1066,6 +1108,7 @@ static void game_loop_return_to_options_menu(GameState *state, GameLoopCtx *ctx,
                                              int preferred)
 {
     ctx->ingame_menu_screen = INGAME_MENU_SCREEN_OPTIONS;
+    ctx->ingame_menu_cd_available = cd_music_available();
     game_loop_set_options_menu_selection(ctx, preferred);
     input_clear_keyboard(state->key_map);
     game_loop_pause_timing(state, ctx);
@@ -1294,6 +1337,12 @@ static void game_loop_select_options_menu_item(GameState *state, GameLoopCtx *ct
         game_loop_apply_volume(state);
         break;
 
+    case INGAME_OPTIONS_MENU_CD_VOLUME: {
+        int volume = settings_cd_music_volume() + INGAME_MENU_VOLUME_STEP;
+        game_loop_set_cd_volume(state, volume > 100 ? 0 : volume);
+        break;
+    }
+
     case INGAME_OPTIONS_MENU_BACK:
         game_loop_return_to_ingame_main_menu(state, ctx, INGAME_MENU_OPTIONS);
         return;
@@ -1432,6 +1481,15 @@ static int game_loop_update_ingame_menu_mouse(GameState *state, GameLoopCtx *ctx
 
 static int game_loop_update_ingame_menu(GameState *state, GameLoopCtx *ctx)
 {
+    if (ctx->ingame_menu_screen == INGAME_MENU_SCREEN_OPTIONS) {
+        bool available = cd_music_available();
+        if (ctx->ingame_menu_cd_available != available) {
+            ctx->ingame_menu_cd_available = available;
+            if (!available && ctx->ingame_menu_selected == INGAME_OPTIONS_MENU_CD_VOLUME)
+                ctx->ingame_menu_selected = INGAME_OPTIONS_MENU_VOLUME;
+            game_loop_draw_ingame_menu(state, ctx);
+        }
+    }
 #if defined(AB3D_AMIGA) || defined(AB3D_DOS)
     int initial_selection=ctx->ingame_menu_selected;
 #endif
@@ -1561,6 +1619,18 @@ static int game_loop_update_ingame_menu(GameState *state, GameLoopCtx *ctx)
             game_loop_clear_queued_actions();
             return 1;
 
+        case INGAME_OPTIONS_MENU_CD_VOLUME:
+            if (menu_left) delta -= INGAME_MENU_VOLUME_STEP;
+            if (menu_right) delta += INGAME_MENU_VOLUME_STEP;
+            if (delta != 0) {
+                game_loop_set_cd_volume(state, settings_cd_music_volume() + delta);
+                game_loop_play_menu_accept_sound(state);
+                game_loop_pause_timing(state, ctx);
+                game_loop_draw_ingame_menu(state, ctx);
+            }
+            game_loop_clear_queued_actions();
+            return 1;
+
         default:
             break;
         }
@@ -1619,6 +1689,10 @@ void game_loop_front_menu_init(GameLoopCtx *ctx, GameState *state)
     game_loop_clear_queued_actions();
     game_loop_pause_timing(state, ctx);
     input_set_menu_mouse_active(true, state->key_map);
+#ifdef AB3D_AMIGA
+    renderer_amiga_release_gameplay();
+#endif
+    cd_music_play(2);
     game_loop_maybe_start_front_menu_music(state, ctx);
     game_loop_draw_ingame_menu(state, ctx);
 }
@@ -1661,6 +1735,7 @@ int game_loop_front_menu_tick(GameState *state, GameLoopCtx *ctx)
 void game_loop_tick(GameState *state, GameLoopCtx *ctx)
 {
     if (!state->running) return;
+    cd_music_update();
 #ifdef AB3D_AMIGA
     uint64_t logic_start=(amiga_coarse_profile || amiga_benchmark_frames>0)?SDL_GetPerformanceCounter():0;
 #endif

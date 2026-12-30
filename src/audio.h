@@ -7,6 +7,7 @@
 
 #ifndef AUDIO_H
 #define AUDIO_H
+#include <stdbool.h>
 #include <stdint.h>
 #include "audio_progress.h"
 
@@ -32,6 +33,12 @@ void audio_play_module_blocking_once_with_tick(const char *filename,
                                                audio_blocking_tick_fn tick,
                                                void *userdata);
 void audio_unload_module(void);
+
+#if !defined(AB3D_DOS) && !defined(AB3D_AMIGA) && !defined(__EMSCRIPTEN__)
+/* Takes ownership of SDL-allocated 44.1 kHz, signed 16-bit LE stereo PCM. */
+bool audio_play_cd_pcm(uint8_t *pcm, uint32_t length);
+void audio_set_cd_volume(int volume);
+#endif
 
 #if defined(__EMSCRIPTEN__)
 /* One-shot module playback without blocking the main thread (Web Audio + rAF). */

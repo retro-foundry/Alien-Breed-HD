@@ -8,6 +8,7 @@
  */
 
 #include "audio.h"
+#include "cd_music.h"
 #include "io.h"
 #include <SDL.h>
 #include <ctype.h>
@@ -72,6 +73,7 @@ typedef struct {
     int     loaded;
     int     playing;
     int     loop;
+    bool    cd;
     int     volume; /* 0..255 */
 } MusicTrack;
 
@@ -82,16 +84,25 @@ static Channel           g_channels[MAX_CHANNELS];
 static MusicTrack        g_music;
 static int               g_audio_ready = 0;
 static int               g_master_volume = 100; /* 0..100, scales music and SFX playback */
+static int               g_cd_volume = 100;     /* Effective master × CD music gain */
 /* Software replacement for AB3DI.s oknothalf/nowaterfull's CIA filter switch.
  * Two-pole Butterworth, 2.2 kHz: an audible Amiga-style low-pass, not a
  * cycle-exact model of the analog circuit. All state is audio-device locked. */
 static int g_underwater;
 static float g_filter_b0, g_filter_b1, g_filter_b2, g_filter_a1, g_filter_a2;
-static float g_filter_z1, g_filter_z2, g_filter_wet;
+static float g_filter_z1[2], g_filter_z2[2], g_filter_wet;
+
+static void audio_filter_reset(void)
+{
+    g_underwater = 0;
+    memset(g_filter_z1, 0, sizeof(g_filter_z1));
+    memset(g_filter_z2, 0, sizeof(g_filter_z2));
+    g_filter_wet = 0.0f;
+}
 
 static void audio_filter_init(void)
 {
-    /* The device is opened with no format changes: signed 16-bit mono. */
+    /* The device is opened with no format changes: signed 16-bit PCM. */
     float k = tanf(3.14159265358979323846f * 2200.0f / (float)g_spec.freq);
     float norm = 1.0f / (1.0f + 1.41421356237f * k + k * k);
     g_filter_b0 = k * k * norm;
@@ -99,19 +110,14 @@ static void audio_filter_init(void)
     g_filter_b2 = g_filter_b0;
     g_filter_a1 = 2.0f * (k * k - 1.0f) * norm;
     g_filter_a2 = (1.0f - 1.41421356237f * k + k * k) * norm;
-    g_underwater = 0;
-    g_filter_z1 = g_filter_z2 = g_filter_wet = 0.0f;
+    audio_filter_reset();
 }
 
 static void audio_filter_output(Uint8 *stream, int len)
 {
     Sint16 *samples = (Sint16 *)stream;
     const float ramp = 1.0f / (0.020f * (float)g_spec.freq);
-    for (int i = 0; i < len / (int)sizeof(*samples); i++) {
-        float dry = (float)samples[i];
-        float filtered = g_filter_b0 * dry + g_filter_z1;
-        g_filter_z1 = g_filter_b1 * dry - g_filter_a1 * filtered + g_filter_z2;
-        g_filter_z2 = g_filter_b2 * dry - g_filter_a2 * filtered;
+    for (int i = 0; i < len / (int)sizeof(*samples); i += g_spec.channels) {
         if (g_underwater) {
             g_filter_wet += ramp;
             if (g_filter_wet > 1.0f) g_filter_wet = 1.0f;
@@ -119,10 +125,16 @@ static void audio_filter_output(Uint8 *stream, int len)
             g_filter_wet -= ramp;
             if (g_filter_wet < 0.0f) g_filter_wet = 0.0f;
         }
-        float out = dry + (filtered - dry) * g_filter_wet;
-        if (out > 32767.0f) out = 32767.0f;
-        if (out < -32768.0f) out = -32768.0f;
-        samples[i] = (Sint16)out;
+        for (int ch = 0; ch < g_spec.channels; ++ch) {
+            float dry = (float)samples[i + ch];
+            float filtered = g_filter_b0 * dry + g_filter_z1[ch];
+            g_filter_z1[ch] = g_filter_b1 * dry - g_filter_a1 * filtered + g_filter_z2[ch];
+            g_filter_z2[ch] = g_filter_b2 * dry - g_filter_a2 * filtered;
+            float out = dry + (filtered - dry) * g_filter_wet;
+            if (out > 32767.0f) out = 32767.0f;
+            if (out < -32768.0f) out = -32768.0f;
+            samples[i + ch] = (Sint16)out;
+        }
     }
 }
 /* Coalesce active voices of the same sample queued during a logic tick. */
@@ -183,14 +195,12 @@ static void music_unload_locked(void)
     g_music.loaded = 0;
     g_music.playing = 0;
     g_music.loop = 1;
+    g_music.cd = false;
     g_music.volume = MUSIC_DEFAULT_VOL;
 }
 
-static void audio_callback(void *userdata, Uint8 *stream, int len)
+static void mix_music(Uint8 *stream, int len)
 {
-    (void)userdata;
-    memset(stream, 0, (size_t)len);
-
     if (g_music.playing && g_music.loaded && g_music.data && g_music.length > 0) {
         Uint32 out_pos = 0;
         Uint32 out_remain = (Uint32)len;
@@ -211,12 +221,8 @@ static void audio_callback(void *userdata, Uint8 *stream, int len)
             int mix_vol = g_music.volume;
             if (mix_vol < 0) mix_vol = 0;
             if (mix_vol > 255) mix_vol = 255;
-            if (g_master_volume <= 0) {
-                mix_vol = 0;
-            } else {
-                mix_vol = (mix_vol * g_master_volume + 50) / 100;
-                if (mix_vol > 255) mix_vol = 255;
-            }
+            int gain = g_music.cd ? g_cd_volume : g_master_volume;
+            mix_vol = (mix_vol * gain + 50) / 100;
             mix_vol = (mix_vol * 128) / 255;
 
             if (mix_vol > 0) {
@@ -229,6 +235,14 @@ static void audio_callback(void *userdata, Uint8 *stream, int len)
             out_remain -= to_mix;
         }
     }
+}
+
+static void audio_callback(void *userdata, Uint8 *stream, int len)
+{
+    (void)userdata;
+    memset(stream, 0, (size_t)len);
+
+    if (!g_music.cd) mix_music(stream, len);
 
     for (int c = 0; c < MAX_CHANNELS; c++) {
         Channel *ch = &g_channels[c];
@@ -261,6 +275,8 @@ static void audio_callback(void *userdata, Uint8 *stream, int len)
         }
     }
     audio_filter_output(stream, len);
+    /* CD audio is routed independently of Paula's underwater filter. */
+    if (g_music.cd) mix_music(stream, len);
 }
 
 /* Lowercase the filename part of path in place (from last '/' or '\\' to end). */
@@ -536,6 +552,12 @@ void audio_init(void)
     want.samples = (Uint16)desired_samples;
     want.callback = audio_callback;
     want.userdata = NULL;
+#if !defined(__EMSCRIPTEN__)
+    if (cd_music_available()) {
+        want.freq = 44100;
+        want.channels = 2;
+    }
+#endif
 
     g_device = SDL_OpenAudioDevice(NULL, 0, &want, &g_spec, 0);
     if (g_device == 0) {
@@ -594,8 +616,43 @@ void audio_set_master_volume(int volume_0_to_100)
         volume_0_to_100 = 0;
     else if (volume_0_to_100 > 100)
         volume_0_to_100 = 100;
+    if (g_device) SDL_LockAudioDevice(g_device);
     g_master_volume = volume_0_to_100;
+    if (g_device) SDL_UnlockAudioDevice(g_device);
 }
+
+#if !defined(__EMSCRIPTEN__)
+void audio_set_cd_volume(int volume)
+{
+    if (g_device) SDL_LockAudioDevice(g_device);
+    g_cd_volume = SDL_clamp(volume, 0, 100);
+    if (g_device) SDL_UnlockAudioDevice(g_device);
+}
+
+bool audio_play_cd_pcm(uint8_t *pcm, uint32_t length)
+{
+    if (!g_audio_ready || g_spec.freq != 44100 || g_spec.channels != 2) {
+        SDL_free(pcm);
+        return false;
+    }
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+    for (uint32_t i = 0; i < length; i += 2) {
+        uint8_t low = pcm[i];
+        pcm[i] = pcm[i + 1];
+        pcm[i + 1] = low;
+    }
+#endif
+    SDL_LockAudioDevice(g_device);
+    music_unload_locked();
+    g_music.data = pcm;
+    g_music.length = length;
+    g_music.loaded = 1;
+    g_music.playing = 1;
+    g_music.cd = true;
+    SDL_UnlockAudioDevice(g_device);
+    return true;
+}
+#endif
 
 void audio_shutdown(void)
 {
@@ -912,8 +969,7 @@ void audio_stop_all(void)
 {
     if (!g_audio_ready || g_device == 0) return;
     SDL_LockAudioDevice(g_device);
-    g_underwater = 0;
-    g_filter_z1 = g_filter_z2 = g_filter_wet = 0.0f;
+    audio_filter_reset();
     for (int c = 0; c < MAX_CHANNELS; c++) {
         g_channels[c].sample_data = NULL;
         g_channels[c].position = 0;
@@ -924,14 +980,8 @@ void audio_stop_all(void)
 
 void audio_mt_init(void)
 {
-    static int logged_disabled = 0;
     if (!g_audio_ready || g_device == 0) return;
-    /* User preference: disable in-level background music. */
     audio_unload_module();
-    if (!logged_disabled) {
-        logged_disabled = 1;
-        printf("[MUSIC] in-game music disabled\n");
-    }
 }
 
 void audio_mt_end(void)

@@ -53,6 +53,16 @@ that filter, and on exit it restores the previous system setting.
 - Scroll the mouse wheel to cycle through available weapons during play.
   NewMouse-compatible drivers and AmigaOS 3.2 extended mouse events are
   supported.
+- For the optional CD32 soundtrack, insert the original mixed-mode disc.
+  The game uses `cd.device` or SCSI CD audio on a mounted `CD0:` through
+  `CD9:` drive. Use a drive and audio connection that support CD playback.
+  In an emulator, extract `Alien-Breed-3D_Amiga-CD32_EN.zip` and mount its
+  CUE file with all its BIN files in the same directory. Track 2 is the
+  title theme. Tracks 3 through 6 rotate by level.
+- **Options > CD Music Volume** appears when the game detects the soundtrack.
+  Use Left/Right to adjust it or Enter to cycle it. The setting is saved as
+  `cd_music_volume` in `ab3d.ini` and is relative to master Volume.
+  0% mutes the CD. Intermediate levels require drive volume support.
 
 The executable reads `ab3d.ini` and writes its log and saved preferences in
 its own directory. For automated testing, `--width 640 --height 480` selects
@@ -620,8 +630,8 @@ cmake --build build/amiga-rtg-020 --target ab3d_amiga_package
 ```
 
 The playable directory and versioned Amiga ZIP archive are under each build's
-`package` directory, for example `ABHD-Amiga-68020-v1.0.8.zip` or
-`ABHD-Amiga-68060-v1.0.8.zip`. Stable-version names fit the classic 30-character
+`package` directory, for example `ABHD-Amiga-68020-v1.0.9.zip` or
+`ABHD-Amiga-68060-v1.0.9.zip`. Stable-version names fit the classic 30-character
 FFS limit. Long prerelease archive names can be shortened before copying to an
 Amiga. The extracted game directory and executable are named `AB3D-RTG`.
 The package losslessly expands the original compressed assets during the host build

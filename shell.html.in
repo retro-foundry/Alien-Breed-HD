@@ -223,6 +223,23 @@
           display: none;
         }
       }
+      .cd-music {
+        position: fixed;
+        bottom: 1rem;
+        left: 1rem;
+        z-index: 11;
+        max-width: min(28rem, calc(100vw - 2rem));
+        font: 0.875rem system-ui, sans-serif;
+        pointer-events: none;
+      }
+      #cd-music-status:not(:empty), #cd-music-enable:not([hidden]) {
+        display: block;
+        padding: 0.55rem 0.8rem;
+        border-radius: 0.35rem;
+        background: #15151b;
+        color: #f2f2f6;
+      }
+      #cd-music-enable { pointer-events: auto; }
       .credit-overlay {
         position: fixed;
         top: 12px;
@@ -385,6 +402,10 @@
   <body>
     <div class="emscripten">
       <canvas id="canvas" class="game" oncontextmenu="event.preventDefault()"></canvas>
+      <div class="cd-music">
+        <div id="cd-music-status" role="status"></div>
+        <button type="button" id="cd-music-enable" hidden>Enable CD music</button>
+      </div>
       <div class="ab3d-preloader" id="ab3dPreloader" role="status" aria-live="polite">
         <div class="ab3d-preloader__frame">
           <p class="ab3d-preloader__kicker">System Boot</p>
@@ -434,6 +455,10 @@
       <div class="remote-multiplayer-tip__note">
         Audio may stay muted until you click or tap the page (browser autoplay policy).
       </div>
+      <p class="remote-multiplayer-tip__note">
+        For the CD32 soundtrack, drop <strong>Alien-Breed-3D_Amiga-CD32_EN.zip</strong> onto this window.
+        Adjust it under <strong>Options &gt; CD Music Volume</strong> once the soundtrack is loaded.
+      </p>
     </div>
     <script type="text/javascript">
       (function() {
@@ -613,12 +638,15 @@
                 Module.SDL2.audioContext.resume();
             }
             if (Module.SDL2.audioContext.state == 'running') {
-                $game.removeEventListener('click', resumeAudio);
+                document.removeEventListener('click', resumeAudio);
                 document.removeEventListener('keydown', resumeAudio);
             }
         }
-        $game.addEventListener('click', resumeAudio);
+        document.addEventListener('click', resumeAudio);
         document.addEventListener('keydown', resumeAudio);
+    </script>
+    <script type="text/javascript">
+@AB3D_CD_MUSIC_WEB@
     </script>
     {{{ SCRIPT }}}
   </body>

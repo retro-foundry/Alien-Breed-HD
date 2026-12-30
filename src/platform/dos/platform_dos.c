@@ -13,6 +13,7 @@
 #include "game_data.h"
 #include "level.h"
 #include "audio.h"
+#include "cd_music.h"
 #include "player.h"
 #include "renderer_alloc.h"
 #include "renderer_fixed.h"
@@ -240,6 +241,15 @@ void dos_check_frontend(GameState *state)
     game_loop_front_menu_init(&ctx,state);
     for(int i=0;i<12;i++) { game_loop_front_menu_tick(state,&ctx);SDL_Delay(20); }
     dos_capture_frame("MENU.BMP");
+    if (cd_music_available() && !ctx.ingame_menu_autosave_count) {
+        check_key(state, &ctx, SDL_SCANCODE_DOWN);
+        check_key(state, &ctx, SDL_SCANCODE_RETURN);
+        if (!ctx.ingame_menu_cd_available)
+            ab3d_fatal("DOS Options did not show the mounted CD soundtrack");
+        printf("[DOSCHECK] CD soundtrack option fits the native menu\n");
+        check_key(state, &ctx, SDL_SCANCODE_ESCAPE);
+        check_key(state, &ctx, SDL_SCANCODE_UP);
+    }
     check_key(state,&ctx,SDL_SCANCODE_RETURN);
     check_key(state,&ctx,SDL_SCANCODE_UP);
     check_key(state,&ctx,SDL_SCANCODE_RETURN);

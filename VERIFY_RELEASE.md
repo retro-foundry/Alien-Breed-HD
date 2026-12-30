@@ -36,8 +36,8 @@ gh attestation verify alien-breed-3d-i-v1.0.0-windows-x64.zip --repo retro-found
 gh attestation verify alien-breed-3d-i-v1.0.0-linux-x64.tar.gz --repo retro-foundry/Alien-Breed-HD
 
 gh attestation verify ABHD-DOS.zip --repo retro-foundry/Alien-Breed-HD
-gh attestation verify ABHD-Amiga-68020-v1.0.8.zip --repo retro-foundry/Alien-Breed-HD
-gh attestation verify ABHD-Amiga-68060-v1.0.8.zip --repo retro-foundry/Alien-Breed-HD
+gh attestation verify ABHD-Amiga-68020-v1.0.9.zip --repo retro-foundry/Alien-Breed-HD
+gh attestation verify ABHD-Amiga-68060-v1.0.9.zip --repo retro-foundry/Alien-Breed-HD
 gh attestation verify SHA256SUMS.txt --repo retro-foundry/Alien-Breed-HD
 ```
 

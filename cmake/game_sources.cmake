@@ -18,6 +18,7 @@ set(SOURCES
     src/display.c
     src/input.c
     src/audio.c
+    src/cd_music.c
     src/audio_spatial.c
     src/io.c
     src/settings.c

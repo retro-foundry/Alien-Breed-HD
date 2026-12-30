@@ -5,6 +5,7 @@ endif()
 include("${CMAKE_CURRENT_LIST_DIR}/game_sources.cmake")
 list(REMOVE_ITEM SOURCES src/audio.c)
 add_executable(ab3d1 ${SOURCES} src/platform/dos/audio_dos.c src/platform/dos/platform_dos.c
+  src/platform/dos/cd_music_dos.c
   src/platform/dos/ui_dos.c src/platform/dos/ui_surface_dos.c src/platform/dos/raster_dos.c
   src/platform/dos/text_dos.c src/platform/dos/video_dos.c)
 target_include_directories(ab3d1 BEFORE PRIVATE src/platform/dos)

@@ -12,7 +12,8 @@ include("${CMAKE_CURRENT_LIST_DIR}/game_sources.cmake")
 list(REMOVE_ITEM SOURCES src/audio.c)
 add_executable(ab3d1 ${SOURCES}
   src/platform/amiga/amiga_platform.c src/platform/amiga/amiga_video.c
-  src/platform/amiga/amiga_audio.c src/platform/amiga/amiga_raster.c)
+  src/platform/amiga/amiga_audio.c src/platform/amiga/amiga_cd_music.c
+  src/platform/amiga/amiga_raster.c)
 target_include_directories(ab3d1 PRIVATE src src/platform/amiga third_party "${sdl2_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(ab3d1 PRIVATE AB3D_AMIGA AB3D_NATIVE_RGB565 AB3D_NO_THREADS AB3D_RELEASE
   SDL_MAIN_HANDLED AB3D_CW_COL_MAJOR=0 SKY_BILINEAR_FILTER=0 AB3D_ENABLE_FLOOR_COL_FAST=1)

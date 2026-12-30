@@ -1,4 +1,19 @@
-ALIEN BREED 3D I (PC PORT) - v1.0.8
+ALIEN BREED 3D I (PC PORT) - v1.0.9
+
+OPTIONAL CD32 MUSIC
+Use the archive named Alien-Breed-3D_Amiga-CD32_EN.zip.
+- Desktop: Leave it zipped and place it beside the game executable before launch.
+  You can also set its path in ab3d.ini, for example:
+  cd_music_path="D:/Amiga CDs/Alien-Breed-3D_Amiga-CD32_EN.zip"
+  Relative paths start at the executable's directory. Restart after changing it.
+- Web: Drop the ZIP onto the game window. Select Enable CD music if prompted.
+- Amiga and DOS: Insert the original CD before launch. In an emulator,
+  extract the ZIP and mount its CUE file with the BIN files beside it.
+Open Options > CD Music Volume when the soundtrack is available. Use
+Left/Right to adjust it or Enter to cycle it. 0% mutes the CD music.
+The game saves this setting. The regular Volume option is the master level.
+Track 2 plays on the title screen. Tracks 3-6 rotate through the levels.
+
 CONTROLS
 
 MOVEMENT

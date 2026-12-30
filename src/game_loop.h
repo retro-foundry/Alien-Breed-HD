@@ -58,6 +58,7 @@ typedef struct GameLoopCtx {
     int front_menu_music_started;
     int ingame_menu_screen;
     int ingame_menu_selected;
+    bool ingame_menu_cd_available;
     int ingame_menu_autosave_count;
     int ingame_menu_autosave_selected_slot;
     int ingame_menu_autosave_available[PLAYER_AUTOSAVE_SLOT_COUNT];
