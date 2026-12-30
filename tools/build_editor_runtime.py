@@ -29,10 +29,8 @@ def main() -> None:
     match = re.search(r'set\(SOURCES\s+(.*?)\n\)', source_list, re.S)
     if match is None:
         parser.error('Cannot read the game source list in cmake/game_sources.cmake.')
-    sources = [source for source in match.group(1).split() if source != 'src/main.c']
-    # Keep the web audio backend. preview.c supplies its own main loop.
-    sources.append('src/cd_music_web.c')
-    objects = [build / 'CMakeFiles/ab3d1.dir' / (source + '.o') for source in sources]
+    objects = [build / 'CMakeFiles/ab3d1.dir' / (source + '.o')
+               for source in match.group(1).split() if source != 'src/main.c']
     for path in objects:
         if not path.is_file():
             parser.error(f'Missing game object: {path}. Build the emscripten-release preset first.')

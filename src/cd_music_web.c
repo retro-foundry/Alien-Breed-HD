@@ -1,5 +1,6 @@
 #include "cd_music.h"
 
+#if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
 
 EM_JS(void, web_cd_init, (const uint32_t *layout, unsigned count, unsigned sector_bytes), {
@@ -52,3 +53,4 @@ bool cd_music_update(void) { return web_cd_playing() != 0; }
 void cd_music_stop(void) { web_cd_play(0); }
 void cd_music_set_volume(int volume) { web_cd_volume(volume); }
 void cd_music_shutdown(void) { web_cd_shutdown(); }
+#endif

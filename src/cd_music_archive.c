@@ -1,4 +1,6 @@
 #include "cd_music.h"
+
+#if !defined(AB3D_DOS) && !defined(AB3D_AMIGA) && !defined(__EMSCRIPTEN__)
 #include "audio.h"
 #include "io.h"
 #include "logging.h"
@@ -220,3 +222,4 @@ void cd_music_shutdown(void)
     if (archive) SDL_RWclose(archive);
     archive = NULL;
 }
+#endif

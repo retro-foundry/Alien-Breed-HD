@@ -19,6 +19,8 @@ set(SOURCES
     src/input.c
     src/audio.c
     src/cd_music.c
+    src/cd_music_archive.c
+    src/cd_music_web.c
     src/audio_spatial.c
     src/io.c
     src/settings.c
