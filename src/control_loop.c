@@ -48,6 +48,9 @@
 #define LEVEL_TEXT_FADE_STEPS_NATIVE 8
 #define LEVEL_TEXT_FADE_FRAME_MS     20
 #define LEVEL_TEXT_MIN_DISMISS_MS    750
+#define VICTORY_CD_FADE_MS           600
+#define VICTORY_FANFARE              "sounds/mt/WellDone.mt"
+#define FINAL_VICTORY_FANFARE        "sounds/mt/EndGame.mt"
 
 static void control_game_over_fade_tick(AudioProgress progress_0_to_1, void *userdata);
 static void control_level_complete_fade_tick(AudioProgress progress_0_to_1, void *userdata);
@@ -669,8 +672,20 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
 #endif
     (void)map_ready;
 
-    cd_music_play(cd_music_level_track((unsigned)state->current_level));
+    cd_music_play_level((unsigned)state->current_level);
     printf("[GAME] Entering main loop...\n");
+}
+
+static bool control_final_victory(const GameState *state)
+{
+    return state->finished_level == 1 && state->energy > 0 &&
+           state->current_level >= MAX_LEVELS - 1 && !state->restart_game_requested;
+}
+
+static void control_stop_level_music(void)
+{
+    cd_music_stop();
+    audio_mt_end();
 }
 
 int play_the_game_after_game_loop(GameState *state)
@@ -680,8 +695,7 @@ int play_the_game_after_game_loop(GameState *state)
         state->f9_pending_apply_save = true;
         printf("[GAME] Reloading level %d and applying save state\n",
                (int)state->current_level);
-        cd_music_stop();
-        audio_mt_end();
+        control_stop_level_music();
         io_release_level_memory(&state->level);
         return 1;
     }
@@ -699,9 +713,9 @@ int play_the_game_after_game_loop(GameState *state)
         }
         state->energy = final_energy;
 
-        /* Stop background music */
-        cd_music_stop();
-        audio_mt_end();
+        /* Keep the final level's CD track available for the victory fade. */
+        if (!control_final_victory(state))
+            control_stop_level_music();
 
         /* Win/loss follows game_loop (end zone, death, ESC). Do not treat ESC as victory. */
         if (state->finished_level == 1 && final_energy > 0) {
@@ -712,7 +726,7 @@ int play_the_game_after_game_loop(GameState *state)
                 }
             }
             if (state->current_level >= MAX_LEVELS - 1) {
-                printf("[GAME] Final level complete! %s\n", end_game_text);
+                printf("[GAME] Final level complete!\n");
                 state->max_level = MAX_LEVELS - 1;
             }
         } else {
@@ -735,8 +749,8 @@ void play_the_game_finalize_session(GameState *state)
     display_amiga_end_menu();
 #endif
     /* ---- Cleanup for main menu (AB3DI.s CleanupForMainMenu ~4774) ---- */
-    cd_music_stop();
-    audio_mt_end();
+    if (!control_final_victory(state))
+        control_stop_level_music();
     display_release_copper_screen();
 
     io_release_level_memory(&state->level);
@@ -798,6 +812,239 @@ static void control_level_complete_fade_tick(AudioProgress progress_0_to_1, void
     if (alpha > 255) alpha = 255;
     display_set_screen_tint(255, 255, 255, alpha);
     display_present_last_frame(NULL);
+}
+
+static bool control_victory_cd_fade_frame(const GameState *state, Uint32 started)
+{
+    int cd_volume = settings_cd_music_volume();
+    int gain = (state->cfg_volume * cd_volume + 50) / 100;
+    Uint32 elapsed = SDL_GetTicks() - started;
+    if (gain == 0 || elapsed >= VICTORY_CD_FADE_MS || !cd_music_update()) {
+        control_stop_level_music();
+        cd_music_set_mix_volume(state->cfg_volume, cd_volume);
+        return true;
+    }
+
+    int remaining = VICTORY_CD_FADE_MS - (int)elapsed;
+    /* Keep the drive open through the fade. Setting zero can stop playback. */
+    cd_music_set_volume((gain * remaining + VICTORY_CD_FADE_MS - 1) / VICTORY_CD_FADE_MS);
+    return false;
+}
+
+static void control_ending_completion_begin(void)
+{
+    display_clear_screen_tint();
+    printf("%s\n", end_game_text);
+}
+
+enum {
+    CREDITS_CARD_MS = 6500, CREDITS_FADE_MS = 350,
+    ENDING_INPUT_DELAY_MS = 750,
+    CREDITS_CARD_ROWS = 8, CREDITS_PROMPT_ROW = 10
+};
+
+static const char ending_prompt[] = "Press a key or click to continue";
+
+static int control_ending_poll_input(Uint32 opened)
+{
+    bool can_advance = SDL_GetTicks() - opened >= ENDING_INPUT_DELAY_MS;
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_QUIT) return -1;
+        if (can_advance && ((event.type == SDL_KEYDOWN && !event.key.repeat) ||
+                           event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_CONTROLLERBUTTONDOWN ||
+                           event.type == SDL_JOYBUTTONDOWN || event.type == SDL_FINGERDOWN))
+            return 1;
+        if (event.type == SDL_WINDOWEVENT &&
+            (event.window.event == SDL_WINDOWEVENT_RESIZED ||
+             event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED))
+            display_handle_resize();
+    }
+    return 0;
+}
+
+static void control_ending_play_tracker(void)
+{
+    audio_load_module(FINAL_VICTORY_FANFARE);
+    audio_init_module();
+    audio_play_module();
+    printf("[MUSIC] ending tracker loop: %s\n", FINAL_VICTORY_FANFARE);
+}
+
+static Uint32 control_epilogue_begin(void)
+{
+    display_clear_screen_tint();
+    display_clear_text_screen();
+    for (int row = 0; row < END_GAME_EPILOGUE_ROWS; ++row)
+        display_draw_line_of_text(end_game_epilogue[row], row);
+    display_draw_line_of_text(ending_prompt, END_GAME_EPILOGUE_ROWS + 1);
+#ifdef AB3D_DOS
+    display_dos_begin_level_text();
+#elif defined(AB3D_AMIGA)
+    display_amiga_begin_level_text();
+#endif
+    control_ending_play_tracker();
+    display_present_text_screen_alpha(0);
+    return SDL_GetTicks();
+}
+
+static int control_epilogue_frame(Uint32 opened)
+{
+    int input = control_ending_poll_input(opened);
+    if (input != 0) return input;
+
+    Uint32 elapsed = SDL_GetTicks() - opened;
+    int alpha = elapsed < CREDITS_FADE_MS ? (int)(255 * elapsed / CREDITS_FADE_MS) : 255;
+    display_present_text_screen_alpha(alpha);
+    return 0;
+}
+
+/* Roles from the original Team17 credits in amiga/LevelBlurb.s. */
+static const char *const credit_cards[][CREDITS_CARD_ROWS] = {
+    { "Original game by Team17", "", "Design and programming",
+      "Andrew Clitheroe", "", "Serial link and 3D tools", "Charles Blessing" },
+    { "Level design", "", "Andrew Clitheroe", "Ben Chanter",
+      "Michael Green", "Jackie Lang", "Kai Barrett", "Charles Blessing" },
+    { "Art and design", "", "Alien and weapon art", "Michael Green",
+      "Alien graphics: Simon Butler", "Cover and logo: Kevin Jenkins",
+      "Packaging design: Paul Sharpe" },
+    { "Production and playtesting", "", "Creative direction: Martyn Brown",
+      "Project management", "Martin O'Donnell", "QA and playtesting",
+      "Phil Quirke-Webster and The Wolves" },
+    { "Music and sound effects", "", "Bjorn Lynne" },
+    { "Alien Breed HD", "", "Port by Retro Foundry",
+      "and its contributors", "", "Thanks for playing" },
+};
+
+enum { CREDITS_CARD_COUNT = 1 + sizeof(credit_cards) / sizeof(credit_cards[0]) };
+
+typedef struct {
+    Uint32 opened;
+    Uint32 started_at;
+    int card;
+    bool started;
+    bool using_cd;
+} EndingCredits;
+
+static void control_credits_present(EndingCredits *credits, Uint32 elapsed)
+{
+    int card = (elapsed / CREDITS_CARD_MS) % CREDITS_CARD_COUNT;
+
+    if (card != credits->card) {
+        display_clear_text_screen();
+        if (card == 0) {
+            int row = 0;
+            for (const char *line = end_game_text; *line; ++row) {
+                char text[64];
+                size_t length = strcspn(line, "\n");
+                snprintf(text, sizeof(text), "%.*s", (int)length, line);
+                display_draw_line_of_text(text, row);
+                line += length;
+                if (*line) ++line;
+            }
+        } else {
+            const char *const *lines = credit_cards[card - 1];
+            for (int row = 0; row < CREDITS_CARD_ROWS && lines[row]; ++row)
+                display_draw_line_of_text(lines[row], row);
+        }
+        display_draw_line_of_text(ending_prompt, CREDITS_PROMPT_ROW);
+        credits->card = card;
+    }
+
+    Uint32 card_elapsed = elapsed % CREDITS_CARD_MS;
+    int alpha = 255;
+    if (elapsed >= CREDITS_CARD_MS && card_elapsed < CREDITS_FADE_MS)
+        alpha = (int)(255 * card_elapsed / CREDITS_FADE_MS);
+    else if (card_elapsed > CREDITS_CARD_MS - CREDITS_FADE_MS)
+        alpha = (int)(255 * (CREDITS_CARD_MS - card_elapsed) / CREDITS_FADE_MS);
+    display_present_text_screen_alpha(alpha);
+}
+
+#if !defined(AB3D_AMIGA) && !defined(AB3D_DOS)
+static bool control_cd_credits_pending(void)
+{
+#ifdef __EMSCRIPTEN__
+    return cd_music_pending();
+#else
+    return false;
+#endif
+}
+
+static void control_credits_play_tracker(EndingCredits *credits)
+{
+    cd_music_stop();
+    control_ending_play_tracker();
+    credits->using_cd = false;
+    if (!credits->started) {
+        credits->started_at = SDL_GetTicks();
+        credits->started = true;
+    }
+}
+#endif
+
+static void control_credits_begin(EndingCredits *credits)
+{
+#ifdef AB3D_AMIGA
+    display_amiga_end_level_text();
+#endif
+    control_ending_completion_begin();
+    *credits = (EndingCredits){ .card = -1, .started = true };
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+    /* Keep the request active even when the drive is empty. */
+    cd_music_play_credits();
+    credits->using_cd = cd_music_update();
+    if (credits->using_cd) audio_unload_module();
+#else
+    if (cd_music_extended_available()) {
+        audio_unload_module();
+        cd_music_play_credits();
+        credits->started = cd_music_update();
+        credits->using_cd = credits->started || control_cd_credits_pending();
+        if (!credits->using_cd) control_credits_play_tracker(credits);
+    }
+#endif
+    credits->opened = credits->started_at = SDL_GetTicks();
+    control_credits_present(credits, 0);
+}
+
+static bool control_credits_finished(EndingCredits *credits)
+{
+    if (control_ending_poll_input(credits->opened) != 0) return true;
+    Uint32 now = SDL_GetTicks();
+
+#if defined(AB3D_AMIGA) || defined(AB3D_DOS)
+    bool using_cd = cd_music_update();
+    if (using_cd != credits->using_cd) {
+        credits->using_cd = using_cd;
+        if (using_cd)
+            audio_unload_module();
+        else
+            control_ending_play_tracker();
+    }
+#else
+    if (credits->using_cd) {
+        if (cd_music_update()) {
+            if (!credits->started) {
+                credits->started = true;
+                credits->started_at = now;
+            }
+        } else if (credits->started || !control_cd_credits_pending() || now - credits->opened >= 15000) {
+            control_credits_play_tracker(credits);
+            now = SDL_GetTicks();
+        }
+    }
+#endif
+
+    Uint32 card_time = credits->started ? now - credits->started_at : 0;
+    control_credits_present(credits, card_time);
+    return false;
+}
+
+static void control_ending_end(GameState *state)
+{
+    cd_music_stop();
+    audio_unload_module();
+    play_the_game_clear_level_text(state);
 }
 
 static void control_setup_new_game_state(GameState *state)
@@ -959,15 +1206,26 @@ int play_game_outer_should_continue(GameState *state)
     }
 
     if (state->current_level >= MAX_LEVELS - 1) {
-        audio_play_module_blocking_once_with_tick("sounds/mt/EndGame.mt",
-                                                  control_level_complete_fade_tick,
-                                                  state);
+        Uint32 fade_started = SDL_GetTicks();
+        while (!control_victory_cd_fade_frame(state, fade_started))
+            SDL_Delay(16);
+        Uint32 epilogue_opened = control_epilogue_begin();
+        int input;
+        while ((input = control_epilogue_frame(epilogue_opened)) == 0)
+            SDL_Delay(16);
+        if (input > 0) {
+            EndingCredits credits;
+            control_credits_begin(&credits);
+            while (!control_credits_finished(&credits))
+                SDL_Delay(16);
+        }
+        control_ending_end(state);
         display_clear_screen_tint();
         printf("[MUSIC] outcome: end game\n");
         return 0;
     }
 
-    audio_play_module_blocking_once_with_tick("sounds/mt/WellDone.mt",
+    audio_play_module_blocking_once_with_tick(VICTORY_FANFARE,
                                               control_level_complete_fade_tick,
                                               state);
     display_clear_screen_tint();
@@ -989,8 +1247,14 @@ typedef enum {
     EM_OUTER_BR_QUIT_NO_LEVEL
 } EmOuterBranch;
 
+typedef enum {
+    EM_ENDING_CD_FADE, EM_ENDING_EPILOGUE, EM_ENDING_CREDITS
+} EmEndingPhase;
+
 static EmOuterBranch s_em_outer_br;
+static EmEndingPhase s_em_ending_phase;
 static Uint32 s_em_fade_t0;
+static EndingCredits s_em_credits;
 
 int play_game_outer_emscripten_begin(GameState *state)
 {
@@ -1014,68 +1278,71 @@ int play_game_outer_emscripten_begin(GameState *state)
 
     if (state->current_level >= MAX_LEVELS - 1) {
         s_em_outer_br = EM_OUTER_BR_ENDGAME;
-        if (!audio_start_one_shot_module("sounds/mt/EndGame.mt"))
-            return 0;
-        control_level_complete_fade_tick(AUDIO_PROGRESS_START, state);
+        s_em_ending_phase = EM_ENDING_CD_FADE;
         s_em_fade_t0 = SDL_GetTicks();
         return 1;
     }
 
     s_em_outer_br = EM_OUTER_BR_WELLDONE;
-    if (!audio_start_one_shot_module("sounds/mt/WellDone.mt"))
+    if (!audio_start_one_shot_module(VICTORY_FANFARE))
         return 0;
     control_level_complete_fade_tick(AUDIO_PROGRESS_START, state);
     s_em_fade_t0 = SDL_GetTicks();
     return 1;
 }
 
-int play_game_outer_emscripten_fade_frame(GameState *state)
+static int control_emscripten_module_fade_frame(GameState *state, audio_blocking_tick_fn tick)
 {
     unsigned int duration_ms = audio_music_duration_ms();
     Uint32 elapsed = SDL_GetTicks() - s_em_fade_t0;
     if (elapsed >= duration_ms) {
-        switch (s_em_outer_br) {
-        case EM_OUTER_BR_GAMEOVER:
-            control_game_over_fade_tick(AUDIO_PROGRESS_END, state);
-            break;
-        case EM_OUTER_BR_ENDGAME:
-        case EM_OUTER_BR_WELLDONE:
-            control_level_complete_fade_tick(AUDIO_PROGRESS_END, state);
-            break;
-        default:
-            break;
-        }
+        tick(AUDIO_PROGRESS_END, state);
         audio_stop_one_shot_module();
         /* Match desktop blocking tail: one more tick(1) after playback ends */
-        switch (s_em_outer_br) {
-        case EM_OUTER_BR_GAMEOVER:
-            control_game_over_fade_tick(AUDIO_PROGRESS_END, state);
-            break;
-        case EM_OUTER_BR_ENDGAME:
-        case EM_OUTER_BR_WELLDONE:
-            control_level_complete_fade_tick(AUDIO_PROGRESS_END, state);
-            break;
-        default:
-            break;
-        }
+        tick(AUDIO_PROGRESS_END, state);
         return 1;
     }
 
-    float progress = (float)elapsed / (float)duration_ms;
-    if (progress > 1.0f) progress = 1.0f;
-    switch (s_em_outer_br) {
-    case EM_OUTER_BR_GAMEOVER:
-        control_game_over_fade_tick(progress, state);
-        break;
-    case EM_OUTER_BR_ENDGAME:
-    case EM_OUTER_BR_WELLDONE:
-        control_level_complete_fade_tick(progress, state);
-        break;
-    default:
-        break;
-    }
+    tick((float)elapsed / (float)duration_ms, state);
     SDL_PumpEvents();
     return 0;
+}
+
+static int control_emscripten_ending_frame(GameState *state)
+{
+    switch (s_em_ending_phase) {
+    case EM_ENDING_CD_FADE:
+        if (!control_victory_cd_fade_frame(state, s_em_fade_t0)) return 0;
+        s_em_fade_t0 = control_epilogue_begin();
+        s_em_ending_phase = EM_ENDING_EPILOGUE;
+        return 0;
+    case EM_ENDING_EPILOGUE: {
+        int input = control_epilogue_frame(s_em_fade_t0);
+        if (input == 0) return 0;
+        if (input < 0) {
+            control_ending_end(state);
+            return 1;
+        }
+        control_credits_begin(&s_em_credits);
+        s_em_ending_phase = EM_ENDING_CREDITS;
+        return 0;
+    }
+    case EM_ENDING_CREDITS:
+        if (!control_credits_finished(&s_em_credits)) return 0;
+        control_ending_end(state);
+        return 1;
+    }
+    return 1;
+}
+
+int play_game_outer_emscripten_fade_frame(GameState *state)
+{
+    if (s_em_outer_br == EM_OUTER_BR_ENDGAME)
+        return control_emscripten_ending_frame(state);
+
+    audio_blocking_tick_fn tick = s_em_outer_br == EM_OUTER_BR_GAMEOVER
+                                ? control_game_over_fade_tick : control_level_complete_fade_tick;
+    return control_emscripten_module_fade_frame(state, tick);
 }
 
 int play_game_outer_emscripten_finish(GameState *state)

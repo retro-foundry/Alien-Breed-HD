@@ -13,9 +13,11 @@
 #include <string.h>
 
 enum {
-    DATA_TRACK = 0x40, SCSI_TOC_BYTES = 4 + 8 * (CD_TRACK_COUNT + 1),
+    DATA_TRACK = 0x40, SCSI_TOC_BYTES = 4 + 8 * (CD_EXTENDED_TRACK_COUNT + 1),
     SCSI_AUDIO_PAGE = 0x0e, SCSI_AUDIO_PAGE_BYTES = 16,
-    SCSI_MODE_HEADER_6 = 4, SCSI_MODE_HEADER_10 = 8
+    SCSI_MODE_HEADER_6 = 4, SCSI_MODE_HEADER_10 = 8,
+    SCSI_AUDIO_PLAYING = 0x11, SCSI_AUDIO_PAUSED = 0x12, SCSI_AUDIO_COMPLETE = 0x13,
+    SCSI_AUDIO_NO_STATUS = 0x15
 };
 typedef enum { DRIVE_NONE, DRIVE_CD_DEVICE, DRIVE_SCSI } DriveType;
 
@@ -23,8 +25,11 @@ static struct MsgPort *port;
 static struct IOStdReq *control;
 static struct IOStdReq *player;
 static DriveType drive;
-static unsigned wanted_track;
-static uint32_t toc[CD_TRACK_COUNT + 1], next_poll;
+static CdTrackSelection wanted_tracks;
+static unsigned track_count, playing_track;
+static uint32_t toc[CD_EXTENDED_TRACK_COUNT + 1], next_poll;
+static ULONG change_number;
+static bool change_number_known;
 static int volume = 100;
 static LONG original_gain = -1;
 static UBYTE original_audio_page[SCSI_AUDIO_PAGE_BYTES];
@@ -43,19 +48,27 @@ static bool cd_request(UWORD command, ULONG offset, ULONG length, APTR data)
 
 static bool cd_toc(void)
 {
-    union CDTOC entries[CD_TRACK_COUNT + 1];
-    if (!cd_request(CD_TOCLSN, 0, CD_TRACK_COUNT + 1, entries) ||
-        control->io_Actual != CD_TRACK_COUNT + 1 ||
-        entries[0].Summary.FirstTrack != 1 || entries[0].Summary.LastTrack != CD_TRACK_COUNT)
+    union CDTOC entries[CD_EXTENDED_TRACK_COUNT + 1];
+    if (!cd_request(CD_TOCLSN, 0, 1, entries) ||
+        control->io_Actual != 1 || entries[0].Summary.FirstTrack != 1)
         return false;
-    for (unsigned i = 0; i < CD_TRACK_COUNT; ++i) {
+    unsigned count = entries[0].Summary.LastTrack;
+    if ((count != CD32_TRACK_COUNT && count != CD_EXTENDED_TRACK_COUNT) ||
+        !cd_request(CD_TOCLSN, 0, count + 1, entries) ||
+        control->io_Actual != count + 1 || entries[0].Summary.FirstTrack != 1 ||
+        entries[0].Summary.LastTrack != count)
+        return false;
+    for (unsigned i = 0; i < count; ++i) {
         const struct TOCEntry *entry = &entries[i + 1].Entry;
-        if (entry->Track != i + 1 || (entry->CtlAdr & DATA_TRACK) != (i == 0 ? DATA_TRACK : 0))
+        unsigned expected = i == 0 && count == CD32_TRACK_COUNT ? DATA_TRACK : 0;
+        if (entry->Track != i + 1 || (entry->CtlAdr & DATA_TRACK) != expected)
             return false;
         toc[i] = entry->Position.LSN;
     }
-    toc[CD_TRACK_COUNT] = entries[0].Summary.LeadOut.LSN;
-    return cd_music_matches_toc(toc);
+    toc[count] = entries[0].Summary.LeadOut.LSN;
+    if (!cd_music_matches_toc(toc, count)) return false;
+    track_count = count;
+    return true;
 }
 
 static bool scsi(UBYTE *command, UWORD command_length, UWORD *data,
@@ -82,20 +95,25 @@ static bool scsi_toc(void)
     UWORD words[SCSI_TOC_BYTES / 2];
     ULONG length;
     if (!scsi(command, sizeof(command), words, sizeof(words), SCSIF_READ, &length) ||
-        length < sizeof(words))
+        length < 4)
         return false;
     const UBYTE *bytes = (const UBYTE *)words;
-    if (bytes[2] != 1 || bytes[3] != CD_TRACK_COUNT)
+    unsigned count = bytes[3];
+    if (bytes[2] != 1 || (count != CD32_TRACK_COUNT && count != CD_EXTENDED_TRACK_COUNT) ||
+        length < 4 + 8 * (count + 1))
         return false;
-    for (unsigned i = 0; i <= CD_TRACK_COUNT; ++i) {
+    for (unsigned i = 0; i <= count; ++i) {
         const UBYTE *entry = bytes + 4 + i * 8;
-        if (entry[2] != (i == CD_TRACK_COUNT ? 0xaa : i + 1) ||
-            (i < CD_TRACK_COUNT && (entry[1] & 4) != (i == 0 ? 4 : 0)))
+        unsigned expected = i == 0 && count == CD32_TRACK_COUNT ? 4 : 0;
+        if (entry[2] != (i == count ? 0xaa : i + 1) ||
+            (i < count && (entry[1] & 4) != expected))
             return false;
         toc[i] = (uint32_t)entry[4] << 24 | (uint32_t)entry[5] << 16 |
                  (uint32_t)entry[6] << 8 | entry[7];
     }
-    return cd_music_matches_toc(toc);
+    if (!cd_music_matches_toc(toc, count)) return false;
+    track_count = count;
+    return true;
 }
 
 static bool scsi_read_audio_page(bool mode10)
@@ -178,12 +196,15 @@ static bool open_drive(void)
 {
     if (!control || !player) return false;
     if (OpenDevice("cd.device", 0, (struct IORequest *)control, 0) == 0) {
-        if (cd_toc()) {
+        bool has_state = cd_request(CD_CHANGESTATE, 0, 0, NULL);
+        if ((!has_state || control->io_Actual == 0) && cd_toc()) {
             drive = DRIVE_CD_DEVICE;
             player->io_Device = control->io_Device;
             player->io_Unit = control->io_Unit;
             if (cd_request(CD_ATTENUATE, (ULONG)-1, 0, NULL))
                 original_gain = (LONG)control->io_Actual;
+            change_number_known = cd_request(CD_CHANGENUM, 0, 0, NULL);
+            if (change_number_known) change_number = control->io_Actual;
             return true;
         }
         CloseDevice((struct IORequest *)control);
@@ -195,7 +216,7 @@ static bool open_drive(void)
     return true;
 }
 
-static void close_drive(void)
+static void stop_playback(void)
 {
     if (drive == DRIVE_CD_DEVICE) {
         if (playing) {
@@ -205,7 +226,6 @@ static void close_drive(void)
         }
         if (original_gain >= 0)
             cd_request(CD_ATTENUATE, (ULONG)original_gain, 0, NULL);
-        original_gain = -1;
     } else if (drive == DRIVE_SCSI) {
         if (playing) {
             UBYTE stop[10] = {0x4e}; /* STOP PLAY/SCAN */
@@ -214,11 +234,18 @@ static void close_drive(void)
         if (scsi_gain_changed)
             scsi_write_gain(100);
         scsi_gain_changed = false;
-        scsi_mode_header = 0;
     }
+    playing = false;
+}
+
+static void close_drive(void)
+{
+    stop_playback();
     if (drive != DRIVE_NONE) CloseDevice((struct IORequest *)control);
     drive = DRIVE_NONE;
-    playing = false;
+    change_number_known = false;
+    original_gain = -1;
+    scsi_mode_header = 0;
 }
 
 static void apply_volume(void)
@@ -241,16 +268,22 @@ void cd_music_init(void)
     }
 }
 
-void cd_music_play(unsigned track)
+void cd_music_play(CdTrackSelection tracks)
 {
     close_drive();
-    wanted_track = track;
+    wanted_tracks = tracks;
     disc_available = false;
-    if (track < 2 || track > CD_TRACK_COUNT || !open_drive())
+    next_poll = SDL_GetTicks() + 1000;
+    if ((!tracks.cd32 && !tracks.extended) || !open_drive())
         return;
+    unsigned track = track_count == CD32_TRACK_COUNT ? tracks.cd32 : tracks.extended;
+    if (!track || track > track_count) {
+        close_drive();
+        return;
+    }
+    playing_track = track;
     if (volume == 0) {
         disc_available = true;
-        close_drive();
         return;
     }
     apply_volume();
@@ -267,11 +300,11 @@ void cd_music_play(unsigned track)
                           (UBYTE)(start >> 8), (UBYTE)start, 0,
                           (UBYTE)(count >> 8), (UBYTE)count, 0};
         playing = scsi(play, sizeof(play), NULL, 0, SCSIF_WRITE, NULL);
-        next_poll = SDL_GetTicks() + 1000;
     }
     if (playing) {
         disc_available = true;
-        ab3d_log_printf("[CD] Playing track %u\n", track);
+        ab3d_log_printf("[CD] Playing track %u (%s)\n", track,
+                        track_count == CD32_TRACK_COUNT ? "CD32" : "extended soundtrack");
     } else {
         ab3d_log_printf("[CD] Drive could not play track %u\n", track);
         close_drive();
@@ -279,44 +312,82 @@ void cd_music_play(unsigned track)
 }
 
 bool cd_music_available(void) { return disc_available; }
+bool cd_music_extended_available(void) { return disc_available && track_count == CD_EXTENDED_TRACK_COUNT; }
+
+static void cd_music_media_lost(void)
+{
+    close_drive();
+    disc_available = false;
+    track_count = 0;
+}
 
 bool cd_music_update(void)
 {
-    if (!playing) return disc_available && wanted_track && volume == 0;
-    if (drive == DRIVE_CD_DEVICE && CheckIO((struct IORequest *)player)) {
+    if ((!wanted_tracks.cd32 && !wanted_tracks.extended) || !control || !player) return false;
+    if (drive == DRIVE_CD_DEVICE && playing && CheckIO((struct IORequest *)player)) {
         bool finished = WaitIO((struct IORequest *)player) == 0;
         playing = false;
         if (finished) {
-            cd_music_play(wanted_track);
+            if (wanted_tracks.once)
+                cd_music_stop();
+            else
+                cd_music_play(wanted_tracks);
         } else {
-            ab3d_log_printf("[CD] Track %u ended with device error %d\n", wanted_track, player->io_Error);
-            close_drive();
-            disc_available = false;
+            ab3d_log_printf("[CD] Track %u ended with device error %d\n", playing_track, player->io_Error);
+            cd_music_media_lost();
         }
-    } else if (drive == DRIVE_SCSI) {
+    } else {
         uint32_t now = SDL_GetTicks();
         if ((int32_t)(now - next_poll) >= 0) {
             next_poll = now + 1000;
-            UBYTE subchannel[10] = {0x42, 0, 0x40, 1, 0, 0, 0, 0, 16, 0};
-            UWORD data[8];
-            ULONG length;
-            if (!scsi(subchannel, sizeof(subchannel), data, sizeof(data), SCSIF_READ, &length) ||
-                length < 4) {
-                close_drive();
-                disc_available = false;
-            } else if (((const UBYTE *)data)[1] == 0x13) {
-                playing = false;
-                cd_music_play(wanted_track);
+            if (drive == DRIVE_NONE) {
+                cd_music_play(wanted_tracks);
+            } else if (drive == DRIVE_CD_DEVICE) {
+                bool has_state = cd_request(CD_CHANGESTATE, 0, 0, NULL);
+                unsigned previous_count = track_count;
+                bool present = has_state ? control->io_Actual == 0 : cd_toc();
+                if (!present)
+                    cd_music_media_lost();
+                else if (track_count != previous_count ||
+                         (change_number_known && cd_request(CD_CHANGENUM, 0, 0, NULL) &&
+                          control->io_Actual != change_number))
+                    cd_music_play(wanted_tracks);
+            } else if (!playing) {
+                /* Revalidate the disc while muted, when there is no audio status. */
+                unsigned previous_count = track_count;
+                if (!scsi_toc())
+                    cd_music_media_lost();
+                else if (track_count != previous_count)
+                    cd_music_play(wanted_tracks);
+            } else {
+                UBYTE subchannel[10] = {0x42, 0, 0x40, 1, 0, 0, 0, 0, 16, 0};
+                UWORD data[8];
+                ULONG length;
+                if (!scsi(subchannel, sizeof(subchannel), data, sizeof(data), SCSIF_READ, &length) || length < 4) {
+                    cd_music_media_lost();
+                } else {
+                    UBYTE status = ((const UBYTE *)data)[1];
+                    if (status == SCSI_AUDIO_COMPLETE || status == SCSI_AUDIO_NO_STATUS) {
+                        playing = false;
+                        /* Recheck the TOC before restarting a completed track. */
+                        if (wanted_tracks.once)
+                            cd_music_stop();
+                        else
+                            cd_music_play(wanted_tracks);
+                    } else if (status != SCSI_AUDIO_PLAYING && status != SCSI_AUDIO_PAUSED) {
+                        cd_music_media_lost();
+                    }
+                }
             }
         }
     }
-    return playing;
+    return playing || (drive != DRIVE_NONE && disc_available && volume == 0);
 }
 
 void cd_music_stop(void)
 {
     close_drive();
-    wanted_track = 0;
+    wanted_tracks = (CdTrackSelection){0};
 }
 
 void cd_music_set_volume(int value)
@@ -325,9 +396,9 @@ void cd_music_set_volume(int value)
     if (value == previous) return;
     volume = value;
     if (!volume)
-        close_drive();
-    else if (!previous && wanted_track)
-        cd_music_play(wanted_track);
+        stop_playback();
+    else if (!previous && (wanted_tracks.cd32 || wanted_tracks.extended))
+        cd_music_play(wanted_tracks);
     else
         apply_volume();
 }

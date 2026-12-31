@@ -1692,7 +1692,7 @@ void game_loop_front_menu_init(GameLoopCtx *ctx, GameState *state)
 #ifdef AB3D_AMIGA
     renderer_amiga_release_gameplay();
 #endif
-    cd_music_play(2);
+    cd_music_play_title();
     game_loop_maybe_start_front_menu_music(state, ctx);
     game_loop_draw_ingame_menu(state, ctx);
 }

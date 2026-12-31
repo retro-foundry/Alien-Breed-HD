@@ -229,27 +229,50 @@ build/Release/ab3d1.exe
 ./build/ab3d1
 ```
 
-### Optional CD32 soundtrack
+### Optional CD soundtracks
 
-- **Desktop** — Put `Alien-Breed-3D_Amiga-CD32_EN.zip` beside the game executable, or point `cd_music_path` in `ab3d.ini` to the ZIP. Leave the BIN and CUE files inside the ZIP. Relative paths start at the executable's directory. Restart the game after changing the path.
-- **Web** — Drop that ZIP onto the game page. The browser reads it locally for the current session. If prompted, select **Enable CD music**.
-- **Amiga RTG** — Insert the original mixed-mode CD before starting the game. Playback uses `cd.device` or the SCSI CD-audio commands on a mounted `CD0:` through `CD9:` drive.
-- **DOS** — Insert the original mixed-mode CD before starting the game with an MSCDEX-compatible CD-ROM driver. In an emulator, mount the extracted CUE with its BIN files to expose the audio tracks.
+The game detects the original CD32 edition and the 12-track extended CD edition from the disc or ZIP contents.
+
+- **Desktop** — Put `Alien-Breed-3D_Amiga-CD32_EN.zip` or `Alien-Breed-3D_Extended-Soundtrack.zip` beside the game executable. The extended ZIP takes priority if both are present. You can also point `cd_music_path` in `ab3d.ini` to either ZIP, including the complete extended Bandcamp album downloaded in WAV format. Rename the Bandcamp WAV ZIP to `Alien-Breed-3D_Extended-Soundtrack.zip` for automatic discovery. Relative paths start at the executable's directory. Restart after changing the path.
+- **Web** — Drop either named ZIP or the complete extended album WAV download ZIP onto the game page. The browser reads it locally for the current session. If prompted, select **Enable CD music**.
+- **Amiga RTG** — Insert the original mixed-mode CD32 disc or the extended audio CD before starting the game. Playback uses `cd.device` or the SCSI CD-audio commands on a mounted `CD0:` through `CD9:` drive.
+- **DOS** — Insert either disc before starting the game with an MSCDEX-compatible CD-ROM driver.
+
+To burn the extended album, use WAV tracks 01–12 from the CD edition in order and choose
+disc-at-once audio CD with zero added gaps between tracks. The WAV ZIP from the
+13-track album also works on desktop and web. Nightwatch is included as a
+listening bonus on the CD. In an emulator, mount
+the CUE from the CD image ZIP with all its BIN files beside it. To prepare that
+image from either purchased WAV ZIP, use Python and FFmpeg:
+
+```sh
+python tools/package_cd_soundtrack.py "extended album WAV.zip" "extended CD"
+```
 
 Use **Options > CD Music Volume** when the soundtrack is available. Left/Right
 adjusts it and Enter cycles it. This setting is saved in `ab3d.ini` or browser
 storage. It adjusts the CD soundtrack relative to master Volume. Physical
 drives need volume control support for intermediate levels.
 
-| CD track | Where it plays |
-| --- | --- |
-| 2 | Title menu |
-| 3 | Levels 1, 5, 9, 13 |
-| 4 | Levels 2, 6, 10, 14 |
-| 5 | Levels 3, 7, 11, 15 |
-| 6 | Levels 4, 8, 12, 16 |
+| Scene | CD32 track | Extended track |
+| --- | --- | --- |
+| Title menu | 2 | 1 |
+| Levels 1–4 | 3–6, in order | 8, 2, 5, 4 |
+| Levels 5–8 | 3–6, in order | 3, 6, 7, 9 |
+| Level 9 | 3 | 10 |
+| Levels 10–13 | 4, 5, 6, 3 | 8, 2, 5, 4 |
+| Levels 14–16 | 4, 5, 6 | 3, 6, 7 |
+| Escape epilogue | `EndGame.mt` | `EndGame.mt` |
+| Completion message and credits | `EndGame.mt` | 11 |
 
-This follows the CD32 executable's track selection. Track 1 holds the game data. The port's short outcome cues still play after death, level completion and the ending.
+The extended edition opens with the same four level themes as CD32, then plays
+the other level tracks in album order. The rotation restarts on level 10.
+At the Level 16 exit, the level music fades out and the original escape
+epilogue appears with the tracker ending theme (`EndGame.mt`). Advance when
+you finish reading. When “Congratulations!” appears, the game switches to
+extended track 11 if it is available. Otherwise the tracker theme continues.
+The completion message, credits cards, and music repeat until you dismiss
+them. The CD32 disc uses track 1 for game data.
 
 ---
 

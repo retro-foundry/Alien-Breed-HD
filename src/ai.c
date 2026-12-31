@@ -71,17 +71,21 @@ void explode_into_bits(GameObject *obj, GameState *state, bool explosion_kill, i
     /* Translated from Anims.s ExplodeIntoBits (line ~75-196).
      * Spawn count is derived from Amiga d2 (clamped to 7, then +1 fragments).
      * No explosion sound here: death sound (e.g. splatpop) is played by enemy_check_damage. */
-    if (!state || !state->level.nasty_shot_data) return;
+    if (!obj || !state || !state->level.nasty_shot_data) return;
 
     int d2 = (int)gib_level;
     if (d2 < 1) d2 = 1;
     if (d2 > 7) d2 = 7;
     int num_bits = d2 + 1; /* Amiga base: d2 clamped to 7, then decremented through loop */
-    if (explosion_kill) {
+    bool final_boss = obj->obj.number == OBJ_NBR_HUGE_RED_THING && state->current_level == MAX_LEVELS - 1;
+    if (final_boss) {
+        /* Give the final boss a larger burst for every killing weapon. */
+        num_bits = 48;
+    } else if (explosion_kill) {
         /* Rocket/grenade kills can delete the source object instantly; compensate with a
          * significantly denser gib burst so the kill still reads clearly. */
         num_bits *= 3;
-        if (obj && (obj->obj.number == OBJ_NBR_EYEBALL || obj->obj.number == OBJ_NBR_FLYING_NASTY))
+        if (obj->obj.number == OBJ_NBR_EYEBALL || obj->obj.number == OBJ_NBR_FLYING_NASTY)
             num_bits += 12;
         if (num_bits > 48) num_bits = 48;
     }
@@ -116,7 +120,11 @@ void explode_into_bits(GameObject *obj, GameState *state, bool explosion_kill, i
 
         /* Y position from source object's render Y (Amiga: (obj[4]+6) << 7) */
         int32_t y_pos = (int32_t)obj_w(obj->raw + 4);
-        SHOT_SET_ACCYPOS(*bit, (y_pos + 6) << 7);
+        if (final_boss) {
+            /* Spread the burst down the boss's torso as well as outwards. */
+            y_pos += rand() & 127;
+        }
+        SHOT_SET_ACCYPOS(*bit, (y_pos + 6) * 128);
 
         /* SHOT_SIZE 50-53: maps to Explode1-4Anim (vect=0, gib frames 16-31) */
         int8_t gib_type = (int8_t)(50 + (rand() & 3));
@@ -143,16 +151,20 @@ void explode_into_bits(GameObject *obj, GameState *state, bool explosion_kill, i
             bit->raw[15] = 8;
         }
 
-        /* Regular gibs use the original directional scatter.
-         * Explosion kills use the boosted spread/energy tuning. */
-        {
+        /* Give the boss shower its own radial spread so the killing blow
+         * cannot push the whole burst in one direction. */
         int16_t ang = (int16_t)(rand() & 8190);
         int16_t s = sin_lookup(ang);
         int16_t c = cos_lookup(ang);
         int32_t vx;
         int32_t vz;
 
-        if (explosion_kill) {
+        if (final_boss) {
+            int32_t radial = 14 + (rand() & 31);
+            /* The legacy sine table represents one as 16384. */
+            vx = ((int32_t)s * radial) >> 14;
+            vz = ((int32_t)c * radial) >> 14;
+        } else if (explosion_kill) {
             int32_t radial = 6 + (rand() & 15); /* 6..21 */
             int32_t rand_vx = ((int32_t)s * radial) >> 15;
             int32_t rand_vz = ((int32_t)c * radial) >> 15;
@@ -162,17 +174,18 @@ void explode_into_bits(GameObject *obj, GameState *state, bool explosion_kill, i
             vz = (NASTY_IMPACTZ(*obj) >> 1) + rand_vz + jitter_z;
         } else {
             int shift = (rand() & 3) + 1;
-            vx = (((int32_t)s << shift) >> 16) + (NASTY_IMPACTX(*obj) >> 1);
-            vz = (((int32_t)c << shift) >> 16) + (NASTY_IMPACTZ(*obj) >> 1);
+            vx = (((int32_t)s * (1 << shift)) >> 16) + (NASTY_IMPACTX(*obj) >> 1);
+            vz = (((int32_t)c * (1 << shift)) >> 16) + (NASTY_IMPACTZ(*obj) >> 1);
         }
 
         vx = clamp_gib_vel_component(vx);
         vz = clamp_gib_vel_component(vz);
-        SHOT_SET_XVEL(*bit, vx << 16);
-        SHOT_SET_ZVEL(*bit, vz << 16);
-        }
-        /* Y velocity: upward, Amiga range -(256 + rand & 1023) = -256 to -1279 */
-        SHOT_SET_YVEL(*bit, (int16_t)(-(256 + (rand() & 1023))));
+        SHOT_SET_XVEL(*bit, vx * 65536);
+        SHOT_SET_ZVEL(*bit, vz * 65536);
+
+        /* Flatter arcs keep more of the boss shower below the ceiling. */
+        int upward_speed = final_boss ? 80 + (rand() & 511) : 256 + (rand() & 1023);
+        SHOT_SET_YVEL(*bit, (int16_t)-upward_speed);
 
         /* Copy XZ position from source object.
          * Keep prev snapshot aligned so recycled gib slots do not streak on

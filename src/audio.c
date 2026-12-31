@@ -629,7 +629,7 @@ void audio_set_cd_volume(int volume)
     if (g_device) SDL_UnlockAudioDevice(g_device);
 }
 
-bool audio_play_cd_pcm(uint8_t *pcm, uint32_t length)
+bool audio_play_cd_pcm(uint8_t *pcm, uint32_t length, bool loop)
 {
     if (!g_audio_ready || g_spec.freq != 44100 || g_spec.channels != 2) {
         SDL_free(pcm);
@@ -648,9 +648,19 @@ bool audio_play_cd_pcm(uint8_t *pcm, uint32_t length)
     g_music.length = length;
     g_music.loaded = 1;
     g_music.playing = 1;
+    g_music.loop = loop;
     g_music.cd = true;
     SDL_UnlockAudioDevice(g_device);
     return true;
+}
+
+bool audio_cd_pcm_playing(void)
+{
+    if (!g_device) return false;
+    SDL_LockAudioDevice(g_device);
+    bool playing = g_music.cd && g_music.playing;
+    SDL_UnlockAudioDevice(g_device);
+    return playing;
 }
 #endif
 

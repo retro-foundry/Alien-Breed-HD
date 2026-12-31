@@ -1,18 +1,32 @@
 ALIEN BREED 3D I (PC PORT) - v1.0.9
 
-OPTIONAL CD32 MUSIC
-Use the archive named Alien-Breed-3D_Amiga-CD32_EN.zip.
-- Desktop: Leave it zipped and place it beside the game executable before launch.
-  You can also set its path in ab3d.ini, for example:
-  cd_music_path="D:/Amiga CDs/Alien-Breed-3D_Amiga-CD32_EN.zip"
-  Relative paths start at the executable's directory. Restart after changing it.
-- Web: Drop the ZIP onto the game window. Select Enable CD music if prompted.
-- Amiga and DOS: Insert the original CD before launch. In an emulator,
-  extract the ZIP and mount its CUE file with the BIN files beside it.
+OPTIONAL CD MUSIC
+The game detects the original CD32 soundtrack and the 12-track extended CD edition.
+CD32 archive: Alien-Breed-3D_Amiga-CD32_EN.zip
+Extended archive: Alien-Breed-3D_Extended-Soundtrack.zip
+- Desktop: Place the ZIP beside the game executable. For the extended album,
+  you can name the complete Bandcamp WAV download ZIP as shown above, or
+  set cd_music_path in ab3d.ini to either archive's path. Relative paths start
+  at the executable's directory. Restart after changing the path. The extended
+  ZIP takes priority if both default filenames are present.
+- Web: Drop either ZIP or the complete extended album WAV download ZIP onto
+  the game window. Select Enable CD music if prompted.
+- Amiga and DOS: Insert the original CD32 disc or a 12-track extended audio CD
+  before launch. Burn the extended CD edition WAVs in order (01-12) as a
+  disc-at-once audio CD with zero added gaps between tracks. In an emulator,
+  extract the CD image ZIP and mount its CUE with the BIN files beside it.
 Open Options > CD Music Volume when the soundtrack is available. Use
 Left/Right to adjust it or Enter to cycle it. 0% mutes the CD music.
 The game saves this setting. The regular Volume option is the master level.
-Track 2 plays on the title screen. Tracks 3-6 rotate through the levels.
+CD32 uses track 2 on the title screen and rotates tracks 3-6 through the levels.
+The extended CD uses track 1 on the title screen. Tracks 8, 2, 5, 4, 3, 6,
+7, 9, 10 play on levels 1-9. The rotation restarts on level 10.
+At the Level 16 exit, the level music fades out and the original escape
+epilogue appears with the tracker ending theme (EndGame.mt). Advance when
+you finish reading. When "Congratulations!" appears, the game switches to
+extended track 11 if it is available. Otherwise the tracker theme continues.
+The completion message, credits cards, and music repeat until you dismiss them.
+Track 12, The Nightwatch, is a listening bonus on the CD.
 
 CONTROLS
 

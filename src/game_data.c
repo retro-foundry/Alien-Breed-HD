@@ -1396,6 +1396,26 @@ const char *level_text[16][LEVEL_TEXT_ROWS] = {
     },
 };
 
+/* ENDGAMETEXT from amiga/LevelBlurb.s, without the display padding. */
+const char *const end_game_epilogue[END_GAME_EPILOGUE_ROWS] = {
+    "Dazed and shaking, I stagger along the gloomy passages. The emergency shuttle",
+    "should be - must be - in this area. I round one final corner and there, glinting",
+    "in the twilight, stands my escape route. I am on the verge of collapse; my legs",
+    "giving out, my arms torn by the Breed and scorched by the red-hot casing of the",
+    "gun dangling limply by my side. But I am alive.",
+    "I drag myself to the accelleration couch and painfully strap myself in.",
+    "Everything seems to be moving in slow motion; the cockpit spins sickeningly",
+    "around me as I reach for the launch controls.... there! I let myself fall back,",
+    "utterly exhausted. The quiet tones of the shipboard computer announces the",
+    "countdown, but for me the words are fading as if into a great distance.",
+    "Something makes a dull thudding sound against the hull; the engines starting?",
+    "No, they cut in a moment later with a muted roar. The computer chatters to",
+    "itself and flashes coloured lights at me; I must have left the airlock open. No",
+    "matter. The computer will close it automatically before liftoff. I can stay",
+    "awake no longer. All I can think as I sink into unconsciousness is that I'm",
+    "feeling very... very... heavy...",
+};
+
 const char *end_game_text =
     "CONGRATULATIONS!\n\n"
     "You have successfully completed\n"

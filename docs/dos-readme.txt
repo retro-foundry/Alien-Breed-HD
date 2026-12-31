@@ -25,11 +25,15 @@ cards are supported by the SDL DOS backend. To run without sound:
   SET AB3D_DOS_SOUND=0
   ABHD.BAT
 
-For optional CD32 music, insert the original Alien Breed 3D mixed-mode CD
-before launching. Use an MSCDEX-compatible CD-ROM driver and a drive with
-CD-audio output. In DOSBox, extract Alien-Breed-3D_Amiga-CD32_EN.zip and
-mount the CUE with its BIN files using IMGMOUNT with -t cdrom. Track 2 plays
-at the title screen, and tracks 3 through 6 rotate by level.
+For optional CD music, insert the original Alien Breed 3D CD32 mixed-mode
+disc or the extended 12-track audio CD before launching. Burn the CD edition
+WAVs in order as a disc-at-once audio CD with zero added gaps
+between tracks. Use an MSCDEX-compatible driver and a drive with CD-audio
+output. In DOSBox, extract Alien-Breed-3D_Amiga-CD32_EN.zip or
+Alien-Breed-3D_Extended-Soundtrack.zip and mount its CUE with its BIN files
+using IMGMOUNT with -t cdrom. The game detects the edition automatically.
+You can eject the disc during play. Inserting a supported soundtrack resumes
+CD music for the current scene.
 Options > CD Music Volume appears when the game detects the soundtrack.
 Use Left/Right to adjust it or Enter to cycle it. 0% mutes the CD.
 The game saves cd_music_volume in AB3D.INI. The regular Volume is the

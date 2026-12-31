@@ -266,6 +266,8 @@ extern const int16_t end_zones[16];
 #define LEVEL_TEXT_VISIBLE_ROWS 15
 extern const char *level_text_heading[16];
 extern const char *level_text[16][LEVEL_TEXT_ROWS];
+#define END_GAME_EPILOGUE_ROWS 16
+extern const char *const end_game_epilogue[END_GAME_EPILOGUE_ROWS];
 extern const char *end_game_text;
 
 /* Conditions bitmask for switches/doors */

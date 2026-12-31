@@ -11,17 +11,20 @@ enum {
     MSCDEX = 0x2f, MSCDEX_INSTALLED = 0x1500, MSCDEX_DRIVES = 0x150d,
     MSCDEX_REQUEST = 0x1510, IOCTL_IN = 3, IOCTL_OUT = 12,
     PLAY_AUDIO = 132, STOP_AUDIO = 133, STATUS_BUSY = 0x0200, STATUS_ERROR = 0x8000,
+    DEVICE_STATUS = 6, MEDIA_CHANGE = 9, AUDIO_STATUS = 15,
+    DOOR_OPEN = 0x01, DISC_ABSENT = 0x08, MEDIA_CHANGED = 0xff,
     REQUEST_BUFFER = 32, DOS_BUFFER_SIZE = 64
 };
 
-static int segment = -1, selector, drive = -1;
+static int segment = -1, selector, drive = -1, media_drive = -1;
 static uint8_t drives[26];
-static unsigned drive_count, wanted_track;
-static uint32_t toc[CD_TRACK_COUNT + 1], next_poll;
+static unsigned drive_count;
+static CdTrackSelection wanted_tracks;
+static uint32_t toc[CD_EXTENDED_TRACK_COUNT + 1], next_poll;
 static int volume = 100;
 static uint8_t original_channels[9];
 static bool saved_channels;
-static bool disc_available;
+static unsigned available_track_count;
 
 static void put16(uint8_t *bytes, unsigned value)
 {
@@ -66,27 +69,38 @@ static unsigned ioctl(int unit, unsigned command, uint8_t *data, unsigned size)
     return status;
 }
 
+static bool disc_present(int unit, unsigned *result)
+{
+    uint8_t status[5] = {DEVICE_STATUS};
+    *result = ioctl(unit, IOCTL_IN, status, sizeof(status));
+    /* The returned dword starts at byte 1. Door open is bit 0 and
+     * media absent is bit 11, independently of the audio busy bit. */
+    return !(*result & STATUS_ERROR) && !(status[1] & DOOR_OPEN) && !(status[2] & DISC_ABSENT);
+}
+
 static uint32_t msf_sector(const uint8_t msf[4])
 {
     /* MSCDEX Red Book positions are frame, second, minute, zero in memory. */
     return ((uint32_t)msf[2] * 60 + msf[1]) * CD_SECTORS_PER_SECOND + msf[0];
 }
 
-static bool read_toc(int unit)
+static unsigned read_toc(int unit)
 {
     uint8_t disk[7] = {10};
     if ((ioctl(unit, IOCTL_IN, disk, sizeof(disk)) & STATUS_ERROR) ||
-        disk[1] != 1 || disk[2] != CD_TRACK_COUNT)
-        return false;
-    toc[CD_TRACK_COUNT] = msf_sector(disk + 3);
-    for (unsigned i = 0; i < CD_TRACK_COUNT; ++i) {
+        disk[1] != 1 || (disk[2] != CD32_TRACK_COUNT && disk[2] != CD_EXTENDED_TRACK_COUNT))
+        return 0;
+    unsigned count = disk[2];
+    toc[count] = msf_sector(disk + 3);
+    for (unsigned i = 0; i < count; ++i) {
         uint8_t track[7] = {11, (uint8_t)(i + 1)};
+        unsigned expected = i == 0 && count == CD32_TRACK_COUNT ? 0x40 : 0;
         if ((ioctl(unit, IOCTL_IN, track, sizeof(track)) & STATUS_ERROR) ||
-            ((track[6] & 0x40) != (i == 0 ? 0x40 : 0)))
-            return false;
+            (track[6] & 0x40) != expected)
+            return 0;
         toc[i] = msf_sector(track + 2);
     }
-    return toc[0] >= 150 && cd_music_matches_toc(toc);
+    return toc[0] >= 150 && cd_music_matches_toc(toc, count) ? count : 0;
 }
 
 static void apply_volume(void)
@@ -134,19 +148,28 @@ void cd_music_init(void)
     }
 }
 
-void cd_music_play(unsigned track)
+void cd_music_play(CdTrackSelection tracks)
 {
     stop_drive();
-    wanted_track = track;
-    disc_available = false;
-    if (!drive_count || track < 2 || track > CD_TRACK_COUNT)
-        return;
+    wanted_tracks = tracks;
+    available_track_count = 0;
+    media_drive = -1;
+    next_poll = SDL_GetTicks() + 1000;
+    if (!tracks.cd32 && !tracks.extended) return;
 
     for (unsigned i = 0; i < drive_count; ++i) {
         int unit = drives[i];
-        if (unit >= 26 || !read_toc(unit)) continue;
+        unsigned status;
+        if (unit >= 26 || !disc_present(unit, &status)) continue;
+        uint8_t change[2] = {MEDIA_CHANGE};
+        ioctl(unit, IOCTL_IN, change, sizeof(change));
+        unsigned count = read_toc(unit);
+        if (!count) continue;
+        unsigned track = count == CD32_TRACK_COUNT ? tracks.cd32 : tracks.extended;
+        if (!track || track > count) continue;
         if (volume == 0) {
-            disc_available = true;
+            available_track_count = count;
+            media_drive = unit;
             return;
         }
         uint8_t packet[22] = {0};
@@ -162,42 +185,60 @@ void cd_music_play(unsigned track)
             continue;
         }
         drive = unit;
-        disc_available = true;
+        media_drive = unit;
+        available_track_count = count;
         apply_volume();
         next_poll = SDL_GetTicks() + 1000;
-        ab3d_log_printf("[CD] Playing track %u from %c:\n", track, 'A' + drive);
+        ab3d_log_printf("[CD] Playing track %u from %c: (%s)\n", track, 'A' + drive,
+                        count == CD32_TRACK_COUNT ? "CD32" : "extended soundtrack");
         return;
     }
 }
 
-bool cd_music_available(void) { return disc_available; }
+bool cd_music_available(void) { return available_track_count != 0; }
+bool cd_music_extended_available(void) { return available_track_count == CD_EXTENDED_TRACK_COUNT; }
 
 bool cd_music_update(void)
 {
-    if (drive < 0) return disc_available && wanted_track && volume == 0;
+    if ((!wanted_tracks.cd32 && !wanted_tracks.extended) || !drive_count) return false;
     uint32_t now = SDL_GetTicks();
     if ((int32_t)(now - next_poll) >= 0) {
         next_poll = now + 1000;
-        uint8_t status[11] = {15};
-        unsigned result = ioctl(drive, IOCTL_IN, status, sizeof(status));
-        if (result & STATUS_ERROR) {
-            uint8_t device_status[5] = {6};
-            result = ioctl(drive, IOCTL_IN, device_status, sizeof(device_status));
+        if (media_drive < 0) {
+            cd_music_play(wanted_tracks);
+            return drive >= 0 || (media_drive >= 0 && volume == 0);
         }
-        if (result & STATUS_ERROR) {
+        unsigned result;
+        if (!disc_present(media_drive, &result)) {
             stop_drive();
-            disc_available = false;
-        } else if (!(result & STATUS_BUSY)) {
-            cd_music_play(wanted_track);
+            media_drive = -1;
+            available_track_count = 0;
+            return false;
+        }
+        uint8_t change[2] = {MEDIA_CHANGE};
+        if (!(ioctl(media_drive, IOCTL_IN, change, sizeof(change)) & STATUS_ERROR) && change[1] == MEDIA_CHANGED) {
+            cd_music_play(wanted_tracks);
+            return drive >= 0 || (media_drive >= 0 && volume == 0);
+        }
+        if (drive >= 0) {
+            uint8_t status[11] = {AUDIO_STATUS};
+            unsigned audio_result = ioctl(drive, IOCTL_IN, status, sizeof(status));
+            if (!(audio_result & STATUS_ERROR)) result = audio_result;
+            if (!(result & STATUS_BUSY)) {
+                if (wanted_tracks.once)
+                    cd_music_stop();
+                else
+                    cd_music_play(wanted_tracks);
+            }
         }
     }
-    return drive >= 0;
+    return drive >= 0 || (media_drive >= 0 && volume == 0);
 }
 
 void cd_music_stop(void)
 {
     stop_drive();
-    wanted_track = 0;
+    wanted_tracks = (CdTrackSelection){0};
 }
 
 void cd_music_set_volume(int value)
@@ -207,8 +248,8 @@ void cd_music_set_volume(int value)
     volume = value;
     if (!volume)
         stop_drive();
-    else if (!previous && wanted_track)
-        cd_music_play(wanted_track);
+    else if (!previous && (wanted_tracks.cd32 || wanted_tracks.extended))
+        cd_music_play(wanted_tracks);
     else
         apply_volume();
 }
@@ -219,5 +260,6 @@ void cd_music_shutdown(void)
     if (segment >= 0) __dpmi_free_dos_memory(selector);
     segment = -1;
     drive_count = 0;
-    disc_available = false;
+    available_track_count = 0;
+    media_drive = -1;
 }

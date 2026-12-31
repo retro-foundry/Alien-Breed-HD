@@ -53,12 +53,16 @@ that filter, and on exit it restores the previous system setting.
 - Scroll the mouse wheel to cycle through available weapons during play.
   NewMouse-compatible drivers and AmigaOS 3.2 extended mouse events are
   supported.
-- For the optional CD32 soundtrack, insert the original mixed-mode disc.
+- For optional CD music, insert the original CD32 mixed-mode disc or the
+  extended 12-track audio CD before launch. Burn the CD edition WAVs in
+  album order as a disc-at-once audio CD with zero added gaps between tracks.
   The game uses `cd.device` or SCSI CD audio on a mounted `CD0:` through
   `CD9:` drive. Use a drive and audio connection that support CD playback.
-  In an emulator, extract `Alien-Breed-3D_Amiga-CD32_EN.zip` and mount its
-  CUE file with all its BIN files in the same directory. Track 2 is the
-  title theme. Tracks 3 through 6 rotate by level.
+  In an emulator, extract `Alien-Breed-3D_Amiga-CD32_EN.zip` or
+  `Alien-Breed-3D_Extended-Soundtrack.zip` and mount its CUE file with all its
+  BIN files in the same directory. The game detects the edition automatically.
+  If you eject the disc, the game keeps running. Inserting a supported
+  soundtrack resumes CD music for the current scene.
 - **Options > CD Music Volume** appears when the game detects the soundtrack.
   Use Left/Right to adjust it or Enter to cycle it. The setting is saved as
   `cd_music_volume` in `ab3d.ini` and is relative to master Volume.

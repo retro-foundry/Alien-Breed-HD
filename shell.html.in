@@ -456,7 +456,8 @@
         Audio may stay muted until you click or tap the page (browser autoplay policy).
       </div>
       <p class="remote-multiplayer-tip__note">
-        For the CD32 soundtrack, drop <strong>Alien-Breed-3D_Amiga-CD32_EN.zip</strong> onto this window.
+        Drop <strong>Alien-Breed-3D_Amiga-CD32_EN.zip</strong>,
+        <strong>Alien-Breed-3D_Extended-Soundtrack.zip</strong>, or the extended album's Bandcamp WAV ZIP onto this window.
         Adjust it under <strong>Options &gt; CD Music Volume</strong> once the soundtrack is loaded.
       </p>
     </div>

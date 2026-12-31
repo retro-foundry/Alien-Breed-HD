@@ -109,6 +109,8 @@ def convert_tracker_to_wav(module_path: Path, out_path: Path) -> bool:
         "-loglevel",
         "error",
         "-y",
+        "-f",
+        "libopenmpt",
         "-i",
         str(module_path),
         "-ac",

@@ -36,7 +36,8 @@ void audio_unload_module(void);
 
 #if !defined(AB3D_DOS) && !defined(AB3D_AMIGA) && !defined(__EMSCRIPTEN__)
 /* Takes ownership of SDL-allocated 44.1 kHz, signed 16-bit LE stereo PCM. */
-bool audio_play_cd_pcm(uint8_t *pcm, uint32_t length);
+bool audio_play_cd_pcm(uint8_t *pcm, uint32_t length, bool loop);
+bool audio_cd_pcm_playing(void);
 void audio_set_cd_volume(int volume);
 #endif
 
