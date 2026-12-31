@@ -1,6 +1,13 @@
 ALIEN BREED 3D - EXTENDED SOUNDTRACK
 12-track audio CD edition
 
+GET THE LATEST GAME BUILD
+
+Download the latest release: https://github.com/retro-foundry/Alien-Breed-HD/releases/latest
+Play in your browser: https://retro-foundry.github.io/abhd/
+Discord community and support: https://discord.gg/gXYDaaaKbm
+Support Retro Foundry on Patreon: https://www.patreon.com/cw/retrofoundry
+
 DESKTOP (WINDOWS, LINUX, MACOS)
 
 Keep Alien-Breed-3D_Extended-Soundtrack.zip intact and place it beside the
