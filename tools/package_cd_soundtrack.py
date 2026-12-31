@@ -14,6 +14,7 @@ from pathlib import Path
 
 ARCHIVE = "Alien-Breed-3D_Extended-Soundtrack.zip"
 CUE = "Alien Breed 3D (Extended Soundtrack).cue"
+README = Path(__file__).resolve().parents[1] / "docs" / "extended-soundtrack-readme.txt"
 SECTOR_BYTES = 2352
 TITLES = (
     "The Breed (Alien Breed 3D Title Track)",
@@ -109,6 +110,7 @@ def make_package(source, destination, ffmpeg):
             if sum(sectors) > 74 * 60 * 75:
                 raise ValueError("The album exceeds a 74-minute audio CD")
             image.writestr(CUE, "\r\n".join(cue_lines) + "\r\n")
+            image.write(README, "README.txt")
     return sectors
 
 
