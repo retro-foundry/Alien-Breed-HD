@@ -6098,6 +6098,7 @@ void display_present_text_screen_alpha(int alpha)
     if (alpha > 255) alpha = 255;
 #ifdef AB3D_DOS
     if(dos_text_active()) {
+        audio_dos_pump();
         display_dos_present_level_text(alpha);
         return;
     }

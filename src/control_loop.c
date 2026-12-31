@@ -816,6 +816,9 @@ static void control_level_complete_fade_tick(AudioProgress progress_0_to_1, void
 
 static bool control_victory_cd_fade_frame(const GameState *state, Uint32 started)
 {
+#ifdef AB3D_DOS
+    audio_dos_pump();
+#endif
     int cd_volume = settings_cd_music_volume();
     int gain = (state->cfg_volume * cd_volume + 50) / 100;
     Uint32 elapsed = SDL_GetTicks() - started;

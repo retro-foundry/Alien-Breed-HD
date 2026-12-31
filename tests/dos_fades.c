@@ -4,7 +4,28 @@
 #define main ab3d_standard_main
 #include "../src/main.c"
 #undef main
+#include "text_dos.h"
+
+static unsigned ending_presses_left;
+static Uint32 next_ending_press;
+
+static void delay_with_ending_input(Uint32 ms)
+{
+    SDL_Delay(ms);
+    if (!ending_presses_left || !dos_text_active()) return;
+
+    Uint32 now = SDL_GetTicks();
+    if (!next_ending_press) next_ending_press = now + 1000;
+    if ((Sint32)(now - next_ending_press) >= 0 && Ab3dDos_PushKey(SDL_SCANCODE_RETURN, true)) {
+        Ab3dDos_PushKey(SDL_SCANCODE_RETURN, false);
+        --ending_presses_left;
+        next_ending_press = now + 1000;
+    }
+}
+
+#define SDL_Delay delay_with_ending_input
 #include "../src/control_loop.c"
+#undef SDL_Delay
 
 static uint32_t world_hash(void)
 {
@@ -62,6 +83,7 @@ int main(int argc,char **argv)
     if(play_the_game_after_game_loop(&g_state))return 8;
     play_the_game_finalize_session(&g_state);
     audio_dos_reset_stats();
+    if(!death && level==MAX_LEVELS-1)ending_presses_left=2;
     int again=play_game_outer_should_continue(&g_state);
     audio_dos_report_stats();
     display_present_last_frame(NULL);dos_capture_frame("AFTER.BMP");
@@ -69,7 +91,7 @@ int main(int argc,char **argv)
     if(death) {
         if(!again || !play_game_front_menu_requested())return 10;
     } else if(level==MAX_LEVELS-1) {
-        if(again)return 11;
+        if(again || ending_presses_left)return 11;
     } else {
         if(!again || g_state.current_level!=level+1 || !s_show_transition_level_text)return 12;
         play_the_game_prepare_level(&g_state,&ready);
