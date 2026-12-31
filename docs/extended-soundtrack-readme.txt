@@ -1,6 +1,11 @@
 ALIEN BREED 3D - EXTENDED SOUNDTRACK
 12-track audio CD edition
 
+This CD image is designed to work with Alien Breed 3D HD on Windows,
+Linux, macOS, the web, Amiga, and DOS. Players can use the ZIP directly
+on desktop and web, mount the CUE in an emulator, or burn a physical
+audio CD for Amiga and DOS.
+
 GET THE LATEST GAME BUILD
 
 Download the latest release: https://github.com/retro-foundry/Alien-Breed-HD/releases/latest
