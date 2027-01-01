@@ -4,6 +4,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "game_state.h"
+#ifdef AB3D_AMIGA_AGA
+#define AMIGA_DISPLAY_NAME "AGA"
+void amiga_aga_set_scene(SDL_Window *window, int scene);
+#else
+#define AMIGA_DISPLAY_NAME "RTG"
+#endif
 
 /* The screen selection happens before renderer allocation. */
 int amiga_select_mode(int *width, int *height);
@@ -71,8 +77,16 @@ bool amiga_copy_hit_world(SDL_Renderer *renderer,const uint16_t *source,int widt
 bool amiga_can_borrow_world_canvas(SDL_Renderer *renderer);
 void amiga_restore_world_canvas(SDL_Renderer *renderer,uint16_t *destination);
 bool amiga_render_history_valid(SDL_Window *window);
+#ifdef AB3D_AMIGA_AGA
+/* A planar page cannot be borrowed as an RGB565 render target. */
+static inline uint16_t *amiga_lock_render_page(SDL_Window *window,const uint16_t *history)
+{ (void)window; (void)history; return NULL; }
+static inline bool amiga_read_render_history(SDL_Window *window,uint16_t *history)
+{ (void)window; (void)history; return false; }
+#else
 uint16_t *amiga_lock_render_page(SDL_Window *window,const uint16_t *history);
 bool amiga_read_render_history(SDL_Window *window,uint16_t *history);
+#endif
 void amiga_discard_render_history(void);
 void amiga_copy_world(SDL_Renderer *renderer, const uint16_t *source,
                       int width, int height, const SDL_Rect *dest);

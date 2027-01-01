@@ -1,6 +1,6 @@
 # Alien Breed 3D I (PC Port)
 
-A C port of Alien Breed 3D I (Amiga), translating the original 68000 assembly into C and rendering with SDL2 on Windows, Linux, and macOS. A 486 DOS build uses SDL3's DOS backend. A native Amiga RTG build uses an AmigaOS screen-mode requester, Fast RAM rendering and Paula audio. See [Amiga RTG build and playing instructions](README-AMIGA.md).
+A C port of Alien Breed 3D I (Amiga), translating the original 68000 assembly into C and rendering with SDL2 on Windows, Linux, and macOS. A 486 DOS build uses SDL3's DOS backend. Native Amiga builds support RTG and AGA with Paula audio. The AGA edition uses Kalms chunky-to-planar conversion and Copper raster palettes. See the [Amiga build and playing instructions](README-AMIGA.md).
 
 The project keeps Amiga data formats and game behavior where possible, while running natively on modern platforms.
 
@@ -33,10 +33,10 @@ is saved in `ab3d.ini` or browser storage.
 No Amiga binary is executed by this port.
 
 Desktop and web menus use the supplied widescreen artwork in
-`amiga/data/gfx/TitleScreen.png` at its full resolution. DOS and Amiga RTG use
+`amiga/data/gfx/TitleScreen.png` at its full resolution. DOS and native Amiga builds use
 the original `amiga/data/includes/titlescrnraw` and
 `amiga/data/pal/TitleScrnPal`; both original assets remain preserved. The
-desktop-only PNG is excluded from DOS and Amiga RTG packages.
+desktop-only PNG is excluded from DOS and Amiga packages.
 
 See [billboard spill notes](docs/billboard-spill.md) for cross-zone sprite
 visibility fixes and regression coverage.
@@ -132,7 +132,7 @@ remains the default.
 
 ### Releases
 
-GitHub Actions builds DOS / 486, Windows x64, Linux x64 and Amiga RTG releases from tags such as `v1.0.0`. Tags with a prerelease suffix, such as `v1.0.0-beta.1` or `v1.0.0-rc.1`, are published as GitHub prereleases. Release downloads include `ABHD-DOS.zip`, a Windows zip, a Linux `.tar.gz`, versioned `ABHD-Amiga-68020-<tag>.zip` and `ABHD-Amiga-68060-<tag>.zip` archives, SHA256 checksums and GitHub artifact attestations. Choose the Amiga 68020 build for modern accelerators such as PiStorm, or the 68060 build for a classic 68060 accelerator. See `RELEASING.md` and `VERIFY_RELEASE.md`.
+GitHub Actions builds DOS / 486, Windows x64, Linux x64 and Amiga releases from tags such as `v1.0.0`. Tags with a prerelease suffix, such as `v1.0.0-beta.1` or `v1.0.0-rc.1`, are published as GitHub prereleases. Release downloads include `ABHD-DOS.zip`, a Windows zip, a Linux `.tar.gz`, Amiga RTG archives named `ABHD-Amiga-<cpu>-<tag>.zip`, native AGA archives named `ABHD-AGA-<cpu>-<tag>.zip`, SHA256 checksums and GitHub artifact attestations. Choose the Amiga 68020 build for modern accelerators such as PiStorm, or the 68060 build for a classic 68060 accelerator. See [Releasing](RELEASING.md) and [Verifying release downloads](VERIFY_RELEASE.md).
 
 Optional troubleshooting build (disable floor column-fast):
 

@@ -15,12 +15,14 @@ parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--ffmpeg', default='ffmpeg')
 parser.add_argument('--unpacker', type=Path, required=True)
 parser.add_argument('--cpu', default='68060')
+parser.add_argument('--display', choices=('RTG', 'AGA'), default='RTG')
 args = parser.parse_args()
 source = args.source.resolve()
 output = args.output.resolve()
 output.mkdir(parents=True, exist_ok=True)
-shutil.copy2(args.exe, output / 'AB3D-RTG')
-shutil.copy2(source / 'amiga/uae/dh0/ab3d.info', output / 'AB3D-RTG.info')
+program = f'AB3D-{args.display}'
+shutil.copy2(args.exe, output / program)
+shutil.copy2(source / 'amiga/uae/dh0/ab3d.info', output / f'{program}.info')
 shutil.copy2(source / 'ab3d.ini.template', output / 'ab3d.ini')
 with (output / 'ab3d.ini').open('a', encoding='utf-8') as ini:
     ini.write('\n# Water effect: 0 = original scanline sampling, 1 = smooth refraction.\nsmooth_water=0\n')
@@ -62,9 +64,11 @@ for directory in ('mt', 'med'):
             subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-f', 'libopenmpt',
                             '-i', str(module), '-ac', '2', '-ar', '22050', '-c:a', 'pcm_u8', str(wav)], check=True)
 shutil.copy2(source / 'README-AMIGA.md', output / 'README-AMIGA.md')
-version = write_release_notice(source, 'amiga-release.nfo', output / 'AB3D-RTG.nfo', cpu=args.cpu)
-print(f'Amiga RTG package staged at {output}')
-archive = output.parent / f'ABHD-Amiga-{args.cpu}-{version}.zip'
+template = 'amiga-aga-release.nfo' if args.display == 'AGA' else 'amiga-release.nfo'
+version = write_release_notice(source, template, output / f'{program}.nfo', cpu=args.cpu)
+print(f'Amiga {args.display} package staged at {output}')
+platform = 'AGA' if args.display == 'AGA' else 'Amiga'
+archive = output.parent / f'ABHD-{platform}-{args.cpu}-{version}.zip'
 with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as package:
     for path in sorted(output.rglob('*')):
         if path.is_file():

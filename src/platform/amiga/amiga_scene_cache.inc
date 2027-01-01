@@ -97,24 +97,24 @@ void renderer_amiga_invalidate_scene_cache(void)
 void renderer_amiga_scene_report(void)
 {
     if(amiga_coarse_profile)
-        printf("[RTG WATER] spans=%u pixels=%u wide edge rows=%u\n",
+        printf("[" AMIGA_DISPLAY_NAME " WATER] spans=%u pixels=%u wide edge rows=%u\n",
             amiga_water_spans,amiga_water_pixels,amiga_water_wide_rows);
-    if(amiga_coarse_profile)printf("[RTG FLOOR] offscreen polygons rejected=%u\n",amiga_floor_poly_rejects);
+    if(amiga_coarse_profile)printf("[" AMIGA_DISPLAY_NAME " FLOOR] offscreen polygons rejected=%u\n",amiga_floor_poly_rejects);
     if(amiga_coarse_profile)
-        printf("[RTG WALL] fast columns=%u reference columns=%u projection rejects=%u texture rejects=%u narrow divisions=%u\n",
+        printf("[" AMIGA_DISPLAY_NAME " WALL] fast columns=%u reference columns=%u projection rejects=%u texture rejects=%u narrow divisions=%u\n",
             amiga_wall_fast_columns,amiga_wall_reference_columns,amiga_wall_projection_reject,
             amiga_wall_texture_reject,amiga_wall_divisions);
-    printf("[RTG] Static terrain groups: hits=%u captured=%u verified=%u pixels=%u bytes=%u\n",
+    printf("[" AMIGA_DISPLAY_NAME "] Static terrain groups: hits=%u captured=%u verified=%u pixels=%u bytes=%u\n",
         amiga_scene_hits,amiga_scene_captures,amiga_scene_verified,amiga_scene_pixels,amiga_scene_bytes);
-    if(amiga_verify_native_walls)printf("[RTG] Native wall strips verified=%u\n",amiga_wall_verified);
-    if(amiga_verify_native_water)printf("[RTG] Native water pixels verified=%u\n",amiga_water_verified);
-    if(amiga_verify_native_sprites)printf("[RTG] Native sprite batches verified=%u\n",amiga_sprite_batches_verified);
-    printf("[RTG] Native geometry queries=%u verified=%u\n",amiga_geometry_fast_queries,amiga_geometry_verified);
-    printf("[RTG] Billboard room cache hits=%u misses=%u verified=%u\n",
+    if(amiga_verify_native_walls)printf("[" AMIGA_DISPLAY_NAME "] Native wall strips verified=%u\n",amiga_wall_verified);
+    if(amiga_verify_native_water)printf("[" AMIGA_DISPLAY_NAME "] Native water pixels verified=%u\n",amiga_water_verified);
+    if(amiga_verify_native_sprites)printf("[" AMIGA_DISPLAY_NAME "] Native sprite batches verified=%u\n",amiga_sprite_batches_verified);
+    printf("[" AMIGA_DISPLAY_NAME "] Native geometry queries=%u verified=%u\n",amiga_geometry_fast_queries,amiga_geometry_verified);
+    printf("[" AMIGA_DISPLAY_NAME "] Billboard room cache hits=%u misses=%u verified=%u\n",
         amiga_billboard_room_hits,amiga_billboard_room_misses,amiga_billboard_room_verified);
-    if(amiga_verify_floor_math)printf("[RTG] Native floor rows verified=%u\n",amiga_floor_math_verified);
-    if(amiga_verify_floor_math)printf("[RTG] Native floor edges verified=%u\n",amiga_floor_edges_verified);
-    printf("[RTG] Static group key misses=%u clip replays=%u collisions=%u\n",
+    if(amiga_verify_floor_math)printf("[" AMIGA_DISPLAY_NAME "] Native floor rows verified=%u\n",amiga_floor_math_verified);
+    if(amiga_verify_floor_math)printf("[" AMIGA_DISPLAY_NAME "] Native floor edges verified=%u\n",amiga_floor_edges_verified);
+    printf("[" AMIGA_DISPLAY_NAME "] Static group key misses=%u clip replays=%u collisions=%u\n",
         amiga_scene_key_misses,amiga_scene_clip_replays,amiga_scene_collisions);
 }
 

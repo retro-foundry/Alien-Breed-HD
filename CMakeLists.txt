@@ -22,7 +22,8 @@ set_source_files_properties(src/main.c src/game_loop.c PROPERTIES
   COMPILE_DEFINITIONS "AB3D_BUILD_VERSION=\"${AB3D_BUILD_VERSION}\";AB3D_BUILD_ID=\"${AB3D_BUILD_ID}\"")
 
 option(AB3D_WITH_AMIGA_RTG "Build the native Amiga RTG port" OFF)
-if(AB3D_WITH_AMIGA_RTG)
+option(AB3D_WITH_AMIGA_AGA "Build the native Amiga AGA indexed port" OFF)
+if(AB3D_WITH_AMIGA_RTG OR AB3D_WITH_AMIGA_AGA)
   include(cmake/amiga.cmake)
   return()
 endif()

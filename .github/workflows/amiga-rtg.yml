@@ -1,4 +1,4 @@
-name: Amiga RTG package
+name: Native Amiga packages
 
 on:
   workflow_call:
@@ -21,21 +21,22 @@ on:
 
 jobs:
   build:
-    name: Amiga RTG / ${{ matrix.cpu }}
+    name: Amiga ${{ matrix.display }} / ${{ matrix.cpu }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       matrix:
         cpu: ["68020", "68060"]
+        display: ["RTG", "AGA"]
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_ref || github.ref }}
+          ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build ffmpeg
+          sudo apt-get install -y cmake ninja-build ffmpeg unzip
       - name: Install pinned Amiga compiler
         run: |
           version=16.2-rc28
@@ -50,20 +51,28 @@ jobs:
         env:
           AB3D_RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
-          cmake -S . -B build/amiga-rtg -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S . -B build/amiga-native -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE=cmake/amiga-m68k.cmake \
             -DAB3D_AMIGA_CPU=${{ matrix.cpu }} \
+            -DAB3D_WITH_AMIGA_AGA=${{ matrix.display == 'AGA' && 'ON' || 'OFF' }} \
             -DAB3D_AMIGA_FFMPEG=/usr/bin/ffmpeg
-          cmake --build build/amiga-rtg --target ab3d_amiga_package
-          test "$(od -An -tx1 -N4 build/amiga-rtg/AB3D-RTG | tr -d '[:space:]')" = 000003f3
-          python3 -m zipfile -t build/amiga-rtg/package/ABHD-Amiga-${{ matrix.cpu }}-*.zip
+          cmake --build build/amiga-native --target ab3d_amiga_package
+          if [ "${{ matrix.display }}" = "AGA" ]; then
+            cmake --build build/amiga-native --target ab3d_aga_pixels
+          fi
+          program="AB3D-${{ matrix.display }}"
+          archive=(build/amiga-native/package/ABHD-*-${{ matrix.cpu }}-*.zip)
+          test "${#archive[@]}" -eq 1
+          test "$(od -An -tx1 -N4 "build/amiga-native/$program" | tr -d '[:space:]')" = 000003f3
+          unzip -tq "${archive[0]}"
+          unzip -p "${archive[0]}" "$program/$program" | cmp - "build/amiga-native/$program"
       - name: Attest package provenance
         if: inputs.attest
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: build/amiga-rtg/package/ABHD-Amiga-${{ matrix.cpu }}-*.zip
+          subject-path: build/amiga-native/package/ABHD-*-${{ matrix.cpu }}-*.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.artifact_name }}-${{ matrix.cpu }}
-          path: build/amiga-rtg/package/ABHD-Amiga-${{ matrix.cpu }}-*.zip
+          name: ${{ inputs.artifact_name }}-${{ matrix.display == 'AGA' && 'aga' || 'rtg' }}-${{ matrix.cpu }}
+          path: build/amiga-native/package/ABHD-*-${{ matrix.cpu }}-*.zip
           if-no-files-found: error

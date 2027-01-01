@@ -280,7 +280,7 @@ jobs:
           if-no-files-found: error
 
   build-amiga:
-    name: Build Amiga RTG package
+    name: Build native Amiga packages
     needs: validate-release
     if: github.repository == 'retro-foundry/Alien-Breed-HD'
     uses: ./.github/workflows/amiga-rtg.yml
@@ -289,7 +289,7 @@ jobs:
       id-token: write
       attestations: write
     with:
-      source_ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.source_ref || inputs.tag) || github.ref }}
+      source_ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.source_ref || inputs.tag) || github.sha }}
       artifact_name: release-amiga
       release_version: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
       attest: true

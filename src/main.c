@@ -93,7 +93,7 @@ static void setup_game(GameState *state)
     int width, height;
     int selected = amiga_select_mode(&width, &height);
     if (selected <= 0) {
-        if (selected < 0) ab3d_fatal("[RTG] %s", SDL_GetError());
+        if (selected < 0) ab3d_fatal("[" AMIGA_DISPLAY_NAME "] %s", SDL_GetError());
         SDL_Quit();
         ab3d_log_shutdown();
         exit(0);
@@ -212,7 +212,7 @@ static bool prepare_amiga_water_drop(GameState *state)
     const uint8_t *room=level_get_zone_data_ptr(&state->level,zone);
     if(state->current_level!=2 || !room || obj_w(room)!=zone ||
        level_find_zone_for_point(&state->level,x,z,zone)!=zone) {
-        fprintf(stderr,"[RTG BENCH] Water drop requires the original level C pool\n");
+        fprintf(stderr,"[" AMIGA_DISPLAY_NAME " BENCH] Water drop requires the original level C pool\n");
         return false;
     }
     PlayerState *p=&state->plr1;
@@ -248,7 +248,7 @@ static bool prepare_amiga_door_lights(GameState *state,unsigned frame)
     const uint8_t *room=level_get_zone_data_ptr(&state->level,zone);
     if(state->current_level!=3 || !room || obj_w(room)!=zone ||
        level_find_zone_for_point(&state->level,x,z,zone)!=zone) {
-        fprintf(stderr,"[RTG BENCH] Door lights require the original level D indicator room\n");
+        fprintf(stderr,"[" AMIGA_DISPLAY_NAME " BENCH] Door lights require the original level D indicator room\n");
         return false;
     }
     if(!frame) {
@@ -260,7 +260,7 @@ static bool prepare_amiga_door_lights(GameState *state,unsigned frame)
             opened=true;break;
         }
         if(!opened) {
-            fprintf(stderr,"[RTG BENCH] Level D indicator door 103 is missing\n");
+            fprintf(stderr,"[" AMIGA_DISPLAY_NAME " BENCH] Level D indicator door 103 is missing\n");
             return false;
         }
         door_routine(state);
@@ -490,7 +490,7 @@ int main(int argc, char *argv[])
                 walking=false;
                 amiga_push_key(SDL_SCANCODE_UP,false);
                 amiga_push_key(SDL_SCANCODE_RIGHT,true);
-                printf("[RTG BENCH] Walked %d frames in %lu ms to (%ld,%ld)\n",ctx.frame_count,
+                printf("[" AMIGA_DISPLAY_NAME " BENCH] Walked %d frames in %lu ms to (%ld,%ld)\n",ctx.frame_count,
                     (unsigned long)((amiga_clock_us()-start)/1000), (long)g_state.plr1.xoff,(long)g_state.plr1.zoff);
             }
             if(benchmark_barrel && i==30) {
@@ -509,25 +509,25 @@ int main(int argc, char *argv[])
             if (ctx.frame_count == before_frame) SDL_Delay(1);
             else amiga_yield_game_task();
         }
-        printf("[RTG BENCH] %d rendered frames in %lu ms, menu=%d\n", ctx.frame_count,
+        printf("[" AMIGA_DISPLAY_NAME " BENCH] %d rendered frames in %lu ms, menu=%d\n", ctx.frame_count,
                (unsigned long)((amiga_clock_us() - start) / 1000), ctx.ingame_menu_open);
         amiga_report_profile();
         if(benchmark_barrel)
-            printf("[RTG BLAST] target=(%d,%d) zone=%d vect=%d frame=%d\n",
+            printf("[" AMIGA_DISPLAY_NAME " BLAST] target=(%d,%d) zone=%d vect=%d frame=%d\n",
                 barrel_x,barrel_z,barrel_zone,obj_w(benchmark_barrel->raw+8),
                 obj_w(benchmark_barrel->raw+10));
         if(amiga_benchmark_fire)amiga_push_key(SDL_SCANCODE_LCTRL,false);
         if(amiga_benchmark_route)amiga_push_key(route_keys[route_phase],false);
         if(amiga_benchmark_walk || amiga_benchmark_route) {
             amiga_push_key(SDL_SCANCODE_UP,false);
-            printf("[RTG BENCH] position (%ld,%ld) -> (%ld,%ld)\n", (long)initial_x,(long)initial_z,
+            printf("[" AMIGA_DISPLAY_NAME " BENCH] position (%ld,%ld) -> (%ld,%ld)\n", (long)initial_x,(long)initial_z,
                 (long)g_state.plr1.xoff,(long)g_state.plr1.zoff);
         }
         if(amiga_benchmark_turn) {
             amiga_push_key(SDL_SCANCODE_RIGHT,false);
-            printf("[RTG BENCH] camera angle %d -> %d\n",initial_angle,g_state.plr1.angpos);
+            printf("[" AMIGA_DISPLAY_NAME " BENCH] camera angle %d -> %d\n",initial_angle,g_state.plr1.angpos);
             if(!turn_observed) {
-                fprintf(stderr,"[RTG BENCH] camera did not turn\n");
+                fprintf(stderr,"[" AMIGA_DISPLAY_NAME " BENCH] camera did not turn\n");
                 tear_down_game(&g_state);
                 return 1;
             }

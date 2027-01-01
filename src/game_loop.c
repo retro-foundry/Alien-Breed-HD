@@ -2208,7 +2208,7 @@ void game_loop_with_hidden_start_frames(GameState *state, int hidden_frames)
             amiga_yield_game_task();
             if (amiga_profile_active() && ctx.frame_count % 120 == 0) {
                 uint64_t now = amiga_clock_us();
-                printf("[RTG LIVE] %d frames, last 120 in %lu ms, HUD FPS %u, position (%ld,%ld), angle %d\n",
+                printf("[" AMIGA_DISPLAY_NAME " LIVE] %d frames, last 120 in %lu ms, HUD FPS %u, position (%ld,%ld), angle %d\n",
                     ctx.frame_count, (unsigned long)((now - live_start) / 1000), state->fps_display,
                     (long)state->plr1.xoff, (long)state->plr1.zoff, state->plr1.angpos);
                 amiga_report_profile();

@@ -154,8 +154,8 @@ void amiga_prepare_flash_luts(void)
         }
         flash_lut[alpha]=flash_tables+(level-1)*FLASH_COLORS;
     }
-    printf("[RTG] Damage flash tables: %lu KiB Fast RAM\n",(unsigned long)(bytes/1024));
-    if(amiga_coarse_profile)printf("[RTG MEM] Damage flash tables at %p\n",(void *)flash_tables);
+    printf("[" AMIGA_DISPLAY_NAME "] Damage flash tables: %lu KiB Fast RAM\n",(unsigned long)(bytes/1024));
+    if(amiga_coarse_profile)printf("[" AMIGA_DISPLAY_NAME " MEM] Damage flash tables at %p\n",(void *)flash_tables);
 }
 
 static inline const uint16_t *amiga_flash_table(unsigned alpha)
@@ -256,10 +256,10 @@ SDL_Renderer *SDL_CreateRenderer(SDL_Window *window,int index,Uint32 flags)
     (void)index;(void)flags;
     if(!window)return NULL;
     SDL_Renderer *r=calloc(1,sizeof *r);
-    if(!r){amiga_report_fast_memory_failure("RTG renderer",sizeof *r);return NULL;}
+    if(!r){amiga_report_fast_memory_failure(AMIGA_DISPLAY_NAME " renderer",sizeof *r);return NULL;}
     r->window=window;r->viewport=(SDL_Rect){0,0,window->width,window->height};r->alpha=255;
     r->pixels=ab3d_aligned_calloc(AB3D_CACHE_LINE_SIZE,(size_t)window->width*window->height,sizeof *r->pixels);
-    if(!r->pixels){amiga_report_fast_memory_failure("RTG display canvas",(size_t)window->width*window->height*2);free(r);return NULL;}
+    if(!r->pixels){amiga_report_fast_memory_failure(AMIGA_DISPLAY_NAME " display canvas",(size_t)window->width*window->height*2);free(r);return NULL;}
     if(!renderer_instances++ && !bar_blend) {
         bar_blend=ab3d_aligned_alloc(AB3D_CACHE_LINE_SIZE,65536*sizeof *bar_blend);
         if(bar_blend)for(unsigned i=0;i<65536;++i)bar_blend[i]=blend565((uint16_t)i,rgb565(12,12,12),24);
@@ -329,7 +329,7 @@ void amiga_release_menu_background(SDL_Renderer *r)
 int SDL_GetRendererInfo(SDL_Renderer *r,SDL_RendererInfo *info)
 {
     if(!r||!info)return -1;
-    memset(info,0,sizeof *info);info->name="Amiga RTG";info->flags=SDL_RENDERER_SOFTWARE;
+    memset(info,0,sizeof *info);info->name="Amiga " AMIGA_DISPLAY_NAME;info->flags=SDL_RENDERER_SOFTWARE;
     info->num_texture_formats=1;info->texture_formats[0]=SDL_PIXELFORMAT_ARGB8888;
     info->max_texture_width=8192;info->max_texture_height=8192;return 0;
 }
@@ -422,10 +422,10 @@ SDL_Texture *SDL_CreateTexture(SDL_Renderer *r,Uint32 format,int access,int w,in
     (void)r;
     if(w<=0||h<=0 || (size_t)w*h>SIZE_MAX/2) return NULL;
     if(format!=SDL_PIXELFORMAT_ARGB8888 && format!=SDL_PIXELFORMAT_XRGB4444 && format!=SDL_PIXELFORMAT_ARGB4444)return NULL;
-    SDL_Texture *t=calloc(1,sizeof *t);if(!t){amiga_report_fast_memory_failure("RTG texture",sizeof *t);return NULL;}
+    SDL_Texture *t=calloc(1,sizeof *t);if(!t){amiga_report_fast_memory_failure(AMIGA_DISPLAY_NAME " texture",sizeof *t);return NULL;}
     t->width=w;t->height=h;t->format=format;t->access=access;t->red=t->green=t->blue=t->alpha=255;
     size_t n=(size_t)w*h;t->pixels=malloc(n*2);t->mask=malloc(n);
-    if(!t->pixels||!t->mask){amiga_report_fast_memory_failure("RTG texture pixels",!t->pixels?n*2:n);SDL_DestroyTexture(t);return NULL;}
+    if(!t->pixels||!t->mask){amiga_report_fast_memory_failure(AMIGA_DISPLAY_NAME " texture pixels",!t->pixels?n*2:n);SDL_DestroyTexture(t);return NULL;}
     return t;
 }
 void SDL_DestroyTexture(SDL_Texture *t)

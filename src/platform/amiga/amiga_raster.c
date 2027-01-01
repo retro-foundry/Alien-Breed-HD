@@ -1037,20 +1037,20 @@ static void report_floor_cache(void);
 
 void amiga_raster_report_cache(void)
 {
-    printf("[RTG] Wall column cache hits=%u misses=%u paired pixels=%u\n",
+    printf("[" AMIGA_DISPLAY_NAME "] Wall column cache hits=%u misses=%u paired pixels=%u\n",
            wall_cache_hits,wall_cache_misses,wall_pair_pixels);
-    printf("[RTG] Mapped wall pixels=%u paired=%u\n",mapped_pixels,mapped_pair_pixels);
-    printf("[RTG] Compiled wall maps=%u pixels=%u\n",compiled_maps,compiled_pixels);
-    if(amiga_coarse_profile)printf("[RTG MEM] wall maps=%p shades=%p code=%p spans=%p\n",
+    printf("[" AMIGA_DISPLAY_NAME "] Mapped wall pixels=%u paired=%u\n",mapped_pixels,mapped_pair_pixels);
+    printf("[" AMIGA_DISPLAY_NAME "] Compiled wall maps=%u pixels=%u\n",compiled_maps,compiled_pixels);
+    if(amiga_coarse_profile)printf("[" AMIGA_DISPLAY_NAME " MEM] wall maps=%p shades=%p code=%p spans=%p\n",
         (void *)row_offsets,(void *)shade_colors,(void *)wall_code,(void *)wall_span_colors);
-    printf("[RTG] Magnified grouped wall pixels=%u\n",magnified_pixels);
-    printf("[RTG] Magnified wall rectangles=%u pixels=%u color changes=%u\n",
+    printf("[" AMIGA_DISPLAY_NAME "] Magnified grouped wall pixels=%u\n",magnified_pixels);
+    printf("[" AMIGA_DISPLAY_NAME "] Magnified wall rectangles=%u pixels=%u color changes=%u\n",
         rect_batches,rect_pixels,rect_changes);
-    printf("[RTG] Sprite row draws=%u pixels=%u verified=%u\n",
+    printf("[" AMIGA_DISPLAY_NAME "] Sprite row draws=%u pixels=%u verified=%u\n",
         sprite_row_calls,sprite_row_pixels,amiga_native_sprites_verified);
-    printf("[RTG] Sprite column draws=%u pixels=%u\n",sprite_column_calls,sprite_column_pixels);
-    printf("[RTG] Sprite batches=%u hidden=%u pixels=%u\n",sprite_batch_passes,sprite_batch_skipped,sprite_batch_written);
-    printf("[RTG] Prepared sprite source uses=%u\n",prepared_sprite_hits);
+    printf("[" AMIGA_DISPLAY_NAME "] Sprite column draws=%u pixels=%u\n",sprite_column_calls,sprite_column_pixels);
+    printf("[" AMIGA_DISPLAY_NAME "] Sprite batches=%u hidden=%u pixels=%u\n",sprite_batch_passes,sprite_batch_skipped,sprite_batch_written);
+    printf("[" AMIGA_DISPLAY_NAME "] Prepared sprite source uses=%u\n",prepared_sprite_hits);
     report_floor_cache();
 }
 
@@ -1111,13 +1111,13 @@ void amiga_raster_prepare_small_wall_cache(void)
             map_slots=shade_slots=slots;
             map_size_chosen=true;
             amiga_wall_cache_reset();
-            printf("[RTG] Compact wall caches: %u maps and shaded columns, %lu KiB Fast RAM\n",
+            printf("[" AMIGA_DISPLAY_NAME "] Compact wall caches: %u maps and shaded columns, %lu KiB Fast RAM\n",
                 slots,(unsigned long)(bytes/1024));
             return;
         }
         amiga_release_wall_caches();
     }
-    if(amiga_coarse_profile)printf("[RTG MEM] Compact wall cache skipped, %lu KiB Fast RAM free\n",
+    if(amiga_coarse_profile)printf("[" AMIGA_DISPLAY_NAME " MEM] Compact wall cache skipped, %lu KiB Fast RAM free\n",
         (unsigned long)(AvailMem(MEMF_FAST)/1024));
 }
 
@@ -1195,15 +1195,15 @@ void amiga_raster_prepare_gameplay_caches(void)
     if(map_size_chosen && map_slots<2048)amiga_release_wall_caches();
     amiga_prepare_wall_caches();
     amiga_prepare_floor_span_cache();
-    printf("[RTG] Gameplay caches: %u wall row maps, %u shaded columns, generated wall code %s\n",
+    printf("[" AMIGA_DISPLAY_NAME "] Gameplay caches: %u wall row maps, %u shaded columns, generated wall code %s\n",
         row_offsets?map_slots:0,shade_colors?shade_slots:0,wall_code?"enabled":"disabled");
-    printf("[RTG] Water rendering: %s\n",
+    printf("[" AMIGA_DISPLAY_NAME "] Water rendering: %s\n",
         amiga_direct_rtg?"direct RTG when available":"Fast RAM");
 }
 
 static void report_floor_cache(void)
 {
-    printf("[RTG] Floor span cache hits=%u misses=%u\n",floor_span_hits,floor_span_misses);
+    printf("[" AMIGA_DISPLAY_NAME "] Floor span cache hits=%u misses=%u\n",floor_span_hits,floor_span_misses);
 }
 
 void amiga_raster_floor_span_cached(uint16_t *dst,unsigned count,const AmigaFloorShade *shade,
@@ -1283,9 +1283,9 @@ void amiga_prepare_floor_texture(unsigned slot,const uint8_t *texture,const uint
         first[FLOOR_SHADES]=first[FLOOR_SHADES-1];
     }
     *floor=(FloorTexture){texture,palette,variants,shades};
-    printf("[RTG] Floor texture %u: %lu KiB pre-shaded Fast RAM\n",
+    printf("[" AMIGA_DISPLAY_NAME "] Floor texture %u: %lu KiB pre-shaded Fast RAM\n",
         slot,(unsigned long)(shade_bytes/1024));
-    if(amiga_coarse_profile)printf("[RTG MEM] floor texture %u at %p\n",slot,(void *)shades);
+    if(amiga_coarse_profile)printf("[" AMIGA_DISPLAY_NAME " MEM] floor texture %u at %p\n",slot,(void *)shades);
 }
 
 const AmigaFloorShade *amiga_floor_texture_lookup(const uint8_t *texture,const uint8_t *palette)

@@ -1,7 +1,7 @@
 # Releasing
 
 Alien Breed 3D I releases include DOS / 486, Windows x64, Linux x64 and
-Amiga RTG (68020 and 68060) builds produced by GitHub Actions.
+Amiga RTG and AGA builds for the 68020 and 68060 produced by GitHub Actions.
 
 ## Build and Validate Before Creating a Tag
 
@@ -14,7 +14,7 @@ gh workflow run release.yml --ref main -f tag=v1.0.4 -f source_ref=<full-main-co
 ```
 
 The source SHA must equal the workflow ref's commit, so provenance identifies
-the source actually built. Every job checks out that SHA. After all five
+the source actually built. Every job checks out that SHA. After all seven
 build variants pass, publishing creates an annotated tag at the checked
 commit, generates checksums and publishes the release. An existing tag must
 already point to that commit; the workflow refuses to move it.
@@ -37,8 +37,8 @@ git push origin v1.0.0
 ```
 
 Tags matching `v*.*.*` run `.github/workflows/release.yml`. The workflow builds
-clean DOS, Windows x64, Linux x64 and both Amiga RTG binaries, packages the
-staged runtime files, creates `SHA256SUMS.txt` covering all five archives, creates GitHub
+clean DOS, Windows x64, Linux x64 and four Amiga binaries, packages the
+staged runtime files, creates `SHA256SUMS.txt` covering all seven archives, creates GitHub
 artifact attestations, and publishes after every platform build succeeds.
 
 Tags with a prerelease suffix, such as `v1.0.0-beta.1` or `v1.0.0-rc.1`, use the same workflow but are marked as GitHub prereleases and are not marked latest.
@@ -50,19 +50,25 @@ Release assets appear on the GitHub Release for the tag:
 - `ABHD-DOS.zip`
 - `ABHD-Amiga-68020-<tag>.zip` (recommended for modern accelerators)
 - `ABHD-Amiga-68060-<tag>.zip` (classic 68060 accelerators)
+- `ABHD-AGA-68020-<tag>.zip` (native AGA)
+- `ABHD-AGA-68060-<tag>.zip` (native AGA)
 - `SHA256SUMS.txt`
 
 The bundled `VERIFY_RELEASE.md` explains how players can verify checksums and provenance.
 Version-specific notes are included ahead of those verification instructions.
 
-Amiga RTG packages include `AB3D-RTG.nfo`, and DOS packages include `ABHD.TXT`.
-Both notices list hardware requirements and community links. Local and CI
+Amiga packages include `AB3D-RTG.nfo` or `AB3D-AGA.nfo`, and DOS packages
+include `ABHD.TXT`. These notices list the hardware requirements. Local and CI
 builds use the CMake project version. The release workflow sets
 `AB3D_RELEASE_VERSION` to the full release tag, including any prerelease suffix.
 
 ## CI
 
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests. It configures and builds Windows and Linux Release targets, checks the Windows runtime output, and uploads the Linux package as the `linux-x64` workflow artifact.
+
+The same CI runs build native AGA and RTG packages for both Amiga CPUs.
+Download `amiga-aga-68020` or `amiga-aga-68060` from the run's artifacts.
+Each Amiga job verifies that its ZIP contains the executable it compiled.
 
 Linux CI and releases use Ubuntu 22.04, the `linux-release` CMake preset, and the same pinned SDL2 source as desktop Windows builds. The Linux `.tar.gz` preserves executable permissions and contains one top-level directory with `ab3d1`, `ab3d.ini`, `README.txt`, `VERIFY_RELEASE.md`, `fonts/`, and `data/`. System audio/display libraries are supplied by the player's Linux installation.
 

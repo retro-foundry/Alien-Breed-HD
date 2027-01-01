@@ -56,14 +56,14 @@ def words(data):
     return [x[0] & 4095 for x in struct.iter_unpack('>H', data[:len(data) & ~1])]
 
 
-def make_palette(histogram):
+def quantize_palette(histogram, usable):
     # Reserve exact neutral/UI primaries; all remaining representatives are
     # actual source colors, selected by weighted median cut in 4-bit RGB.
     fixed = list(dict.fromkeys([i * 0x111 for i in range(16)] + [0xf00, 0x0f0, 0x00f, 0xff0, 0x0ff, 0xf0f]))
     points = [(c, w, ((c >> 8) & 15, (c >> 4) & 15, c & 15))
               for c, w in sorted(histogram.items()) if w and c not in fixed]
-    boxes = [points]
-    while len(boxes) < 255 - len(fixed):
+    boxes = [points] if points else []
+    while len(boxes) < usable - len(fixed):
         candidates = [(sum(x[1] for x in box) * max(max(x[2][a] for x in box)-min(x[2][a] for x in box)
                          for a in range(3)), i) for i, box in enumerate(boxes) if len(box) > 1]
         if not candidates:
@@ -85,14 +85,19 @@ def make_palette(histogram):
         weight = sum(x[1] for x in box)
         mean = [sum(x[2][a]*x[1] for x in box)/weight for a in range(3)]
         colors.append(min(box, key=lambda x: sum((x[2][a]-mean[a])**2 for a in range(3)))[0])
-    colors.extend([0] * (256 - len(colors)))  # Index 255 is reserved for cutouts.
-    components = [((c >> 8) & 15, (c >> 4) & 15, c & 15) for c in colors[:255]]
+    colors.extend([0] * (usable - len(colors)))
+    components = [((c >> 8) & 15, (c >> 4) & 15, c & 15) for c in colors]
     lookup = bytearray(4096)
     for c in range(4096):
         r, g, b = (c >> 8) & 15, (c >> 4) & 15, c & 15
-        lookup[c] = min(range(255), key=lambda i: (r-components[i][0])**2 +
+        lookup[c] = min(range(usable), key=lambda i: (r-components[i][0])**2 +
                        (g-components[i][1])**2 + (b-components[i][2])**2)
-    return b'ABP8' + struct.pack('<256H', *colors) + lookup
+    return colors, lookup
+
+
+def make_palette(histogram):
+    colors, lookup = quantize_palette(histogram, 255)
+    return b'ABP8' + struct.pack('<256H', *colors, 0) + lookup  # Pen 255 is reserved for cutouts.
 
 
 def stage_palettes(root, generated, sources):

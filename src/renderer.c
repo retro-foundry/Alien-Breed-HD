@@ -3369,7 +3369,7 @@ static void renderer_amiga_verify_packed_water(const AmigaWaterSingleLookup *loo
             exit(1);
         }
     }
-    printf("[RTG] Native water packed carry checks passed (768 spans)\n");
+    printf("[" AMIGA_DISPLAY_NAME "] Native water packed carry checks passed (768 spans)\n");
 }
 
 static __attribute__((noinline)) void renderer_amiga_water_sample(RendererPixel *out,unsigned count,
@@ -6031,7 +6031,7 @@ static void allocate_buffers(int w, int h)
 #endif
     }
 #ifdef AB3D_AMIGA
-    printf("[RTG] World framebuffer: %lu bytes, memory attributes $%lx\n",
+    printf("[" AMIGA_DISPLAY_NAME "] World framebuffer: %lu bytes, memory attributes $%lx\n",
            (unsigned long)cw_size, (unsigned long)TypeOfMem(g_renderer.cw_buffer));
 #endif
 
@@ -6149,13 +6149,13 @@ static void renderer_amiga_prepare_water_single_lookup(void)
     }
     amiga_water_single_lookup=lookup;
     if(amiga_verify_native_water)renderer_amiga_verify_packed_water(lookup);
-    if(amiga_coarse_profile)printf("[RTG] Native single-row water tables: %lu KiB Fast RAM\n",
+    if(amiga_coarse_profile)printf("[" AMIGA_DISPLAY_NAME "] Native single-row water tables: %lu KiB Fast RAM\n",
         (unsigned long)(bytes/1024));
 }
 
 void renderer_amiga_prepare_water_blends(const LevelState *level)
 {
-    printf("[RTG] Water refraction: %s\n",renderer_smooth_water?"smooth":"original");
+    printf("[" AMIGA_DISPLAY_NAME "] Water refraction: %s\n",renderer_smooth_water?"smooth":"original");
     bool wet=false;
     for(int zone=0;zone<level_zone_slot_count(level);++zone) {
         ZoneInfo room;
@@ -6196,7 +6196,7 @@ void renderer_amiga_prepare_water_blends(const LevelState *level)
             native->blue[pair]=blue[n];
         }
     }
-    if(amiga_coarse_profile)printf("[RTG] Native water blend tables: %lu KiB Fast RAM\n",
+    if(amiga_coarse_profile)printf("[" AMIGA_DISPLAY_NAME "] Native water blend tables: %lu KiB Fast RAM\n",
         (unsigned long)(bytes/1024));
 }
 void renderer_amiga_release_gameplay(void)
@@ -13964,7 +13964,7 @@ static bool renderer_amiga_prepare_gun_slot(int slot,int w,int h)
 void renderer_amiga_prepare_gun_frames(void)
 {
     int w,h;
-    if(amiga_verify_gun_cache)printf("[RTG] Weapon cache setup: %dx%d, assets=%d, Fast RAM=%lu KiB free/%lu KiB total\n",
+    if(amiga_verify_gun_cache)printf("[" AMIGA_DISPLAY_NAME "] Weapon cache setup: %dx%d, assets=%d, Fast RAM=%lu KiB free/%lu KiB total\n",
         g_renderer.width,g_renderer.height,g_renderer.gun_wad!=NULL,
         (unsigned long)(AvailMem(MEMF_FAST)/1024),(unsigned long)(AvailMem(MEMF_FAST|MEMF_TOTAL)/1024));
     if(amiga_disable_gun_cache || g_renderer.width!=320 || g_renderer.height>256 ||
@@ -14010,7 +14010,7 @@ void renderer_amiga_prepare_gun_frames(void)
         ab3d_aligned_free(amiga_gun_runs);amiga_gun_runs=NULL;
         amiga_gun_slot=-1;
     }
-    if(prepared)printf("[RTG] Prepared %u weapon frames, %lu bytes Fast RAM\n",prepared,(unsigned long)retained);
+    if(prepared)printf("[" AMIGA_DISPLAY_NAME "] Prepared %u weapon frames, %lu bytes Fast RAM\n",prepared,(unsigned long)retained);
 }
 
 static void renderer_amiga_draw_gun(GameState *state)
@@ -14073,7 +14073,7 @@ bool renderer_amiga_verify_gun_frames(GameState *state)
     state->plr1.gun_selected=gun;
     state->plr1.gun_frame=animation;
     ab3d_aligned_free(expected);
-    printf("[RTG] Weapon frame comparison: %u frames %s\n",checked,pass && checked?"PASS":"FAIL");
+    printf("[" AMIGA_DISPLAY_NAME "] Weapon frame comparison: %u frames %s\n",checked,pass && checked?"PASS":"FAIL");
     return pass && checked;
 }
 #endif

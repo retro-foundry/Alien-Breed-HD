@@ -1,0 +1,10 @@
+ALIEN BREED HD for Amiga AGA
+{version}  build {build_id}  CPU {cpu}
+
+Extract the AB3D-AGA drawer to a writable hard drive and run AB3D-AGA.
+The native AGA display uses Kalms chunky-to-planar conversion and
+Copper palette changes. Gameplay runs at 320x256 PAL or 320x200 NTSC.
+
+Use AmigaOS 3.1 or later, an accelerated {cpu}-compatible CPU, Chip RAM
+and accelerator Fast RAM. See README-AMIGA.md for controls, memory
+requirements and build instructions.

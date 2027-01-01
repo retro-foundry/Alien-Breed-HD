@@ -1,4 +1,85 @@
-# Alien Breed 3D I - Amiga RTG
+# Alien Breed 3D I on Amiga
+
+## AGA edition
+
+Extract the `AB3D-AGA` drawer and run `AB3D-AGA` from Workbench or Shell.
+Use an accelerated AGA Amiga with AmigaOS 3.1+, 2 MB Chip RAM and accelerator
+Fast RAM. The PAL benchmark below used 40 MB of Fast RAM. The two gameplay
+bitmaps together use 160 KiB of Chip RAM at 320×256. Choose the 68020 executable for a compatible
+accelerator such as PiStorm, or the 68060 executable for a classic 68060.
+
+Gameplay opens at 320×256 on PAL and 320×200 on NTSC. PAL also accepts
+`--width 320 --height 240` or `--height 200`. Briefings open a 640-pixel-wide
+native screen. Menus, HUD, water, damage flashes and Paula audio use the same
+game code as the RTG edition.
+
+The display uses eight indexed bitplanes. At title and level entry the game
+samples the composed frame in eight horizontal bands. Each band gets 32
+additional 12-bit colours chosen for their frequency and the error of their
+nearest shared pen. The 192 shared pens include exact greys and UI primaries.
+This permits up to 448 distinct colours per frame and 224 per band. Actual
+counts depend on the scene. The Copper loads eight pens on each of the four
+lines before a band boundary, into the bank the next band uses.
+
+The converter maps RGB565 pixels into the byte order expected by Mikael
+Kalms' three-stage C2P and writes eight planes directly to the hidden page.
+An optional Fast RAM snapshot lets it skip a 160-pixel span once an exact
+comparison confirms that the destination page already holds those pixels
+with the current palette. The snapshot takes 160 KiB at 320×256. Briefings
+use the shared colour table and dispense with the 512 KiB of band lookup
+tables that gameplay needs.
+
+These fixed-tick runs used cycle-timed WinUAE, a 50 MHz 68060, a 320×256 PAL
+display and sound disabled. Transfer time includes palette lookup, C2P and
+writes to the hidden page. The previous build converted the complete frame
+on every presentation.
+
+| Scene | Frames | Previous FPS | Optimized FPS | Previous transfer | Optimized transfer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Level 1 turning | 120 | 19.8 | 20.9 | 27.0 ms | 24.0 ms |
+| Level 1 stationary | 120 | 23.2 | 42.2 | 26.8 ms | 3.8 ms |
+| Level 3 water drop | 90 | 17.9 | 20.7 | 26.9 ms | 19.0 ms |
+
+Run `AB3D-AGA --benchmark 120 --level 1 --turn --fixed-ticks --nosound`
+to reproduce the turn. Omit `--turn` for the stationary run. The water run
+uses `--benchmark 90 --level 3 --water-drop --fixed-ticks --nosound`.
+On the 68020 build, a 36-frame NTSC turn at 320×200 on the same 50 MHz
+emulator profile reduced transfer time from 61.0 to 39.9 ms per frame.
+
+The original Copper chunky renderer used the register banks differently.
+Its seven repeating bitplanes selected 96 colour slots across each of 80
+logical rows. Each 416-byte list row contained three sets of 32 colour
+MOVEs plus control instructions. Walls and objects used `XTOCOPX` to find
+the MOVE data word for a column. The CPU wrote the shaded 0RGB value there.
+`BPLCON4` alternated the visible half of the palette while `BPLCON3` selected
+the banks to refill. The game flipped the completed list through `COP2LC`.
+The AGA edition uses that inactive-bank principle while retaining individual
+320-wide pixels. See [the original row builder](amiga/ScreenSetup.s),
+[the wall writer](amiga/WallRoutine3.ChipMem.s) and [the list flip](amiga/AB3DI.s).
+
+Build with the same GCC toolchain as RTG and `vasmm68k_mot` from the Amiga
+compiler distribution. The CPU defaults to 68060. Set
+`-DAB3D_AMIGA_CPU=68020` in a separate build directory for that variant.
+
+```sh
+cmake -S . -B build/amiga-aga -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/amiga-m68k.cmake -DAB3D_WITH_AMIGA_AGA=ON
+cmake --build build/amiga-aga --target ab3d_amiga_package
+```
+
+The playable drawer and `ABHD-AGA-<cpu>-<version>.zip` are in
+`build/amiga-aga/package/`. The port adapts Kalms' public-domain routine
+to accept the plane stride at each call for both gameplay and briefing
+sizes. [Upstream eight-plane converter](https://github.com/Kalmalyzer/kalms-c2p/blob/d8ecf79a3325615305dd800ae7704b518e0d9dda/normal/c2p1x1_8_c3_sc_gen.s)
+
+For the bitplane regression, build target `ab3d_aga_pixels` and run
+`AGA-Pixels` from an Amiga Shell. It checks all 65,536 RGB565PC inputs, decodes
+the eight planes at all six sizes, and verifies alternating pages across pixel
+and palette changes. Two 448-colour test frames matched their RGB references
+at every displayed pixel on both PAL and NTSC. A 32-frame Level 1 replay
+also matched all 2,621,440 pen indices from the previous full-frame converter.
+
+## RTG edition
 
 The native Amiga build uses the original levels, textures, sprites, weapon
 graphics, sound effects and title artwork. The renderer stores textures and

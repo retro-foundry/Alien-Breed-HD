@@ -5735,6 +5735,9 @@ static void display_amiga_save_menu_background(const GameState *state,int dim)
 
 static void display_present_cw_frame(GameState *state)
 {
+#ifdef AB3D_AMIGA_AGA
+    if (state && !g_amiga_menu_reference_rows) amiga_aga_set_scene(g_window,1+state->current_level);
+#endif
     if (!g_sdl_ren) return;
 
     const RendererPixel *src = renderer_get_cw_buffer();
@@ -6149,6 +6152,9 @@ void display_present_text_screen_alpha(int alpha)
 void display_present_title_screen_alpha(int text_alpha, int dim_alpha)
 {
     if (!g_sdl_ren) return;
+#ifdef AB3D_AMIGA_AGA
+    if (dim_alpha <= 128) amiga_aga_set_scene(g_window,-1);
+#endif
 #ifdef AB3D_AMIGA
     display_amiga_sync_world();
 #endif
