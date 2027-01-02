@@ -529,6 +529,8 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
 
     /* ---- Load level data ---- */
 #ifdef AB3D_AMIGA
+    audio_mt_init();
+    cd_music_play_level((unsigned)state->current_level);
     renderer_amiga_prepare_gameplay();
 #endif
 #ifdef AB3D_DOS
@@ -617,7 +619,9 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
     state->num_pending_blasts = 0;
 
     /* ---- Audio setup ---- */
+#ifndef AB3D_AMIGA
     audio_mt_init();
+#endif
 
     /* ---- Clear keyboard ---- */
     input_clear_keyboard(state->key_map);
@@ -672,7 +676,9 @@ void play_the_game_prepare_level(GameState *state, bool *copper_screen_ready)
 #endif
     (void)map_ready;
 
+#ifndef AB3D_AMIGA
     cd_music_play_level((unsigned)state->current_level);
+#endif
     printf("[GAME] Entering main loop...\n");
 }
 
@@ -1145,6 +1151,9 @@ void play_game_load_shared_assets(GameState *state)
     settings_log_recap(state);
 
     /* ---- Load shared assets ---- */
+#ifdef AB3D_DOS
+    dos_startup_stage("Loading shared game assets");
+#endif
     io_load_walls();
 #ifdef AB3D_DOS
     dos_memory_report("walls");
@@ -1176,6 +1185,7 @@ void play_game_load_shared_assets(GameState *state)
     /* Allocate the persistent gameplay UI before the disposable title
      * strips. Releasing the title at level entry leaves contiguous heap
      * space for the level's data, graphics and clip tables. */
+    dos_startup_stage("Loading the title screen and gameplay interface");
     display_dos_prepare_gameplay_ui(state);
     display_alloc_title_memory();
     display_setup_title_screen();

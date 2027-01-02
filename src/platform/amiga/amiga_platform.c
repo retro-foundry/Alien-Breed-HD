@@ -1,4 +1,5 @@
 #include "amiga_internal.h"
+#include "amiga_wav_stream.h"
 #include "renderer_pixel.h"
 #include "renderer.h"
 #include "renderer_alloc.h"
@@ -99,6 +100,13 @@ static unsigned sample_render_count,sample_direct_count;
 /* Accumulate benchmark latency in memory. Writing a log during each timed
  * sample can itself introduce a hitch on an Amiga filesystem. */
 static unsigned frame_time_histogram[256],frame_time_count,frames_over_33ms;
+typedef struct {
+    unsigned histogram[256], count;
+    uint64_t worst;
+} FrameTiming;
+static FrameTiming present_intervals, frame_work;
+static uint64_t last_present;
+static unsigned late_presents, slow_presents;
 static uint64_t worst_frame_ticks,worst_frame_render,worst_frame_present;
 static uint64_t frame_render_ticks,frame_present_ticks;
 static int worst_frame_zone,worst_frame_angle;
@@ -119,6 +127,26 @@ typedef struct {
 static AmigaBlastTrace blast_trace[64];
 static unsigned blast_trace_count;
 
+static unsigned music_milliseconds(const char *arg,const char *value)
+{
+    char *end=NULL;
+    unsigned long ms=value?strtoul(value,&end,10):0;
+    if(!ms || ms>60000 || *end) {
+        fprintf(stderr,"%s requires a duration of 1 to 60000 milliseconds\n",arg);
+        exit(1);
+    }
+    return (unsigned)ms;
+}
+
+static AmigaMusicSource music_source(const char *name)
+{
+    static const char *modes[]={"auto","cd","wav","off","ram"};
+    for(unsigned i=0;name && i<sizeof modes/sizeof modes[0];++i)
+        if(strcmp(name,modes[i])==0)return (AmigaMusicSource)i;
+    fprintf(stderr,"--music requires auto, cd, wav, off or ram\n");
+    exit(1);
+}
+
 void amiga_parse_args(int argc, char **argv)
 {
     /* Emu68 1.0.x discards translated code on an instruction cache flush,
@@ -132,6 +160,29 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--benchmark") == 0 && i + 1 < argc) amiga_benchmark_frames = atoi(argv[++i]);
         else if (strcmp(argv[i], "--level") == 0 && i + 1 < argc) amiga_benchmark_level = atoi(argv[++i]);
         else if (strcmp(argv[i], "--nosound") == 0) amiga_no_audio = true;
+        else if (strcmp(argv[i], "--music") == 0) amiga_music_options.source=music_source(argv[++i]);
+        else if (strcmp(argv[i], "--music-file") == 0) {
+            const char *path=argv[++i];
+            if(!path || !*path || *path=='/' || strchr(path,':') || strlen(path)>=AMIGA_MUSIC_PATH_MAX-16) {
+                fprintf(stderr,"--music-file requires a WAV path relative to the game data directory\n");
+                exit(1);
+            }
+            amiga_music_options.benchmark_file=path;
+        }
+        else if (strcmp(argv[i], "--music-read-stall") == 0) {
+            amiga_music_options.read_stall_ms=music_milliseconds(argv[i],argv[i+1]);
+            ++i;
+        }
+        else if (strcmp(argv[i], "--music-paula-stall") == 0) {
+            amiga_music_options.paula_stall_ms=music_milliseconds(argv[i],argv[i+1]);
+            ++i;
+        }
+        else if (strcmp(argv[i], "--music-baseline-ms") == 0) {
+            amiga_music_options.baseline_ms=music_milliseconds(argv[i],argv[i+1]);
+            ++i;
+        }
+        else if (strcmp(argv[i], "--music-trace") == 0) amiga_music_options.trace=true;
+        else if (strcmp(argv[i], "--music-once") == 0) amiga_music_options.benchmark_once=true;
         else if (strcmp(argv[i], "--profile-render") == 0) profile_render = true;
         else if (strcmp(argv[i], "--profile-coarse") == 0) amiga_coarse_profile = true;
         else if (strcmp(argv[i], "--no-static-scene-cache") == 0) amiga_static_scene_cache = false;
@@ -167,6 +218,19 @@ void amiga_parse_args(int argc, char **argv)
         else if (strcmp(argv[i], "--cgx-copy") == 0) p96_copy = false;
         else if (strcmp(argv[i], "--direct-rtg") == 0) direct_rtg_override = 1;
         else if (strcmp(argv[i], "--fast-ram-raster") == 0) direct_rtg_override = 0;
+    }
+    bool ram=amiga_music_options.source==AMIGA_MUSIC_RAM;
+    bool wav=amiga_music_options.source==AMIGA_MUSIC_WAV;
+    if((ram || amiga_music_options.benchmark_file || amiga_music_options.trace || amiga_music_options.baseline_ms ||
+        amiga_music_options.read_stall_ms || amiga_music_options.paula_stall_ms || amiga_music_options.benchmark_once) &&
+       amiga_benchmark_frames<=0) {
+        fprintf(stderr,"Music measurement options require --benchmark with a positive frame count\n");
+        exit(1);
+    }
+    if(((amiga_music_options.benchmark_file || amiga_music_options.benchmark_once || amiga_music_options.paula_stall_ms) &&
+        !wav && !ram) || (amiga_music_options.read_stall_ms && !wav)) {
+        fprintf(stderr,"Select --music wav or --music ram for a music benchmark file, one-shot or Paula stall. A reader stall requires wav.\n");
+        exit(1);
     }
 }
 
@@ -333,8 +397,33 @@ void amiga_yield_game_task(void)
 }
 bool amiga_profile_active(void) { return amiga_benchmark_frames>0 || profile_render || amiga_coarse_profile; }
 void amiga_record_render(uint64_t elapsed_ticks) { render_ticks += elapsed_ticks; ++render_count; }
-void amiga_record_present(uint64_t elapsed_ticks) { present_ticks += elapsed_ticks; ++present_count; }
-void amiga_record_frame_time(const GameState *state,uint64_t ticks)
+static void record_timing(FrameTiming *timing,uint64_t ticks)
+{
+    uint64_t ms=ticks*1000/clock_frequency;
+    ++timing->histogram[ms<255?(unsigned)ms:255];
+    ++timing->count;
+    if(ticks>timing->worst)timing->worst=ticks;
+}
+
+void amiga_record_present(uint64_t start,uint64_t end)
+{
+    present_ticks+=end-start;
+    ++present_count;
+    if(amiga_benchmark_frames>0) {
+        if(last_present) {
+            uint64_t interval=end-last_present;
+            record_timing(&present_intervals,interval);
+            unsigned refresh=selected_display.refresh_rate>0?selected_display.refresh_rate:
+                             (GfxBase->DisplayFlags&PAL)?50:60;
+            if(interval*refresh>clock_frequency+refresh)++late_presents;
+            if(amiga_music_options.baseline_ms && interval*2000>(uint64_t)clock_frequency*amiga_music_options.baseline_ms*3)
+                ++slow_presents;
+        }
+        last_present=end;
+    }
+}
+
+void amiga_record_frame_time(const GameState *state,uint64_t ticks,uint64_t start,uint64_t end)
 {
     uint64_t ms=ticks*1000/clock_frequency;
     ++frame_time_histogram[ms<255?(unsigned)ms:255];
@@ -342,6 +431,8 @@ void amiga_record_frame_time(const GameState *state,uint64_t ticks)
     if(ticks*30>clock_frequency)++frames_over_33ms;
     /* Normal level transitions suppress the first two rendered frames. */
     if(frame_time_count>2) {
+        uint64_t elapsed=end-start,presentation=present_ticks-frame_present_ticks;
+        record_timing(&frame_work,elapsed>presentation?elapsed-presentation:0);
         if(ticks*20>clock_frequency)++frames_over_50ms;
         if(ticks*15>clock_frequency)++frames_over_66ms;
         uint64_t logic=coarse_ticks[AMIGA_STAGE_LOGIC]-frame_stage_ticks[AMIGA_STAGE_LOGIC];
@@ -360,6 +451,7 @@ void amiga_record_frame_time(const GameState *state,uint64_t ticks)
         }
     }
     if(frame_time_count>2 && ticks>worst_steady_ticks) {
+        amiga_wav_stream_capture_reads(end-ticks,end);
         worst_steady_ticks=ticks;
         steady_render_ticks=render_ticks-frame_render_ticks;
         steady_present_ticks=present_ticks-frame_present_ticks;
@@ -402,18 +494,27 @@ void amiga_record_hud_fps(unsigned fps)
     }
 }
 
-static unsigned amiga_frame_percentile_ms(unsigned percentile)
+static unsigned percentile_ms(const unsigned *histogram,unsigned count,uint64_t worst,unsigned percentile)
 {
-    unsigned rank=(unsigned)(((uint64_t)frame_time_count*percentile+99)/100);
+    unsigned rank=(unsigned)(((uint64_t)count*percentile+99)/100);
     unsigned total=0;
     for(unsigned i=0;i<256;++i) {
-        total+=frame_time_histogram[i];
+        total+=histogram[i];
         if(total>=rank) {
             if(i<255)return i+1;
-            return (unsigned)((worst_frame_ticks*1000+clock_frequency-1)/clock_frequency);
+            return (unsigned)((worst*1000+clock_frequency-1)/clock_frequency);
         }
     }
     return 256;
+}
+
+static void report_timing(const char *label,const FrameTiming *timing)
+{
+    printf("[" AMIGA_DISPLAY_NAME " BENCH] %s samples=%u median<=%u ms p95<=%u ms p99<=%u ms worst=%lu us\n",
+           label,timing->count,percentile_ms(timing->histogram,timing->count,timing->worst,50),
+           percentile_ms(timing->histogram,timing->count,timing->worst,95),
+           percentile_ms(timing->histogram,timing->count,timing->worst,99),
+           (unsigned long)(timing->worst*1000000/clock_frequency));
 }
 
 void amiga_profile_stage(unsigned stage,uint64_t start)
@@ -433,6 +534,10 @@ void amiga_reset_profile(void)
     sample_render_count=sample_direct_count=0;
     memset(frame_time_histogram,0,sizeof frame_time_histogram);
     frame_time_count=frames_over_33ms=0;
+    present_intervals=(FrameTiming){0};
+    frame_work=(FrameTiming){0};
+    last_present=0;
+    late_presents=slow_presents=0;
     blast_trace_count=0;
     amiga_native_poly_fast=amiga_native_poly_verified=0;
     frames_over_50ms=frames_over_66ms=0;
@@ -475,7 +580,8 @@ void amiga_report_profile(void)
 {
     if(frame_time_count) {
         printf("[" AMIGA_DISPLAY_NAME " LATENCY] frames=%u over_33.3ms=%u p95<=%u ms p99<=%u ms worst=%lu us render=%lu us present=%lu us zone=%d pos=(%ld,%ld) angle=%d\n",
-            frame_time_count,frames_over_33ms,amiga_frame_percentile_ms(95),amiga_frame_percentile_ms(99),
+            frame_time_count,frames_over_33ms,percentile_ms(frame_time_histogram,frame_time_count,worst_frame_ticks,95),
+            percentile_ms(frame_time_histogram,frame_time_count,worst_frame_ticks,99),
             (unsigned long)(worst_frame_ticks*1000000/clock_frequency),
             (unsigned long)(worst_frame_render*1000000/clock_frequency),
             (unsigned long)(worst_frame_present*1000000/clock_frequency),
@@ -488,6 +594,14 @@ void amiga_report_profile(void)
                 (unsigned long)(steady_present_ticks*1000000/clock_frequency),
                 frames_over_50ms,frames_over_66ms);
     }
+    if(present_intervals.count) {
+        report_timing("presentation interval",&present_intervals);
+        printf("[" AMIGA_DISPLAY_NAME " BENCH] late_present_intervals=%u\n",late_presents);
+        if(amiga_music_options.baseline_ms)
+            printf("[" AMIGA_DISPLAY_NAME " BENCH] intervals_over_1.5x_baseline=%u baseline_ms=%u\n",
+                   slow_presents,amiga_music_options.baseline_ms);
+    }
+    if(frame_work.count)report_timing("frame work excluding presentation",&frame_work);
     printf("[" AMIGA_DISPLAY_NAME " PROFILE] render=%lu us/frame (%u), present=%lu us/frame (%u)\n",
            (unsigned long)(render_count && clock_frequency ? render_ticks*1000000/((uint64_t)render_count*clock_frequency) : 0), render_count,
            (unsigned long)(present_count && clock_frequency ? present_ticks*1000000/((uint64_t)present_count*clock_frequency) : 0), present_count);
@@ -555,6 +669,7 @@ void amiga_report_profile(void)
     amiga_raster_report_cache();
     renderer_amiga_scene_report();
     amiga_audio_report();
+    if(amiga_benchmark_frames>0)amiga_music_report();
 }
 
 void SDL_SetMainReady(void) {}

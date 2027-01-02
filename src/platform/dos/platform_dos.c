@@ -70,8 +70,8 @@ void dos_show_fatal_error(const char *message)
     dos_console_write("\nAlien Breed 3D - Fatal error\n");
     dos_console_write(message);
     dos_console_write(ab3d_log_file_ready() ?
-        "\nSee AB3D.LOG in the game directory for details.\n" :
-        "\nThe game log was unavailable.\n");
+        "\nSee AB3D.LOG and STARTUP.LOG in the game directory for details.\n" :
+        "\nCheck STARTUP.LOG for launcher diagnostics.\n");
 }
 
 static void ensure_asset_banks(void)
@@ -164,7 +164,28 @@ void dos_platform_bootstrap(const char *executable)
     /* SDL_MAIN_HANDLED bypasses SDL_RunApp, whose DOS filesystem backend
      * records argv[0] here for SDL_GetBasePath/searchpath. Set it before logging. */
     extern const char *SDL_argv0;
+    SDL_argv0=executable;
     _crt0_startup_flags &= ~_CRT0_FLAG_LOCK_MEMORY;
+    if (!isatty(STDOUT_FILENO)) {
+        /* The batch can capture this before the C log opens. Avoid allocating
+         * a stdio buffer before reserving the contiguous game heap. */
+        static const char marker[] = "[GAME] Entered C startup. See AB3D.LOG for game diagnostics.\n";
+        (void)write(STDOUT_FILENO, marker, sizeof marker - 1);
+        (void)fsync(STDOUT_FILENO);
+    }
+    SDL_SetMainReady();
+}
+
+void dos_startup_stage(const char *stage)
+{
+    ab3d_log_printf("[DOS STARTUP] %s\n", stage);
+    /* Commit startup milestones to DOS, including the directory entry, in
+     * case the machine freezes before the game can close the file. */
+    if (ab3d_log_file_ready()) (void)fsync(fileno(stdout));
+}
+
+static void reserve_game_heap(void)
+{
     /* DJGPP's non-moving sbrk rounds each new DPMI zone to 64 KiB. Give its
      * normal allocator one contiguous game heap first, rather than losing
      * the padding of many small zones while loading differently-sized assets.
@@ -183,9 +204,6 @@ void dos_platform_bootstrap(const char *executable)
     if(!heap)ab3d_out_of_memory("the DOS game heap",heap_size ? heap_size : 1280u*1024u);
     heap[0]=0;heap[heap_size-1]=0;
     free((void *)heap);
-
-    SDL_argv0=executable;
-    SDL_SetMainReady();
 }
 
 static void check_key(GameState *state,GameLoopCtx *ctx,SDL_Scancode code)
@@ -504,6 +522,9 @@ const char *dos_asset_alias(const char *path)
 }
 void dos_platform_init(int argc,char **argv)
 {
+    dos_startup_stage("Reserving the DOS game heap");
+    reserve_game_heap();
+    dos_startup_stage("Configuring DOS input and video drivers");
     extern int _8087; /* DJGPP startup's hardware-coprocessor detection. */
     printf("[DOS FPU] %s\n",_8087 ? "hardware x87" : "software emulation");
     SDL_SetHint("SDL_DOS_SKIP_EVENT_YIELD","1");

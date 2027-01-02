@@ -109,6 +109,9 @@ void ab3d_log_shutdown(void)
 {
     if (stdout) fflush(stdout);
     if (stderr) fflush(stderr);
+#ifdef AB3D_DOS
+    if (g_log_ready) (void)fsync(fileno(stdout));
+#endif
 }
 
 const char *ab3d_log_path(void)

@@ -13,9 +13,17 @@ list(REMOVE_ITEM SOURCES src/audio.c)
 add_executable(ab3d1 ${SOURCES}
   src/platform/amiga/amiga_platform.c src/platform/amiga/amiga_video.c
   src/platform/amiga/amiga_audio.c src/platform/amiga/amiga_cd_music.c
+  src/platform/amiga/amiga_wav.c src/platform/amiga/amiga_wav_stream.c
   src/platform/amiga/amiga_raster.c)
+set(AB3D_AMIGA_WAV_BLOCK_BYTES 4096 CACHE STRING "Bytes per WAV refill (2048, 4096 or 8192)")
+set(AB3D_AMIGA_WAV_DMA_FRAMES 1024 CACHE STRING "Frames per WAV DMA slot (512, 1024 or 2048)")
+if(NOT AB3D_AMIGA_WAV_BLOCK_BYTES MATCHES "^(2048|4096|8192)$" OR
+   NOT AB3D_AMIGA_WAV_DMA_FRAMES MATCHES "^(512|1024|2048)$")
+  message(FATAL_ERROR "Invalid Amiga WAV block size or DMA slot length")
+endif()
 target_include_directories(ab3d1 PRIVATE src src/platform/amiga third_party "${sdl2_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(ab3d1 PRIVATE AB3D_AMIGA AB3D_NATIVE_RGB565 AB3D_NO_THREADS AB3D_RELEASE
+  AB3D_AMIGA_WAV_BLOCK_BYTES=${AB3D_AMIGA_WAV_BLOCK_BYTES} AB3D_AMIGA_WAV_DMA_FRAMES=${AB3D_AMIGA_WAV_DMA_FRAMES}
   SDL_MAIN_HANDLED AB3D_CW_COL_MAJOR=0 SKY_BILINEAR_FILTER=0 AB3D_ENABLE_FLOOR_COL_FAST=1)
 target_compile_options(ab3d1 PRIVATE "-m${AB3D_AMIGA_CPU}" -O3 -fomit-frame-pointer -fno-strict-aliasing)
 target_link_options(ab3d1 PRIVATE "-m${AB3D_AMIGA_CPU}")

@@ -415,7 +415,7 @@ void SDL_RenderPresent(SDL_Renderer *r)
     bool measure=amiga_profile_active();
     uint64_t then=measure?SDL_GetPerformanceCounter():0;
     amiga_show_pixels(r->window,r->pixels);
-    if(measure)amiga_record_present(SDL_GetPerformanceCounter()-then);
+    if(measure)amiga_record_present(then,SDL_GetPerformanceCounter());
 }
 SDL_Texture *SDL_CreateTexture(SDL_Renderer *r,Uint32 format,int access,int w,int h)
 {

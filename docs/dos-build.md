@@ -352,13 +352,20 @@ live there. They are addressed directly through SDL's enabled near-pointer
 mapping; there is no extra per-frame copy. Extra resident drivers, asset
 replacements and larger physical video modes can exceed the tested budget.
 
+For a startup failure, collect `STARTUP.LOG` and `AB3D.LOG` from the game
+directory before retrying. `ABHD.BAT` creates `STARTUP.LOG` before launching
+CWSDPMI and records DOS loader output and any VGA handoff. `AB3D.LOG` starts
+before the game reserves its heap and commits checkpoints through video,
+input, audio and asset initialization. Look for `Entered C startup` in
+`STARTUP.LOG` to tell whether the current attempt reached the game.
+
 Set `BLASTER` to the actual card resources first. If unset, the launcher uses
 `A220 I7 D1 H5 T6`. SB16 signed 16-bit output and SB Pro unsigned 8-bit output
 were exercised in DOSBox. Sound can be explicitly disabled:
 
 ```dos
 SET AB3D_DOS_SOUND=0
-ABHD
+ABHD.BAT
 ```
 
 The DOS build includes keyboard and mouse input; gamepad/HID drivers are omitted

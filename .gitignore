@@ -9,3 +9,4 @@ build-ci/
 dist/
 dist-*/
 /data/
+/music/**/*.[Ww][Aa][Vv]

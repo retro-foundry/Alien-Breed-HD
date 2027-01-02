@@ -64,6 +64,10 @@ for directory in ('mt', 'med'):
             subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-f', 'libopenmpt',
                             '-i', str(module), '-ac', '2', '-ar', '22050', '-c:a', 'pcm_u8', str(wav)], check=True)
 shutil.copy2(source / 'README-AMIGA.md', output / 'README-AMIGA.md')
+music = output / 'data/music'
+music.mkdir(parents=True, exist_ok=True)
+music_readme = music / 'README.txt'
+shutil.copy2(source / 'music/README.txt', music_readme)
 template = 'amiga-aga-release.nfo' if args.display == 'AGA' else 'amiga-release.nfo'
 version = write_release_notice(source, template, output / f'{program}.nfo', cpu=args.cpu)
 print(f'Amiga {args.display} package staged at {output}')
@@ -71,6 +75,6 @@ platform = 'AGA' if args.display == 'AGA' else 'Amiga'
 archive = output.parent / f'ABHD-{platform}-{args.cpu}-{version}.zip'
 with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as package:
     for path in sorted(output.rglob('*')):
-        if path.is_file():
+        if path.is_file() and (music not in path.parents or path == music_readme):
             package.write(path, path.relative_to(output.parent))
 print(f'Packaged {archive} ({archive.stat().st_size:,} bytes)')

@@ -47,6 +47,7 @@
 #include "settings.h"
 #ifdef AB3D_AMIGA
 #include "amiga_platform.h"
+#include "amiga_wav_stream.h"
 #include "game_loop.h"
 #include "renderer.h"
 #include "level.h"
@@ -56,6 +57,9 @@
 #include "platform_dos.h"
 #include "game_loop.h"
 #include "renderer.h"
+#define DOS_STARTUP(stage) dos_startup_stage(stage)
+#else
+#define DOS_STARTUP(stage) ((void)0)
 #endif
 
 #if defined(__EMSCRIPTEN__)
@@ -78,16 +82,21 @@
 static void setup_game(GameState *state)
 {
     printf("=== Alien Breed 3D I - PC Port ===\n");
+#ifndef AB3D_DOS
     printf("[BUILD] %s build %s\n", AB3D_BUILD_VERSION, AB3D_BUILD_ID);
+#endif
     printf("SetupGame\n");
 
+    DOS_STARTUP("Preparing game state and data paths");
     math_tables_init();
     game_state_init(state);
 
     io_init();
+    DOS_STARTUP("Initializing SDL video");
     if (SDL_Init(SDL_INIT_VIDEO) < 0) {
         ab3d_fatal("[DISPLAY] Cannot initialize video: %s", SDL_GetError());
     }
+    DOS_STARTUP("Loading AB3D.INI");
     settings_load(state);
 #ifdef AB3D_AMIGA
     int width, height;
@@ -102,19 +111,30 @@ static void setup_game(GameState *state)
 #endif
     fflush(stdout);
 
+    DOS_STARTUP("Selecting the display mode");
     display_init(state);
+    DOS_STARTUP("Initializing keyboard and mouse input");
     input_init();
-    cd_music_init();
+#ifdef AB3D_AMIGA
     audio_init();
+    cd_music_init();
+#else
+    DOS_STARTUP("Detecting the CD soundtrack");
+    cd_music_init();
+    DOS_STARTUP("Initializing game audio");
+    audio_init();
+#endif
     audio_set_master_volume((int)state->cfg_volume);
     cd_music_set_mix_volume(state->cfg_volume, settings_cd_music_volume());
 
+    DOS_STARTUP("Preparing the briefing display and game preferences");
     display_alloc_text_screen();
 
     io_load_passwords();
     io_load_prefs(state->prefs_file, sizeof(state->prefs_file));
 
     printf("SetupGame complete\n\n");
+    DOS_STARTUP("Core game setup complete");
 }
 
 /*
@@ -300,7 +320,9 @@ int main(int argc, char *argv[])
 
     /* OSFriendlyStartup is a no-op on PC
      * (no Amiga system state to save/restore) */
+#ifndef AB3D_DOS
     SDL_SetMainReady();
+#endif
 
     log_init_ok = ab3d_log_init_file();
     if (!log_init_ok) {
@@ -308,8 +330,10 @@ int main(int argc, char *argv[])
     }
 
 #ifdef AB3D_DOS
+    printf("[BUILD] %s build %s\n", AB3D_BUILD_VERSION, AB3D_BUILD_ID);
     dos_platform_init(argc, argv);
 #ifdef AB3D_DOS_INDEXED
+    DOS_STARTUP("Preparing the VGA palette");
     dos_palette_load(-1);
 #endif
 #endif
@@ -391,10 +415,13 @@ int main(int argc, char *argv[])
 #endif
 #ifdef AB3D_AMIGA
     if (amiga_benchmark_frames > 0) {
+        uint64_t load_started=amiga_clock_us();
         play_game_load_shared_assets(&g_state);
         play_game_apply_front_menu_result(&g_state, GAME_LOOP_FRONT_MENU_NEW_GAME);
+        uint64_t level_started=amiga_clock_us();
         bool ready = false;
         play_the_game_prepare_level(&g_state, &ready);
+        uint64_t level_loaded=amiga_clock_us();
         GameLoopCtx ctx;
         game_loop_ctx_init(&ctx, &g_state);
         if(amiga_verify_water_filter) {
@@ -511,7 +538,16 @@ int main(int argc, char *argv[])
         }
         printf("[" AMIGA_DISPLAY_NAME " BENCH] %d rendered frames in %lu ms, menu=%d\n", ctx.frame_count,
                (unsigned long)((amiga_clock_us() - start) / 1000), ctx.ingame_menu_open);
+        printf("[" AMIGA_DISPLAY_NAME " LOAD] shared=%lu ms level=%lu ms\n",
+               (unsigned long)((level_started-load_started)/1000),
+               (unsigned long)((level_loaded-level_started)/1000));
         amiga_report_profile();
+        if (!amiga_no_audio && (amiga_music_options.source == AMIGA_MUSIC_WAV ||
+            amiga_music_options.source == AMIGA_MUSIC_RAM) && !amiga_audio_stream_played()) {
+            fprintf(stderr,"[WAV] Benchmark ended before any PCM was submitted to Paula\n");
+            tear_down_game(&g_state);
+            return 1;
+        }
         if(benchmark_barrel)
             printf("[" AMIGA_DISPLAY_NAME " BLAST] target=(%d,%d) zone=%d vect=%d frame=%d\n",
                 barrel_x,barrel_z,barrel_zone,obj_w(benchmark_barrel->raw+8),

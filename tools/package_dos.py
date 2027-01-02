@@ -19,13 +19,50 @@ from release_notice import write_release_notice
 
 
 def launcher_text(indexed):
-    text='@ECHO OFF\nIF "%BLASTER%"=="" SET BLASTER=A220 I7 D1 H5 T6\nCWSDPMI.EXE -s-\nABHD.EXE %1 %2 %3 %4 %5 %6 %7 %8 %9\n'
+    dpmi = (
+        'ECHO [DPMI] Starting CWSDPMI.EXE -s- >>STARTUP.LOG\n'
+        'IF NOT EXIST CWSDPMI.EXE ECHO [DPMI] CWSDPMI.EXE is missing from the game directory.>>STARTUP.LOG\n'
+        'CWSDPMI.EXE -s- >>STARTUP.LOG\n'
+        'IF ERRORLEVEL 1 ECHO [DPMI] CWSDPMI returned an error.>>STARTUP.LOG\n'
+    )
+    text = (
+        '@ECHO OFF\n'
+        'ECHO Alien Breed 3D - DOS startup>STARTUP.LOG\n'
+        'VER>>STARTUP.LOG\n'
+        'CD>>STARTUP.LOG\n'
+        'IF "%BLASTER%"=="" SET BLASTER=A220 I7 D1 H5 T6\n'
+        'ECHO BLASTER=%BLASTER%>>STARTUP.LOG\n'
+        'ECHO AB3D_DOS_SOUND=%AB3D_DOS_SOUND%>>STARTUP.LOG\n'
+        'ECHO AB3D_DOS_MOUSE=%AB3D_DOS_MOUSE%>>STARTUP.LOG\n'
+        f'{dpmi}'
+        'ECHO [GAME] Launching ABHD.EXE.>>STARTUP.LOG\n'
+        'IF NOT EXIST ABHD.EXE ECHO [GAME] ABHD.EXE is missing from the game directory.>>STARTUP.LOG\n'
+        'ABHD.EXE %1 %2 %3 %4 %5 %6 %7 %8 %9 >>STARTUP.LOG\n'
+    )
     if not indexed:
         # DOS_VIDEO_UNAVAILABLE in video_dos.h is the only retry status.
-        text+='IF ERRORLEVEL 87 GOTO FAILED\nIF NOT ERRORLEVEL 86 GOTO CHECK\nECHO No usable high-color mode; starting 256-color VGA.\nCWSDPMI.EXE -s-\nABVGA.EXE --dos-vga %1 %2 %3 %4 %5 %6 %7 %8 %9\n:CHECK\n'
+        text += (
+            'IF ERRORLEVEL 87 GOTO FAILED\n'
+            'IF NOT ERRORLEVEL 86 GOTO CHECK\n'
+            'ECHO No usable high-color mode. Starting 256-color VGA.\n'
+            'ECHO [VIDEO] ABHD.EXE returned 86. Trying ABVGA.EXE.>>STARTUP.LOG\n'
+            f'{dpmi}'
+            'IF NOT EXIST ABVGA.EXE ECHO [GAME] ABVGA.EXE is missing from the game directory.>>STARTUP.LOG\n'
+            'ABVGA.EXE --dos-vga %1 %2 %3 %4 %5 %6 %7 %8 %9 >>STARTUP.LOG\n'
+            ':CHECK\n'
+        )
     # This also covers errors in the DOS extender before the game reaches main.
     # IF, GOTO and ECHO preserve the executable's ERRORLEVEL.
-    text+='IF NOT ERRORLEVEL 1 GOTO END\n:FAILED\nECHO Alien Breed 3D failed. Check the error above and AB3D.LOG if created.\nECHO Requires a 486, 4 MB RAM and free conventional RAM.\n:END\n'
+    text += (
+        'IF ERRORLEVEL 1 GOTO FAILED\n'
+        'ECHO [GAME] Program exited successfully.>>STARTUP.LOG\n'
+        'GOTO END\n'
+        ':FAILED\n'
+        'ECHO [GAME] Program returned an error.>>STARTUP.LOG\n'
+        'ECHO Alien Breed 3D failed. Check STARTUP.LOG and AB3D.LOG in this directory.\n'
+        'ECHO Requires a 486, 4 MB RAM and free conventional RAM.\n'
+        ':END\n'
+    )
     return text
 
 

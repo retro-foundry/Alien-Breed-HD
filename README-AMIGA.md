@@ -89,7 +89,8 @@ Picasso96 or CyberGraphX and flips the hidden bitmap when available.
 Paula plays up to four original signed 8-bit sound effects from Chip RAM via
 `audio.device` at period 443. The package includes stereo PCM recordings of the
 original tracker modules, also played through Paula. Music is loaded in
-small Fast RAM blocks so it can use fragmented memory.
+small Fast RAM blocks so it can use fragmented memory. Optional soundtrack
+WAVs stream from disk through a Fast RAM queue.
 At the water surface and underwater, the game enables the original Amiga
 hardware audio low-pass filter through CIA-A PA1. Above water it bypasses
 that filter, and on exit it restores the previous system setting.
@@ -134,20 +135,9 @@ that filter, and on exit it restores the previous system setting.
 - Scroll the mouse wheel to cycle through available weapons during play.
   NewMouse-compatible drivers and AmigaOS 3.2 extended mouse events are
   supported.
-- For optional CD music, insert the original CD32 mixed-mode disc or the
-  extended 12-track audio CD before launch. Burn the CD edition WAVs in
-  album order as a disc-at-once audio CD with zero added gaps between tracks.
-  The game uses `cd.device` or SCSI CD audio on a mounted `CD0:` through
-  `CD9:` drive. Use a drive and audio connection that support CD playback.
-  In an emulator, extract `Alien-Breed-3D_Amiga-CD32_EN.zip` or
-  `Alien-Breed-3D_Extended-Soundtrack.zip` and mount its CUE file with all its
-  BIN files in the same directory. The game detects the edition automatically.
-  If you eject the disc, the game keeps running. Inserting a supported
-  soundtrack resumes CD music for the current scene.
-- **Options > CD Music Volume** appears when the game detects the soundtrack.
-  Use Left/Right to adjust it or Enter to cycle it. The setting is saved as
-  `cd_music_volume` in `ab3d.ini` and is relative to master Volume.
-  0% mutes the CD. Intermediate levels require drive volume support.
+- Play the optional music from a CD or stream WAV files from `data/music`.
+  The setup below covers both editions and the conversion script.
+  [Soundtrack setup](#optional-soundtrack-on-aga-and-rtg)
 
 The executable reads `ab3d.ini` and writes its log and saved preferences in
 its own directory. For automated testing, `--width 640 --height 480` selects
@@ -159,6 +149,119 @@ of the first level. Add `--turn` to rotate at the starting position. Use
 then rotate in the next part of the level. `--profile-coarse` also reports
 rendering, presentation, and actual FPS samples during normal gameplay.
 Both profiling options add timing overhead. Omit them when measuring FPS.
+
+## Optional soundtrack on AGA and RTG
+
+### Physical CD playback
+
+Insert the original CD32 mixed-mode disc or the extended 12-track audio CD.
+The game plays CD audio through `cd.device` or a mounted `CD0:` through
+`CD9:` drive that supports SCSI CD audio. In an emulator, mount the CUE
+from your soundtrack image and keep its BIN files alongside it. To burn
+the extended CD edition from WAV files, use album order and select
+disc-at-once audio CD with zero added gaps.
+
+### WAV playback from disk
+
+Name each WAV after its disc track number and put it in the edition's
+subdirectory inside the game's `data/music` drawer.
+
+- **CD32** uses `data/music/cd32/2.wav` through `6.wav`. Disc track 1 is game data.
+- **Extended soundtrack** uses `data/music/extended/1.wav` through `11.wav`.
+  Nightwatch is optional as `12.wav`.
+
+A complete single edition can also go directly in `data/music` alongside
+`README.txt`. Zero-padded names such as `02.wav` work in both layouts.
+Restart the game after adding tracks so it can scan them at launch.
+
+The streamer accepts unsigned 8-bit PCM WAV, mono or stereo, at 8,000 to
+28,000 Hz. Try 22,050 Hz stereo for slower storage or 27,928 Hz to match
+Paula's period 127 on PAL. Streaming reserves one stereo pair for music
+and leaves the other pair for game effects. The reader uses a 256 KiB Fast
+RAM queue, or 128 KiB when memory is tight.
+
+### Convert a CD image or iTunes album to WAV
+
+Run `tools/convert_cd_to_wav.py` from the source checkout with Python 3 and
+FFmpeg. Pass a local CUE file with its BINs, a ZIP containing the image, or
+an iTunes album folder. The script writes numbered, unsigned 8-bit stereo
+WAVs at 28,000 Hz. CD conversions skip data tracks and pregaps. Copy the
+resulting `music/cd32` or `music/extended` subdirectory into the game's
+`data/music` drawer, or pass the destination as the second argument.
+
+```sh
+python tools/convert_cd_to_wav.py "soundtrack.cue"
+python tools/convert_cd_to_wav.py "extended-soundtrack.zip" "AB3D-AGA/data/music/extended" --rate 22050
+```
+
+For an iTunes download, pass the local album folder containing the numbered
+`.m4a` files. The converter writes tracks 1–11 to `music/extended`, skips the
+floppy-disc title version at track 12, and saves Nightwatch from track 13
+as `12.wav`. [Alien Breed 3D (Original Game Soundtrack) on Apple Music](https://music.apple.com/us/album/alien-breed-3d-original-game-soundtrack/894970167)
+
+```sh
+python tools/convert_cd_to_wav.py "path/to/album folder"
+```
+
+### Soundtrack source and volume
+
+`--music auto` is the default. For each scene, it tries local WAVs first in
+this order: a complete extended set, the CD32 WAVs, then an available track
+from a partial extended set. A supported disc plays when the scene has no
+usable WAV. Local WAV playback continues through CD insertion and ejection.
+`--music wav` uses only local WAVs, `--music cd` uses only the drive, and
+`--music off` turns off the optional soundtrack. The bundled frontend music
+plays when the optional soundtrack has no track for that scene.
+
+**Options > CD Music Volume** controls both sources relative to master
+Volume and saves `cd_music_volume` in `ab3d.ini`. Muting stops WAV reads
+and releases the music voices for that scene. Unmuting restarts the selected
+track. Intermediate CD volume levels require drive support.
+
+### WAV streaming benchmark
+
+Use the same benchmark route with SFX enabled for each run. `--music off`
+measures SFX alone, `--music ram` feeds the stream queue from the first
+64 KiB of the selected PCM in Fast RAM, `--music wav` reads the file, and
+`--music cd` uses a supported disc. `--music-file` selects a WAV relative to
+`data` for a RAM or disk benchmark.
+
+```sh
+AB3D-AGA --benchmark 720 --level 1 --route --hit-flash --fire --fixed-ticks --music off
+AB3D-AGA --benchmark 720 --level 1 --route --hit-flash --fire --fixed-ticks --music ram --music-file music/test.wav
+AB3D-AGA --benchmark 720 --level 1 --route --hit-flash --fire --fixed-ticks --music wav --music-file music/test.wav --music-trace
+```
+
+The report includes PCM and DMA counts, queue occupancy, read durations,
+underruns, SFX replacements, presentation intervals and elapsed frame work
+with presentation time removed. `--music-trace` retains DOS read timings
+that overlap the slowest gameplay frame. `--music-baseline-ms` takes the
+baseline median and counts presentation intervals above 1.5 times that
+value. `--music-read-stall` takes milliseconds and delays the reader once
+at normal occupancy. `--music-paula-stall` delays music submissions, while
+`--music-once` plays the benchmark track through EOF. These controls use
+wall-clock time even with fixed game ticks. For tuning, set
+`AB3D_AMIGA_WAV_BLOCK_BYTES` and `AB3D_AMIGA_WAV_DMA_FRAMES` at configure time.
+
+On cycle-timed WinUAE with a 50 MHz 68060 and a 320×256 PAL AGA display, a
+240-frame Level 1 route with SFX, hit flash and firing produced these
+presentation interval bounds using a synthetic stereo test signal.
+
+| Soundtrack source | Median | p99 | WAV DMA slots |
+| --- | ---: | ---: | ---: |
+| Off | ≤55 ms | ≤59 ms | — |
+| RAM | ≤57 ms | ≤62 ms | 398 |
+| Disk | ≤57 ms | ≤63 ms | 399 |
+
+The AGA RAM and disk runs and a 300-frame 320×240 RTG disk run had zero DMA
+gaps, device errors or buffer starvation. An injected 5.2-second reader
+stall in AGA produced one starvation event and recovered. The RTG run with
+a 250 ms Paula submission stall recorded one DMA gap and recovered. These
+are emulator results. Motherboard IDE timing and long-session performance
+on a physical Amiga remain unmeasured.
+
+## RTG rendering and performance
+
 Fast RAM rendering is the default on every RTG board. World pixels, water,
 sprites, HUD, automap, damage flashes, menus and briefings are composed in the
 existing Fast RAM framebuffers, followed by a complete RTG upload at the selected

@@ -28,6 +28,7 @@ def main():
     ui = next(alias for alias in assets.values()
               if (build / 'game' / alias).read_bytes()[:4] == b'ABUI')
     cases = [
+        ('missing-dpmi', 4, 'sb16', 'load error: no dpmi', None),
         ('missing-wall', 4, 'sb16', 'file missing', wall),
         ('invalid-ui', 4, 'sb16', 'invalid dos ui image header', ui),
         ('invalid-floor', 4, 'sb16', 'invalid or truncated file', assets['data/includes/floortile']),
@@ -38,10 +39,14 @@ def main():
     for name, memory, sound_card, expected, asset in cases:
         run = work / name
         shutil.copytree(build / 'game', run, dirs_exist_ok=True)
-        for filename in ('AB3D.LOG', 'ab3d.log', 'STATUS.TXT', 'CONSOLE.TXT'):
+        for filename in ('AB3D.LOG', 'ab3d.log', 'STARTUP.LOG', 'STATUS.TXT', 'CONSOLE.TXT'):
             (run / filename).unlink(missing_ok=True)
         shutil.copy2(console, run / console.name)
-        if name == 'missing-wall':
+        capture = 'CWSDPMI.EXE -s-\nCONSOLE.EXE'
+        if name == 'missing-dpmi':
+            (run / 'CWSDPMI.EXE').unlink()
+            capture = ''
+        elif name == 'missing-wall':
             (run / asset).unlink()
         elif name.startswith('invalid-'):
             (run / asset).write_bytes(b'invalid')
@@ -79,8 +84,7 @@ goto capture
 :unexpected
 echo SUCCESS>STATUS.TXT
 :capture
-CWSDPMI.EXE -s-
-CONSOLE.EXE
+{capture}
 exit
 ''', encoding='ascii')
         startup = None
@@ -94,10 +98,19 @@ exit
                            timeout=90, check=True)
         if (run / 'STATUS.TXT').read_text().strip() != 'FAILED':
             raise RuntimeError(f'{name}: game unexpectedly succeeded')
+        launcher = (run / 'STARTUP.LOG').read_text(errors='replace').lower()
+        if '[game] launching abhd.exe' not in launcher:
+            raise RuntimeError(f'{name}: missing launcher diagnostic; see {run}')
+        entered_game = '[game] entered c startup' in launcher
+        if name == 'missing-dpmi':
+            if entered_game or expected not in launcher or (run / 'ab3d.log').exists():
+                raise RuntimeError(f'{name}: missing loader diagnostic; see {run}')
+            print(f'PASS {name}: loader diagnostic in STARTUP.LOG before C entry', flush=True)
+            continue
         screen = (run / 'CONSOLE.TXT').read_text(errors='replace').lower()
         log = (run / 'ab3d.log').read_text(errors='replace').lower()
-        if ('alien breed 3d - fatal error' not in screen or expected not in screen or
-                expected not in log):
+        if (not entered_game or '[dos startup] reserving the dos game heap' not in log or
+                'alien breed 3d - fatal error' not in screen or expected not in screen or expected not in log):
             raise RuntimeError(f'{name}: missing visible or logged diagnostic; see {run}')
         print(f'PASS {name}: visible DOS error, log and nonzero exit', flush=True)
 

@@ -11,8 +11,7 @@ the included software coprocessor emulator automatically. No extra file is neede
 
 ABHD.EXE runs the high-color version directly; ABVGA.EXE --dos-vga forces VGA.
 Only one executable runs at a time. The launcher switches only when no usable
-high-color mode exists. Startup failures return to the DOS text screen with
-the reason and record details in AB3D.LOG.
+high-color mode exists.
 
 Unzip the entire package into a writable directory, then run ABHD.BAT.
 When updating, keep the program files and DATA from the same package.
@@ -86,12 +85,19 @@ identical raw data to reduce loading memory and CPU work. Save payloads are vali
 streamed into the reloaded level, without staging another level in RAM.
 Supersampling must remain 1. Gamepads are not included in the DOS build.
 
-Startup errors identify missing or invalid game files, memory allocations,
-video modes and Sound Blaster setup. If an error occurs before the game can
-write its log, ABHD.BAT still reports a failed launch. This is an initial
-DOS port, tested in DOSBox 486 mode; real hardware performance still needs
-measurement. Fixed-cycle emulator results and build instructions are in the
-source repository's docs/dos-build.md.
+STARTUP TROUBLESHOOTING
+
+Run ABHD.BAT from the extracted game directory. It writes STARTUP.LOG with
+the DOS version, launch settings, CWSDPMI and loader output, and the video
+mode handoff. AB3D.LOG records the game's startup stages and any memory,
+video, sound or data-file error after the game starts. Startup errors also
+appear on the DOS text screen.
+
+After a failed launch or freeze, copy STARTUP.LOG and AB3D.LOG, when
+available, before retrying. If STARTUP.LOG stops before "Entered C startup",
+the failure happened before the current game log could open.
+Fixed-cycle emulator results and build instructions are in docs/dos-build.md
+in the source repository.
 
 Source: https://github.com/retro-foundry/Alien-Breed-HD
 Original Alien Breed 3D: Team17; original source and data are in amiga/.

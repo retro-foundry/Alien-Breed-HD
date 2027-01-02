@@ -26,7 +26,7 @@ def main():
     if os.name=='nt':
         startup=subprocess.STARTUPINFO();startup.dwFlags=subprocess.STARTF_USESHOWWINDOW;startup.wShowWindow=0
     for status in [0,1,85,86,87,255]:
-        for name in ['VGA.OK','PASS.TXT']:(work/name).unlink(missing_ok=True)
+        for name in ['VGA.OK','PASS.TXT','STARTUP.LOG']:(work/name).unlink(missing_ok=True)
         expected=0 if status==86 else status
         checks=f'if not errorlevel {expected} goto failed\n' if expected else ''
         if expected<255:checks+=f'if errorlevel {expected+1} goto failed\n'
@@ -58,6 +58,10 @@ exit
             raise RuntimeError(f'Incorrect DOS handoff/status for {status}; see {work}')
         if status==86 and (work/'VGA.OK').read_text().splitlines()!=['--dos-vga','--test','123','--camera','17','--a','2','--b','3','--last']:
             raise RuntimeError(f'VGA handoff changed arguments; see {work}')
+        log=(work/'STARTUP.LOG').read_text()
+        if ('[GAME] Launching ABHD.EXE.' not in log or
+                ('[VIDEO] ABHD.EXE returned 86.' in log)!=(status==86)):
+            raise RuntimeError(f'Missing launcher trace for {status}; see {work}')
         print(f'PASS: native status {status}, VGA={status==86}, result={expected}',flush=True)
 
 

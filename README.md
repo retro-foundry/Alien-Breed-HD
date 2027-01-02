@@ -120,7 +120,8 @@ $dosbox = ./tools/setup_dosbox.ps1
 ./tools/build_dos.ps1 -ProfileGuided -DosBox $dosbox
 ```
 
-The playable package is `build/dos/ABHD-DOS.zip`; extract it and run `ABHD.BAT`.
+The playable package is `build/dos/ABHD-DOS.zip`. Extract it and run `ABHD.BAT`.
+For startup trouble, collect `STARTUP.LOG` and `AB3D.LOG` from the game directory.
 DOS Options includes Screen Size to reduce the 3D view for performance while
 keeping the HUD and menus at their native size.
 See [DOS build and profiling notes](docs/dos-build.md) for reusing GloomAmiga's
@@ -235,7 +236,7 @@ The game detects the original CD32 edition and the 12-track extended CD edition 
 
 - **Desktop** — Put `Alien-Breed-3D_Amiga-CD32_EN.zip` or `Alien-Breed-3D_Extended-Soundtrack.zip` beside the game executable. The extended ZIP takes priority if both are present. You can also point `cd_music_path` in `ab3d.ini` to either ZIP, including the complete extended Bandcamp album downloaded in WAV format. Rename the Bandcamp WAV ZIP to `Alien-Breed-3D_Extended-Soundtrack.zip` for automatic discovery. Relative paths start at the executable's directory. Restart after changing the path.
 - **Web** — Drop either named ZIP or the complete extended album WAV download ZIP onto the game page. The browser reads it locally for the current session. If prompted, select **Enable CD music**.
-- **Amiga RTG** — Insert the original mixed-mode CD32 disc or the extended audio CD before starting the game. Playback uses `cd.device` or the SCSI CD-audio commands on a mounted `CD0:` through `CD9:` drive.
+- **Amiga AGA and RTG** — Play a supported CD using `cd.device` or a mounted `CD0:` through `CD9:` drive, or stream numbered WAVs from `data/music`. The converter accepts BIN/CUE images and the local iTunes album folder. [Amiga soundtrack setup](README-AMIGA.md#optional-soundtrack-on-aga-and-rtg) · [Soundtrack on Apple Music](https://music.apple.com/us/album/alien-breed-3d-original-game-soundtrack/894970167)
 - **DOS** — Insert either disc before starting the game with an MSCDEX-compatible CD-ROM driver.
 
 To burn the extended album, use WAV tracks 01–12 from the CD edition in order and choose

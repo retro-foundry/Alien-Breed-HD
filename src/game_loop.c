@@ -1735,10 +1735,10 @@ int game_loop_front_menu_tick(GameState *state, GameLoopCtx *ctx)
 void game_loop_tick(GameState *state, GameLoopCtx *ctx)
 {
     if (!state->running) return;
-    cd_music_update();
 #ifdef AB3D_AMIGA
     uint64_t logic_start=(amiga_coarse_profile || amiga_benchmark_frames>0)?SDL_GetPerformanceCounter():0;
 #endif
+    cd_music_update();
 
     game_log_zone_changes(state);
 
@@ -2094,7 +2094,7 @@ void game_loop_tick(GameState *state, GameLoopCtx *ctx)
                 Uint64 frame_ticks=fps_now-ctx->fps_last_frame_counter;
                 if(frame_ticks>ctx->fps_slowest_frame)ctx->fps_slowest_frame=frame_ticks;
                 ctx->fps_last_frame_counter=fps_now;
-                if(amiga_benchmark_frames>0)amiga_record_frame_time(state,frame_ticks);
+                if(amiga_benchmark_frames>0)amiga_record_frame_time(state,frame_ticks,logic_start,fps_now);
             }
 #endif
             Uint64 fps_freq = SDL_GetPerformanceFrequency();
