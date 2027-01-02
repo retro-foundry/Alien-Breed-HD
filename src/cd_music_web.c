@@ -7,7 +7,7 @@ EM_JS(void, web_cd_init, (const CdTrackLayout *cd32, unsigned cd32_count,
                          const CdTrackLayout *extended, unsigned extended_count,
                          unsigned sector_bytes, unsigned wav_header_max,
                          const char *cd32_name, const char *extended_name,
-                         const char *extended_cue), {
+                         const char *extended_legacy_name, const char *extended_cue), {
     if (window.ab3dCdMusic) {
         const tracks = (layout, count) => Array.from({length: count}, (_, i) => {
             const offset = (layout >>> 2) + 2 * i;
@@ -19,6 +19,7 @@ EM_JS(void, web_cd_init, (const CdTrackLayout *cd32, unsigned cd32_count,
             wavHeaderMax: wav_header_max,
             cd32Name: UTF8ToString(cd32_name),
             extendedName: UTF8ToString(extended_name),
+            extendedLegacyName: UTF8ToString(extended_legacy_name),
             extendedCue: UTF8ToString(extended_cue)
         });
     }
@@ -56,7 +57,8 @@ void cd_music_init(void)
 {
     web_cd_init(cd32_track_layout, CD32_TRACK_COUNT, cd_extended_track_layout,
                 CD_EXTENDED_TRACK_COUNT, CD_SECTOR_BYTES, CD_WAV_HEADER_MAX,
-                CD32_ARCHIVE_NAME, CD_EXTENDED_ARCHIVE_NAME, CD_EXTENDED_CUE_NAME);
+                CD32_ARCHIVE_NAME, CD_EXTENDED_ARCHIVE_NAME, CD_EXTENDED_LEGACY_ARCHIVE_NAME,
+                CD_EXTENDED_CUE_NAME);
 }
 
 void cd_music_play(CdTrackSelection tracks) { web_cd_play(tracks.cd32, tracks.extended, tracks.once); }

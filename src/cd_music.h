@@ -9,7 +9,8 @@ enum {
     CD_SECTOR_BYTES = 2352, CD_SECTORS_PER_SECOND = 75, CD_WAV_HEADER_MAX = 65536
 };
 #define CD32_ARCHIVE_NAME "Alien-Breed-3D_Amiga-CD32_EN.zip"
-#define CD_EXTENDED_ARCHIVE_NAME "Alien-Breed-3D_Extended-Soundtrack.zip"
+#define CD_EXTENDED_ARCHIVE_NAME "Alien-Breed-3D_Extended-Soundtrack-CD.zip"
+#define CD_EXTENDED_LEGACY_ARCHIVE_NAME "Alien-Breed-3D_Extended-Soundtrack.zip"
 #define CD_EXTENDED_CUE_NAME "Alien Breed 3D (Extended Soundtrack).cue"
 
 typedef struct {

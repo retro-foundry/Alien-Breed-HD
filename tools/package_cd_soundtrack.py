@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Prepare the authorized extended Alien Breed 3D album for CD and the game."""
+"""Prepare an extended soundtrack CD ZIP and a drop-in Amiga WAV ZIP."""
 
 import argparse
-import re
 import shutil
 import subprocess
 import tempfile
@@ -11,49 +10,24 @@ import zipfile
 from contextlib import ExitStack
 from pathlib import Path
 
+if __package__:
+    from .convert_cd_to_wav import extract
+    from .soundtrack_album import TITLES, album_tracks
+else:
+    from convert_cd_to_wav import extract
+    from soundtrack_album import TITLES, album_tracks
 
-ARCHIVE = "Alien-Breed-3D_Extended-Soundtrack.zip"
+
+ARCHIVE = "Alien-Breed-3D_Extended-Soundtrack-CD.zip"
+AMIGA_ARCHIVE = "Alien-Breed-3D_Extended-Soundtrack-HD-install.zip"
 CUE = "Alien Breed 3D (Extended Soundtrack).cue"
 README = Path(__file__).resolve().parents[1] / "docs" / "extended-soundtrack-readme.txt"
 SECTOR_BYTES = 2352
-TITLES = (
-    "The Breed (Alien Breed 3D Title Track)",
-    "A Promise of Fear",
-    "Alien Encounter",
-    "Ashes of the Dead",
-    "Breed Theory",
-    "Walls (Deeper Waters)",
-    "Go With a Grin",
-    "Riding the Stream",
-    "The Steam Pits",
-    "Overcome",
-    "Alien Breed 3D (End Credits)",
-    "The Nightwatch (Bonus Track)",
-)
-
-
-def album_tracks(names):
-    tracks = {}
-    for name in names:
-        path = Path(name)
-        if path.suffix.lower() not in {".wav", ".m4a", ".aiff", ".aif", ".flac", ".alac"}:
-            continue
-        numbers = re.findall(r"(?:^| - )(\d{2}) ", path.name)
-        if not numbers:
-            continue
-        number = int(numbers[-1])
-        if number in tracks:
-            raise ValueError(f"More than one file for track {number:02d}")
-        tracks[number] = name
-    # The original 13-track album has the floppy version at 12 and Nightwatch at 13.
-    if set(tracks) == set(range(1, 14)):
-        tracks[12] = tracks.pop(13)
-    if set(tracks) != set(range(1, len(TITLES) + 1)):
-        raise ValueError("Expected the original 13 numbered tracks or the 12-track CD edition")
-    return tracks
 
 
 def make_package(source, destination, ffmpeg):
+    wav_dir = destination / "CD WAVs"
+    wav_dir.mkdir()
     with ExitStack() as resources:
         album = None
         if source.is_dir():
@@ -61,8 +35,6 @@ def make_package(source, destination, ffmpeg):
         else:
             album = resources.enter_context(zipfile.ZipFile(source))
             tracks = album_tracks(album.namelist())
-        wav_dir = destination / "Bandcamp WAVs"
-        wav_dir.mkdir()
         cue_lines = ['TITLE "Alien Breed 3D (Original Game Soundtrack)"']
         sectors = []
         with zipfile.ZipFile(destination / ARCHIVE, "w", zipfile.ZIP_DEFLATED,
@@ -111,12 +83,19 @@ def make_package(source, destination, ffmpeg):
                 raise ValueError("The album exceeds a 74-minute audio CD")
             image.writestr(CUE, "\r\n".join(cue_lines) + "\r\n")
             image.write(README, "README.txt")
+    amiga_tracks = extract(wav_dir, destination / "data/music/extended", 28000, ffmpeg)
+    with zipfile.ZipFile(destination / AMIGA_ARCHIVE, "w", zipfile.ZIP_DEFLATED,
+                         compresslevel=1, allowZip64=False) as amiga:
+        for track in amiga_tracks:
+            amiga.write(track, track.relative_to(destination).as_posix())
+        amiga.write(README, "README.txt")
+    shutil.copy2(README, destination / "README.txt")
     return sectors
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="Album folder or purchased WAV ZIP")
+    parser.add_argument("source", type=Path, help="Folder or ZIP of numbered local album tracks")
     parser.add_argument("output", type=Path, help="New output folder")
     args = parser.parse_args()
     ffmpeg = shutil.which("ffmpeg")
@@ -134,6 +113,7 @@ def main():
             subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
     print(f"Created {args.output / ARCHIVE}")
+    print(f"Created {args.output / AMIGA_ARCHIVE}")
     print("Track lengths in CD sectors:", *sectors)
 
 

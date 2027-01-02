@@ -2,15 +2,18 @@ ALIEN BREED 3D I (PC PORT) - v1.0.9
 
 OPTIONAL CD MUSIC
 The game detects the original CD32 soundtrack and the 12-track extended CD edition.
-CD32 archive: Alien-Breed-3D_Amiga-CD32_EN.zip
-Extended archive: Alien-Breed-3D_Extended-Soundtrack.zip
+CD32 image ZIP             Alien-Breed-3D_Amiga-CD32_EN.zip
+Extended CD image ZIP      Alien-Breed-3D_Extended-Soundtrack-CD.zip
+Extended Amiga WAV install Alien-Breed-3D_Extended-Soundtrack-HD-install.zip
 - Desktop: Place the ZIP beside the game executable. For the extended album,
-  you can name the complete Bandcamp WAV download ZIP as shown above, or
-  set cd_music_path in ab3d.ini to either archive's path. Relative paths start
-  at the executable's directory. Restart after changing the path. The extended
-  ZIP takes priority if both default filenames are present.
-- Web: Drop either ZIP or the complete extended album WAV download ZIP onto
+  set cd_music_path=Alien-Breed-3D_Extended-Soundtrack-CD.zip in ab3d.ini on
+  the published v1.0.9 build. You can also set cd_music_path to a CD image
+  ZIP kept elsewhere or to the complete CD-quality WAV album ZIP. Relative
+  paths start at the executable's directory. Restart after changing the path.
+- Web: Drop either CD image ZIP or the complete extended album WAV ZIP onto
   the game window. Select Enable CD music if prompted.
+- Amiga AGA and RTG: Extract the HD-install ZIP beside the game executable
+  to install the numbered WAVs in data/music/extended.
 - Amiga and DOS: Insert the original CD32 disc or a 12-track extended audio CD
   before launch. Burn the extended CD edition WAVs in order (01-12) as a
   disc-at-once audio CD with zero added gaps between tracks. In an emulator,

@@ -257,7 +257,8 @@ void cd_music_init(void)
     const char *configured = settings_cd_music_path();
     if (*configured)
         open_archive(configured, true);
-    else if (!open_archive(CD_EXTENDED_ARCHIVE_NAME, false))
+    else if (!open_archive(CD_EXTENDED_ARCHIVE_NAME, false) &&
+             !open_archive(CD_EXTENDED_LEGACY_ARCHIVE_NAME, false))
         open_archive(CD32_ARCHIVE_NAME, false);
 }
 

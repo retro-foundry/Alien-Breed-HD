@@ -240,6 +240,7 @@
         const format = await layoutReady;
         if (id !== dropId) return;
         const file = files.find(item => item.name.toLowerCase() === format.extendedName.toLowerCase())
+            || files.find(item => item.name.toLowerCase() === format.extendedLegacyName.toLowerCase())
             || files.find(item => item.name.toLowerCase() === format.cd32Name.toLowerCase())
             || files.find(item => item.name.toLowerCase().endsWith('.zip'));
         if (!file) {

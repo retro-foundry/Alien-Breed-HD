@@ -17,9 +17,9 @@ from typing import BinaryIO, Callable
 import zipfile
 
 if __package__:
-    from .package_cd_soundtrack import album_tracks
+    from .soundtrack_album import album_tracks
 else:
-    from package_cd_soundtrack import album_tracks
+    from soundtrack_album import album_tracks
 
 
 SECTOR_BYTES = 2352

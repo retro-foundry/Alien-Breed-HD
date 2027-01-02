@@ -29,8 +29,8 @@ disc or the extended 12-track audio CD before launching. Burn the CD edition
 WAVs in order as a disc-at-once audio CD with zero added gaps
 between tracks. Use an MSCDEX-compatible driver and a drive with CD-audio
 output. In DOSBox, extract Alien-Breed-3D_Amiga-CD32_EN.zip or
-Alien-Breed-3D_Extended-Soundtrack.zip and mount its CUE with its BIN files
-using IMGMOUNT with -t cdrom. The game detects the edition automatically.
+Alien-Breed-3D_Extended-Soundtrack-CD.zip and mount its CUE with its BIN
+files using IMGMOUNT with -t cdrom. The game detects the edition automatically.
 You can eject the disc during play. Inserting a supported soundtrack resumes
 CD music for the current scene.
 Options > CD Music Volume appears when the game detects the soundtrack.

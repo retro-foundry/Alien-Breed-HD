@@ -174,6 +174,9 @@ A complete single edition can also go directly in `data/music` alongside
 `README.txt`. Zero-padded names such as `02.wav` work in both layouts.
 Restart the game after adding tracks so it can scan them at launch.
 
+If you have `Alien-Breed-3D_Extended-Soundtrack-HD-install.zip`, extract it
+beside the executable. It supplies the `data/music/extended` drawer.
+
 The streamer accepts unsigned 8-bit PCM WAV, mono or stereo, at 8,000 to
 28,000 Hz. Try 22,050 Hz stereo for slower storage or 27,928 Hz to match
 Paula's period 127 on PAL. Streaming reserves one stereo pair for music
@@ -191,7 +194,7 @@ resulting `music/cd32` or `music/extended` subdirectory into the game's
 
 ```sh
 python tools/convert_cd_to_wav.py "soundtrack.cue"
-python tools/convert_cd_to_wav.py "extended-soundtrack.zip" "AB3D-AGA/data/music/extended" --rate 22050
+python tools/convert_cd_to_wav.py "Alien-Breed-3D_Extended-Soundtrack-CD.zip" "AB3D-AGA/data/music/extended" --rate 22050
 ```
 
 For an iTunes download, pass the local album folder containing the numbered

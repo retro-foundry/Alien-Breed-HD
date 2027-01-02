@@ -234,17 +234,17 @@ build/Release/ab3d1.exe
 
 The game detects the original CD32 edition and the 12-track extended CD edition from the disc or ZIP contents.
 
-- **Desktop** — Put `Alien-Breed-3D_Amiga-CD32_EN.zip` or `Alien-Breed-3D_Extended-Soundtrack.zip` beside the game executable. The extended ZIP takes priority if both are present. You can also point `cd_music_path` in `ab3d.ini` to either ZIP, including the complete extended Bandcamp album downloaded in WAV format. Rename the Bandcamp WAV ZIP to `Alien-Breed-3D_Extended-Soundtrack.zip` for automatic discovery. Relative paths start at the executable's directory. Restart after changing the path.
-- **Web** — Drop either named ZIP or the complete extended album WAV download ZIP onto the game page. The browser reads it locally for the current session. If prompted, select **Enable CD music**.
-- **Amiga AGA and RTG** — Play a supported CD using `cd.device` or a mounted `CD0:` through `CD9:` drive, or stream numbered WAVs from `data/music`. The converter accepts BIN/CUE images and the local iTunes album folder. [Amiga soundtrack setup](README-AMIGA.md#optional-soundtrack-on-aga-and-rtg) · [Soundtrack on Apple Music](https://music.apple.com/us/album/alien-breed-3d-original-game-soundtrack/894970167)
+- **Desktop** — Put `Alien-Breed-3D_Amiga-CD32_EN.zip` or `Alien-Breed-3D_Extended-Soundtrack-CD.zip` beside the game executable. The extended CD takes priority. For the published v1.0.9 build, use `cd_music_path=Alien-Breed-3D_Extended-Soundtrack-CD.zip` in `ab3d.ini`. You can also set `cd_music_path` to an image ZIP stored elsewhere or to a complete extended album ZIP in CD-quality WAV format. Relative paths start at the executable's directory. Restart after changing the path.
+- **Web** — Drop either CD image ZIP or the complete extended album WAV ZIP onto the game page. The browser reads it locally for the current session. If prompted, select **Enable CD music**.
+- **Amiga AGA and RTG** — Extract `Alien-Breed-3D_Extended-Soundtrack-HD-install.zip` beside the executable to install the numbered WAVs in `data/music/extended`. You can also play a supported CD using `cd.device` or a mounted `CD0:` through `CD9:` drive. The converter accepts BIN/CUE images and the local iTunes album folder. [Amiga soundtrack setup](README-AMIGA.md#optional-soundtrack-on-aga-and-rtg) · [Soundtrack on Apple Music](https://music.apple.com/us/album/alien-breed-3d-original-game-soundtrack/894970167)
 - **DOS** — Insert either disc before starting the game with an MSCDEX-compatible CD-ROM driver.
 
 To burn the extended album, use WAV tracks 01–12 from the CD edition in order and choose
 disc-at-once audio CD with zero added gaps between tracks. The WAV ZIP from the
 13-track album also works on desktop and web. Nightwatch is included as a
-listening bonus on the CD. In an emulator, mount
-the CUE from the CD image ZIP with all its BIN files beside it. To prepare that
-image from either purchased WAV ZIP, use Python and FFmpeg:
+listening bonus on the CD. In an emulator, mount the CUE from the CD image ZIP
+with all its BIN files beside it. To prepare both the CD image ZIP and the
+drop-in Amiga WAV ZIP from a local album folder or WAV ZIP, use Python and FFmpeg.
 
 ```sh
 python tools/package_cd_soundtrack.py "extended album WAV.zip" "extended CD"
